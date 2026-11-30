@@ -15,7 +15,7 @@ The image is `radiusward:dev` (`--image` or `RADIUSWARD_IMAGE` for another). Res
 
 | Option | Default | |
 |---|---|---|
-| `--steps` | `500,1000,2000,4000,8000,16000,32000` | target request rates per second |
+| `--steps` | `500,1000,2000,4000,8000,16000,32000,64000` | target request rates per second; 64,000 since 2026-11-30, when a fast runner passed every step up to 32,000 and the ceilings were only lower bounds |
 | `--duration` | `60` | seconds per step |
 | `--generators` | `4` | radclient containers per step |
 | `--max-generators` | `8` | a step short of its rate with latency fine is repeated with up to this many |
