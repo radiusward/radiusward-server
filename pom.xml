@@ -99,11 +99,11 @@
         <project.build.outputTimestamp>2026-01-01T00:00:00Z</project.build.outputTimestamp>
 
         <!-- runtime -->
-        <agrona.version>2.7.1</agrona.version><!-- keep aligned with the Agrona version Aeron uses -->
-        <aeron.version>1.54.2</aeron.version>
+        <agrona.version>2.7.2</agrona.version><!-- keep aligned with the Agrona version Aeron uses -->
+        <aeron.version>1.54.3</aeron.version>
         <log4j.version>2.26.1</log4j.version>
         <disruptor.version>4.0.0</disruptor.version><!-- 4.x uses VarHandles: no sun.misc.Unsafe warnings on Java 25 -->
-        <sbe.version>1.42.0</sbe.version><!-- build time only -->
+        <sbe.version>1.42.1</sbe.version><!-- build time only -->
 
         <!-- test -->
         <junit.version>6.1.3</junit.version><!-- aligned with jqwik's JUnit Platform -->
@@ -112,7 +112,7 @@
         <allure.version>3.1.1</allure.version>
         <radiusward.reports>false</radiusward.reports>
         <assertj.version>3.27.7</assertj.version>
-        <pgjdbc.version>42.7.14</pgjdbc.version>
+        <pgjdbc.version>42.7.15</pgjdbc.version>
         <testcontainers.version>2.0.5</testcontainers.version>
         <!-- test-only reference for password hash checks; never a runtime dependency -->
         <bouncycastle.version>1.87</bouncycastle.version>
