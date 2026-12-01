@@ -171,7 +171,7 @@ jobs:
         # forks get a read-only token; their reports stay in the artifact
         if: github.event.pull_request.head.repo.full_name == github.repository
         continue-on-error: true
-        uses: allure-framework/allure-action@4729c7af3b9b1bf9305d8ace73db4028822fe78b # v0.12.0
+        uses: allure-framework/allure-action@af095ddc06c6b9767d2989c43a4c5b18769f21c3 # v0.13.0
         with:
           report-directory: test-reports
           sections: |
