@@ -42,14 +42,31 @@ class PurgeIT {
             for (int m = 1; m <= minutes; m++) {
                 ContainerCluster.sleep(60_000);
                 long max = 0;
+                ContainerCluster.Member largest = null;
                 for (ContainerCluster.Member n : cluster.nodes()) {
                     String du = cluster.shell(n, "du -sb /var/lib/radiusward/node-*/archive | cut -f1")
                             .getStdout()
                             .trim();
-                    max = Math.max(max, Long.parseLong(du));
+                    long size = Long.parseLong(du);
+                    if (largest == null || size > max) {
+                        max = size;
+                        largest = n;
+                    }
                 }
                 sizes.add(max);
-                System.out.printf("minute %d: largest archive %d MiB%n", m, max >> 20);
+                // what decides the archive's size, so that a spike explains itself: snapshots taken (the purge keeps
+                // the log after the second-latest), how far the purge may go, and where the archive starts
+                String metrics = cluster.metrics(largest);
+                System.out.printf(
+                        "minute %d: largest archive %d MiB (%s): snapshots %.0f, log at %d MiB, purge floor %d MiB,"
+                                + " archive from %d MiB%n",
+                        m,
+                        max >> 20,
+                        largest.name(),
+                        ContainerCluster.metric(metrics, "radiusward_snapshots_total"),
+                        (long) ContainerCluster.metric(metrics, "radiusward_cluster_log_position_bytes") >> 20,
+                        (long) ContainerCluster.metric(metrics, "radiusward_log_purge_floor_bytes") >> 20,
+                        (long) ContainerCluster.metric(metrics, "radiusward_log_start_bytes") >> 20);
             }
             LoadResult result = load.join();
             assertThat(result.failed()).isZero();
