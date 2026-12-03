@@ -10,6 +10,7 @@
 [![Fault injection](https://img.shields.io/endpoint?url=https://radiusward.github.io/radiusward-server/badges/linux.json)](https://radiusward.github.io/radiusward-server/linux/)
 [![Kubernetes](https://img.shields.io/endpoint?url=https://radiusward.github.io/radiusward-server/badges/k8s.json)](https://radiusward.github.io/radiusward-server/k8s/)
 [![Benchmark](https://img.shields.io/endpoint?url=https://radiusward.github.io/radiusward-server/badges/bench.json)](https://radiusward.github.io/radiusward-server/benchmarks/)
+[![Release](https://img.shields.io/github/v/release/radiusward/radiusward-server)](https://github.com/radiusward/radiusward-server/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 A replicated RADIUS server for Java — accounting and authentication — built on
@@ -24,16 +25,9 @@ Access-Requests are decided by the RADIUS servers from identity stores (users fi
 Netlogon); what must be shared between RADIUS servers — simultaneous-use counts, SIM sequence numbers — lives in the
 same replicated state.
 
-> **Status:** Phase 5 complete — authentication with PAP, CHAP, MS-CHAP and the EAP methods below, RadSec, DTLS and
-> TCP, proxying, CoA/Disconnect, policies and pools; EAP-SIM, EAP-AKA and EAP-AKA′ with local SIM keys.
-> Phases 0–3: replicated accounting, container image, durability proven on Linux with simulated power loss of all
-> members, partitions, full disks and overload (2M sessions in 1 GiB per member), a crashed leader replaced in
-> ~2.2 s without NAS retransmissions, export to PostgreSQL. Phase 4: a Helm chart and systemd units, members that
-> reseed themselves after a lost disk, a continuous backup that restores a lost quorum, and 500k sessions under
-> leader kills, partitions and node drains on Kubernetes without a lost request
-> ([report](docs/plans/phase-4.md#phase-4-report)); deployment guides for Kubernetes, Amazon ECS on Graviton and bare
-> metal; published test reports and weekly benchmarks. Next: more sinks (Phase 3b) — see the
-> [roadmap](docs/plans/roadmap.md).
+The latest release is [0.1.0](https://github.com/radiusward/radiusward-server/releases/tag/v0.1.0): the container image,
+a Helm chart and the libraries for developers. Documentation for operators and developers:
+[radiusward.com](https://radiusward.com/docs/); where the project is going: the [roadmap](docs/plans/roadmap.md).
 
 ## What it does
 
@@ -86,14 +80,16 @@ Test reports of the integration, end-to-end, fault-injection and Kubernetes suit
 
 ## Benchmarks
 
-`scripts/bench.py` raises the request rate step by step until p99 latency passes 500 ms or a request is lost, for
-accounting, authentication and a mix, kills the leader under load and runs the JMH suite
+`scripts/bench.py` raises the request rate step by step, up to 64,000/s, until p99 latency passes 500 ms or a request
+goes unanswered, for accounting, authentication and a mix, kills the leader under load and runs the JMH suite
 ([docs/testing/benchmarks.md](docs/testing/benchmarks.md), [ADR 0066](docs/adr/0066-benchmarks.md)). It runs weekly
 on a GitHub runner and the results are [published](https://radiusward.github.io/radiusward-server/benchmarks/). On a
-shared 4-vCPU runner, where three members, two RADIUS servers and the load generators share the CPUs — a lower bound — it
-carried **3,731 accounting requests/s** (each replicated to three members with fsync), **at least 15,053
-Access-Requests/s** (every step up to 16,000/s passed) and **6,821/s mixed**, and a leader killed under load lost
-nothing. The hot path alone handles about 1.3 million packets/s on one core (JMH). The ceilings per profile on AWS,
+shared 4-vCPU runner, where three members, two RADIUS servers and the load generators share the CPUs — a lower bound — the
+run of 2026-11-29 passed every step up to 32,000/s: **at least 31,778 accounting requests/s** (each replicated to three
+members with fsync), **31,133 Access-Requests/s** and **31,276/s mixed**; a leader killed at 22,244 accounting
+requests/s left every request answered, the longest wait 3.5 s. GitHub's runners differ in speed from run to run, so
+results vary between weeks; the published pages show each run's machine. The hot path alone handles about 1.3 million
+packets/s on one core (JMH). The ceilings per profile on AWS,
 with the generators on their own machines, are measured with `scripts/bench-aws.sh`.
 
 Details: [docs/architecture.md](docs/architecture.md) · what an ACK guarantees:
@@ -103,20 +99,23 @@ Details: [docs/architecture.md](docs/architecture.md) · what an ACK guarantees:
 ## Quickstart with Docker
 
 ```bash
-./mvnw -q install -DskipTests && docker build -f deploy/docker/Dockerfile -t radiusward:dev .
+export RADIUSWARD_IMAGE=ghcr.io/radiusward/radiusward-server:0.1.0   # or build: ./mvnw -q install -DskipTests &&
+                                                                     #   docker build -f deploy/docker/Dockerfile -t radiusward:dev .
 docker compose -f deploy/compose/compose.yaml up -d --wait   # 3 members + 2 servers, fsync on
 docker compose -f deploy/compose/compose.yaml run --rm tools acct --server server-a:1813 \
      --secret testing123 --status start --session-id abc123
 deploy/compose/demo-failover.sh                              # kill -9 the leader under load, nothing lost
 ```
 
-Released images (public, amd64 and arm64): `ghcr.io/radiusward/radiusward-server`
+Released images (public, amd64 and arm64): `ghcr.io/radiusward/radiusward-server:0.1.0` (also `latest`; `edge` follows
+`main`)
 ([docs/operations/docker.md](docs/operations/docker.md)); a `backup` profile in compose runs the continuous backup.
 
 ## Kubernetes
 
 ```bash
-helm install radiusward deploy/helm/radiusward -n radius --create-namespace -f my-values.yaml
+helm install radiusward oci://ghcr.io/radiusward/charts/radiusward --version 0.1.0 \
+     -n radius --create-namespace -f my-values.yaml          # or the chart in deploy/helm/radiusward
 ```
 
 Three members and two RADIUS servers, each RADIUS server with its own address for the NAS's primary and secondary server —
@@ -176,7 +175,7 @@ development and tests, not for production.
         <dependency>
             <groupId>io.radiusward</groupId>
             <artifactId>radiusward-bom</artifactId>
-            <version>0.1.0-SNAPSHOT</version>
+            <version>0.1.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -205,7 +204,9 @@ class NasTest {
 - Java 25 and the JVM option `--add-exports java.base/jdk.internal.misc=ALL-UNNAMED` (Surefire's `argLine`).
 - The packages are on GitHub Packages, which needs a GitHub token with `read:packages` even for public packages:
   add the repository `https://maven.pkg.github.com/radiusward/radiusward-server` with id `github` and the token in
-  `~/.m2/settings.xml` ([release.md](docs/operations/release.md#maven-artifacts)). Maven Central follows.
+  `~/.m2/settings.xml` ([release.md](docs/operations/release.md#maven-artifacts)). Maven Central follows. The pages
+  for developers:
+  [radiusward.com/docs/develop](https://radiusward.com/docs/develop/overview/).
 - The developer's own identity store, credential verifier and accounting sink plug in through the same interfaces
   as in production: [embedded](embedded/README.md), [JUnit](junit/README.md), the [client](client/README.md) with its
   EAP supplicant (PEAP, TTLS, TEAP, TLS, pwd, SIM, AKA), and a complete project:
@@ -215,21 +216,27 @@ class NasTest {
 
 | Module | What it is |
 |---|---|
+| [`units`](units/README.md) | durations, sizes, lists, hex and PEM files in settings, read alike everywhere |
 | [`protocol`](protocol/README.md) | SBE messages between RADIUS servers, cluster and tools |
 | [`common`](common/README.md) | configuration, profiles, management HTTP server, non-blocking logging |
 | [`cluster-service`](cluster-service/README.md) | deterministic accounting state machine (dedup, sessions, snapshots) |
 | [`cluster-node`](cluster-node/README.md) | launches a cluster member; seeding, continuous backup and restore |
 | [`server`](server/README.md) | RADIUS server: accounting, authentication, EAP, RadSec/DTLS/TCP, proxying, CoA |
-| [`export-api`](export-api/README.md) | sink plug-in API, canonical attribute encoding, migration runner |
+| [`export-api`](export-api/README.md) | sink plug-in API, canonical attribute encoding, migration runner (public) |
 | [`exporter`](exporter/README.md) | exports the committed log to sinks (lease, state-machine reducer) |
 | [`sinks/postgres`](sinks/postgres/README.md) | PostgreSQL sink |
 | [`sinks/file`](sinks/file/README.md) | JSON-lines sink |
 | [`sinks/radius`](sinks/radius/README.md) | forwards accounting of proxied realms to their home servers |
-| [`auth-api`](auth-api/README.md) | identity store plug-in API |
+| [`auth-api`](auth-api/README.md) | identity store and credential verifier plug-in API (public) |
 | [`stores/file`](stores/file/README.md) | users-file identity store |
 | [`stores/sql`](stores/sql/README.md) | SQL identity store (`radcheck` schema) |
 | [`stores/ldap`](stores/ldap/README.md) | LDAP/Active Directory identity store and bind verifier |
 | [`verifiers/netlogon`](verifiers/netlogon/README.md) | Active Directory over Netlogon, pure Java (MS-CHAPv1/v2, PAP) |
+| [`eap`](eap/README.md) | EAP primitives shared by the server and the client's supplicant |
+| [`client`](client/README.md) | RADIUS client for tests: PAP, CHAP, MS-CHAPv2, an EAP supplicant for every method, accounting, CoA (public) |
+| [`embedded`](embedded/README.md) | radiusward inside a JVM for development and tests (public) |
+| [`junit`](junit/README.md) | JUnit extension: an embedded radiusward per test class or test (public) |
+| [`bom`](bom/README.md) | the versions of every published artifact, imported once (public) |
 | [`distribution`](distribution/README.md) | the runnable `radiusward.jar` |
 | [`radius-dictionary`](radius-dictionary/README.md) | FreeRADIUS-format dictionary parser and attribute tree |
 | [`radius-dictionary-freeradius`](radius-dictionary-freeradius/README.md) | Bundled FreeRADIUS dictionaries (CC BY 4.0) |
@@ -238,6 +245,8 @@ class NasTest {
 | [`tools/radclient`](tools/radclient/README.md) | Command-line test client: accounting and Access-Requests (PAP, CHAP, MS-CHAPv2), replays, decoding, load |
 | [`tools/admin-cli`](tools/admin-cli/README.md) | replicated state, sinks and export checks, resync, CoA/Disconnect, state versions |
 | [`testing/test-harness`](testing/test-harness/README.md) | in-JVM local cluster, dev mode |
+| [`testing/test-support`](testing/test-support) | `Await`, `Ports` and report steps for every module's tests |
+| [`testing/embedded-consumer`](testing/embedded-consumer) | a developer's project outside the build that uses the published libraries |
 | [`testing/e2e-tests`](testing/e2e-tests/README.md) | end-to-end tests against real processes (`-Pe2e`) |
 | [`testing/linux-tests`](testing/linux-tests/README.md) | fault injection in containers: power loss, partitions, full disk, overload (`-Plinux`) |
 | [`testing/benchmarks`](testing/benchmarks/README.md) | JMH benchmarks |
