@@ -103,26 +103,27 @@
   <!-- cluster -->
   <rect x="710" y="150" width="360" height="400" rx="12" class="cluster"/>
   <text x="890" y="180" text-anchor="middle" class="name">Aeron Cluster</text>
-  <text x="890" y="199" text-anchor="middle" class="small">3 members · Raft consensus · fsync on</text>
+  <text x="890" y="199" text-anchor="middle" class="small">3 members · fsync on every write</text>
 
-  <rect x="840" y="220" width="100" height="54" rx="8" class="leader"/>
-  <text x="890" y="243" text-anchor="middle" class="label strong">Member 1</text>
-  <text x="890" y="262" text-anchor="middle" class="small lead">leader</text>
-
-  <rect x="745" y="344" width="100" height="54" rx="8" class="member"/>
-  <text x="795" y="367" text-anchor="middle" class="label strong">Member 2</text>
-  <text x="795" y="386" text-anchor="middle" class="small">follower</text>
-
-  <rect x="935" y="344" width="100" height="54" rx="8" class="member"/>
-  <text x="985" y="367" text-anchor="middle" class="label strong">Member 3</text>
-  <text x="985" y="386" text-anchor="middle" class="small">follower</text>
-
-  <line x1="862" y1="276" x2="815" y2="340" class="repl" marker-end="url(#arrow-teal)"/>
-  <line x1="918" y1="276" x2="965" y2="340" class="repl" marker-end="url(#arrow-teal)"/>
-  <text x="890" y="318" text-anchor="middle" class="small">replicates the log</text>
-
-  <text x="890" y="428" text-anchor="middle" class="label strong">committed once written with fsync</text>
-  <text x="890" y="446" text-anchor="middle" class="label strong">on a majority (2 of 3)</text>
+  <!-- Raft: the members on a circle, the leader replicating to each follower -->
+  <circle cx="890" cy="340" r="95" fill="#ffffff" fill-opacity="0.55" stroke="none"/>
+  <path d="M962.8,278.9 A95,95 0 0 1 984.1,353.2" class="repl" marker-end="url(#arrow-teal)"/>
+  <path d="M817.2,278.9 A95,95 0 0 0 795.9,353.2" class="repl" marker-end="url(#arrow-teal)"/>
+  <path d="M944.5,417.8 A95,95 0 0 1 835.5,417.8" class="repl" stroke-dasharray="5 5" stroke-opacity="0.7"/>
+  <text x="890" y="314" text-anchor="middle" class="label strong">Raft consensus</text>
+  <text x="890" y="332" text-anchor="middle" class="small">the leader replicates;</text>
+  <text x="890" y="348" text-anchor="middle" class="small">committed with fsync</text>
+  <text x="890" y="364" text-anchor="middle" class="small">on 2 of 3</text>
+  <rect x="840" y="218" width="100" height="54" rx="8" class="leader"/>
+  <text x="890" y="241" text-anchor="middle" class="label strong">Member 1</text>
+  <text x="890" y="260" text-anchor="middle" class="small lead">leader</text>
+  <rect x="758" y="361" width="100" height="54" rx="8" class="member"/>
+  <text x="808" y="384" text-anchor="middle" class="label strong">Member 2</text>
+  <text x="808" y="403" text-anchor="middle" class="small">follower</text>
+  <rect x="922" y="361" width="100" height="54" rx="8" class="member"/>
+  <text x="972" y="384" text-anchor="middle" class="label strong">Member 3</text>
+  <text x="972" y="403" text-anchor="middle" class="small">follower</text>
+  <text x="890" y="455" text-anchor="middle" class="small">a follower takes over in an election if the leader fails</text>
 
   <circle cx="740" cy="481" r="4" class="dot"/>
   <text x="752" y="486" class="label"><tspan class="strong">Shared state</tspan> — simultaneous use, SIM sequences</text>
