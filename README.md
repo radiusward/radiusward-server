@@ -57,7 +57,9 @@ a Helm chart and the libraries for developers. Documentation for operators and d
 
 ## Architecture in short
 
-![radiusward architecture: NAS → RADIUS servers A and B → a three-member Aeron Cluster → exporter and sinks](docs/architecture.svg)
+[![radiusward architecture: NAS → RADIUS servers A and B → a three-member Aeron Cluster → exporter and sinks](docs/architecture.svg)](docs/architecture.svg)
+
+<sub>Click the diagram to open it full size.</sub>
 
 - **RADIUS servers** (stateless, NIO): own the sockets, validate and authenticate packets, extract the hot attributes
   without allocating, forward accounting to the cluster and reply after commit; decide Access-Requests on worker
