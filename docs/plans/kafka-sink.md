@@ -1,0 +1,24 @@
+# Plan: the Kafka sink
+
+Design: [ADR 0069](../adr/0069-kafka-sink.md). The sink's page: [sinks/kafka.md](../sinks/kafka.md). Roadmap: Phase 3b.
+
+Status: K1 done; K2 next.
+
+Each package is its own branch and pull request, merged when every test passes.
+
+| | What | Status |
+|---|---|---|
+| K1 | ADR 0069, the sink's page, this plan; the file sink's JSON records move to `export-api` as `ExportJson`, shared by both sinks | ✅ |
+| K2 | `sinks/kafka`: the transactional writer, the checkpoint topic, fencing by `transactional.id` and by epoch; the sink guide's tests and the second-producer test against `apache/kafka` (Testcontainers) | |
+| K3 | `transactions = false` (`IDEMPOTENT_REPLAY`), `create.topics`, `sink.<name>.kafka.*` passed to the producer, metrics; `docs/configuration.md` | |
+| K4 | `radiusward admin verify-export` for Kafka; the plug-in in the image; a `kafka` profile in Compose and values in the Helm chart | |
+| K5 | a nightly fault-injection scenario (leader killed under load, every acknowledged record in Kafka); README, roadmap and the architecture diagram's Kafka box no longer "planned" | |
+
+## Decisions (2026-12-04)
+
+- Both data topics are keyed by the session (NAS-wide events by `nas:<nas id>`), not by `event_id` as the roadmap
+  first said: a session's records stay in order in one partition; events are deduplicated by the `event_id` field and
+  header.
+- The mode without transactions comes in K3, for services that do not offer them.
+- The image bundles the plug-in, like the PostgreSQL sink.
+- Tests run against the official `apache/kafka` image (KRaft); Redpanda may follow as a second broker.

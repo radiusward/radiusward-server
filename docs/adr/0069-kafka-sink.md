@@ -1,0 +1,75 @@
+# ADR 0069: A Kafka sink with Kafka transactions as its checkpoint
+
+Status: Accepted (2026-12-04). Phase 3b. Plan: [plans/kafka-sink.md](../plans/kafka-sink.md). Refines ADR 0007 and
+ADR 0017.
+
+## Context
+Kafka is the hub when several systems need radiusward's accounting: export once, consume many times (billing, a
+warehouse, fraud checks). The roadmap plans a Kafka sink for Phase 3b. The exporter asks every sink for two things
+whatever the store (ADR 0017): events written **once** (insert if absent by `eventId`) and sessions that never move
+back (update only if newer by `projectionVersion`), with a checkpoint that resumes exactly where the data ends and a
+lease epoch that fences an exporter which lost its lease. Kafka has no conditional writes, so neither rule can be
+checked by the broker; it does have transactions across partitions and topics, producer fencing by
+`transactional.id`, and compacted topics.
+
+## Decision
+- **One Kafka transaction per batch**, holding the batch's records and one checkpoint record (`toPosition`, lease
+  `epoch`). Consumers that read with `isolation.level=read_committed` see a batch completely or not at all. The sink
+  reports `CheckpointStyle.TRANSACTIONAL`; on open it reads the last committed checkpoint record of its name and
+  returns it from `storedPosition()`. `write` returns after `commitTransaction`, with `acks=all` and idempotence on:
+  durable as far as the topic's replication and `min.insync.replicas` make it.
+- **Fencing on two layers:** every exporter of a sink uses the same `transactional.id` (`radiusward-<sink>` by
+  default), so a new owner's `initTransactions` fences the old producer and its commit fails; the sink reports that
+  as `FencedException`. Independently, a batch with an older lease epoch than the stored checkpoint's is refused, as
+  in the file and PostgreSQL sinks.
+- **Topics:**
+
+  | Topic (default name) | Key | Cleanup | Records |
+  |---|---|---|---|
+  | `radiusward.sessions` | `sessionKey` | compact | the session snapshot of every change |
+  | `radiusward.events` (mode `sessions+events`) | `sessionKey`; `nas:<nasId>` for NAS-wide events | delete (retention) | every exported event |
+  | `radiusward.checkpoints` | the sink's name | compact, one partition | position and epoch; the sink's own |
+
+  Both data topics key by session, so everything about a session stays in one partition in log order. The roadmap's
+  `key = event_id` is replaced: it spreads a session's events over partitions and loses their order, and
+  deduplication does not need the key (below).
+- **Values** are the JSON records the file sink writes, moved to `export-api` as `ExportJson` so both sinks produce
+  the same bytes: `{"type":"session",…}` and `{"type":"event",…}` with the typed common values and the canonical
+  attribute JSON. Headers carry `radiusward-type`, `radiusward-version` (the session's `projectionVersion`, the
+  event's log position) and, on events, `radiusward-event-id`, so consumers can route and deduplicate without parsing.
+- **The two rules move to the consumer**, documented in [the sink's page](../sinks/kafka.md): read committed, keep a
+  session snapshot only if its `version` is newer than the one held, deduplicate events by `event_id`. Within a
+  transaction nothing repeats; repeats appear only after `radiusward admin resync`, and only as an unbroken tail of the
+  log, so the newest snapshot of every session is again the last record of its key and compaction keeps it.
+- **Without transactions** (`transactions = false`, for brokers or services that do not offer them): the sink reports
+  `IDEMPOTENT_REPLAY`, stores no position (`storedPosition()` = -1) and the exporter resumes from the cluster's
+  checkpoint (`ExportDecisions.startPosition`). After a crash or a lease handover the last batches can be sent again;
+  the consumer rules make that harmless.
+- **Settings** under `sink.<name>.*`: `bootstrap.servers`, `mode`, the three topic names, `transactions`,
+  `transactional.id`, `create.topics` (with `partitions` and `replication.factor`), and `kafka.*` passed to the
+  producer unchanged (TLS, SASL, MSK IAM, Event Hubs) so that no authentication scheme needs code of its own.
+  `buffer.memory` defaults to 8 MiB instead of the client's 32 MiB, for the 1 GiB member (ADR 0004).
+- **Packaging:** a module `sinks/kafka` with `org.apache.kafka:kafka-clients` (Apache-2.0) as its only new runtime
+  dependency, never in the server, the cluster service or the hot path. The image bundles it in `plugins/`, like the
+  PostgreSQL sink.
+- **Tests** against the official `apache/kafka` image (KRaft) through Testcontainers, skipped locally without Docker
+  and required in CI: the guide's four (every batch twice, an older epoch after a newer one, sessions out of order, a
+  connection killed mid-batch), a second producer with the same `transactional.id`, the mode without transactions,
+  topic creation, the checkpoint read back after a restart. `admin verify-export` learns to read the topics, and a
+  nightly fault-injection scenario kills the leader under load with a Kafka sink attached.
+
+## Alternatives
+- **Idempotent replay only:** simpler, but every crash would repeat a batch for consumers; transactions give the same
+  exactly-once view the database sinks give, at the cost of one commit per batch (milliseconds, against the default
+  `batch.linger` of 200 ms).
+- **Kafka Connect from the PostgreSQL sink or the files:** works today without new code, but needs a database or a
+  shared directory and a Connect cluster between radiusward and Kafka; the direct sink needs neither.
+- **Avro or Protobuf with a schema registry:** later, if asked for; JSON matches the file sink and needs no registry.
+
+## Consequences
+- One new runtime dependency in one plug-in module, about 5 MB with its compression libraries, some of them with
+  native code for amd64 and arm64.
+- Consumers carry the two rules; the page states them, and `ExportJson` defines the record once for files and Kafka.
+- Operators size the brokers' transaction log (`transaction.state.log.replication.factor`,
+  `transaction.state.log.min.isr`) like any transactional producer's.
+- The roadmap's Kafka row changes from `key = event_id` to the session key with `event_id` in a header.

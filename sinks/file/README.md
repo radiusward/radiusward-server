@@ -18,7 +18,7 @@ two classes as an example.
 | Type | Role |
 |---|---|
 | `FileSinkProvider` | the `SinkProvider` for `type = file`, registered in `META-INF/services` |
-| `FileSink` | writes `{"type":"event",…}` and `{"type":"session",…}` lines to `<dir>/<sink>-m<member>-<position>.jsonl`, rotated at `max.file.size` |
+| `FileSink` | writes `{"type":"event",…}` and `{"type":"session",…}` lines (`ExportJson` from `export-api`, the records the Kafka sink will send too) to `<dir>/<sink>-m<member>-<position>.jsonl`, rotated at `max.file.size` |
 
 - **Transactional per member** (`CheckpointStyle.TRANSACTIONAL`): after the data is fsynced, `<sink>.position`
   records position, epoch, file and length (written to a temporary file, fsynced, renamed). On open the active file is

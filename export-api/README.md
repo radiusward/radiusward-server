@@ -32,6 +32,7 @@ Gradle: `compileOnly("io.radiusward:radiusward-export-api")` for a plug-in (vers
 | `ExportEvent`, `SessionSnapshot` | an accounting event with its outcome, keys and raw attributes; a session's state with its `projectionVersion` |
 | `SinkContext` | the sink's name, the member, its `sink.<name>.*` settings, the storage mode, and `attributes()` to decode raw attributes |
 | `Attributes` | `common(raw)` for typed columns, `json(raw, exclude)` for the canonical attribute JSON |
+| `ExportJson` | the JSON record of an event or session (`{"type":"event",…}`, `{"type":"session",…}`), the one the file and Kafka sinks write |
 | `FencedException` | thrown by `write` when an exporter with a newer epoch has already written: this one steps back |
 | `StorageMode` | `sessions` or `sessions+events` |
 | `SqlMigrations` | versioned SQL migrations for sinks that own a schema (`apply`, or `script` for a DBA) |

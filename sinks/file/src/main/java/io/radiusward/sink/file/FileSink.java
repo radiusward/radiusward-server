@@ -8,8 +8,8 @@ import io.radiusward.export.AccountingSink;
 import io.radiusward.export.Attributes;
 import io.radiusward.export.Batch;
 import io.radiusward.export.ExportEvent;
+import io.radiusward.export.ExportJson;
 import io.radiusward.export.FencedException;
-import io.radiusward.export.Json;
 import io.radiusward.export.SessionSnapshot;
 import io.radiusward.export.SinkContext;
 import io.radiusward.export.StorageMode;
@@ -22,10 +22,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.time.Instant;
 
 /**
- * Writes JSON lines ({@code {"type":"event",...}} and {@code {"type":"session",...}}) to
+ * Writes JSON lines ({@link io.radiusward.export.ExportJson}: {@code {"type":"event",...}} and {@code {"type":"session",...}}) to
  * {@code <dir>/<sink>-m<member>-<position>.jsonl}, rotated at {@code max.file.size}.
  *
  * <p>Transactional on this member: after the data is fsynced, {@code <sink>.position} records position, epoch,
@@ -98,11 +97,13 @@ public final class FileSink implements AccountingSink {
                 256 * (batch.events().size() + batch.sessions().size()) + 16);
         if (events) {
             for (ExportEvent e : batch.events()) {
-                event(out, e);
+                ExportJson.event(out, e, attributes);
+                out.append('\n');
             }
         }
         for (SessionSnapshot s : batch.sessions()) {
-            session(out, s);
+            ExportJson.session(out, s, attributes);
+            out.append('\n');
         }
         ByteBuffer bytes = ByteBuffer.wrap(out.toString().getBytes(StandardCharsets.UTF_8));
         while (bytes.hasRemaining()) {
@@ -132,86 +133,6 @@ public final class FileSink implements AccountingSink {
         file = dir.resolve(context.name() + "-m" + context.memberId() + "-" + fromPosition + ".jsonl");
         channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
         channel.position(channel.size());
-    }
-
-    private void event(StringBuilder out, ExportEvent e) {
-        Attributes.Common common = attributes.common(e.rawAttributes());
-        out.append("{\"type\":\"event\",\"event_id\":\"").append(e.eventId()).append('"');
-        field(out, "log_position", e.logPosition());
-        field(out, "committed_at", Instant.ofEpochMilli(e.commitTime()).toString());
-        field(out, "nas_id", e.nasId());
-        field(out, "nas_device", e.nasDevice());
-        field(out, "server_id", e.serverId());
-        field(out, "session_key", e.sessionKey() == null ? null : e.sessionKey().toString());
-        field(out, "acct_session_id", e.acctSessionId());
-        field(out, "status_type", e.statusType());
-        field(out, "outcome", e.outcome().name().toLowerCase(java.util.Locale.ROOT));
-        field(out, "session_seconds", e.sessionTime());
-        field(
-                out,
-                "source_event_at",
-                e.eventTimestamp() == null
-                        ? null
-                        : Instant.ofEpochSecond(e.eventTimestamp()).toString());
-        field(out, "input_octets", e.inputOctets());
-        field(out, "output_octets", e.outputOctets());
-        common(out, common);
-        field(out, "attribute_format", Attributes.JSON_FORMAT);
-        String json = attributes.json(e.rawAttributes(), Attributes.COMMON_NAMES);
-        out.append(",\"attributes\":").append(json == null ? "null" : json).append("}\n");
-    }
-
-    private void session(StringBuilder out, SessionSnapshot s) {
-        out.append("{\"type\":\"session\",\"session_key\":\"")
-                .append(s.sessionKey())
-                .append('"');
-        field(out, "version", s.projectionVersion());
-        field(out, "nas_id", s.nasId());
-        field(out, "nas_device", s.nasDevice());
-        field(out, "acct_session_id", s.acctSessionId());
-        field(out, "state", s.state().name().toLowerCase(java.util.Locale.ROOT));
-        field(out, "close_cause", s.closeCause().name().toLowerCase(java.util.Locale.ROOT));
-        field(out, "status_type", s.statusType());
-        field(out, "session_seconds", s.sessionTime());
-        field(out, "input_octets", s.inputOctets());
-        field(out, "output_octets", s.outputOctets());
-        field(out, "last_received_at", Instant.ofEpochMilli(s.lastReceivedAt()).toString());
-        field(
-                out,
-                "started_at",
-                s.startedAt() == null
-                        ? null
-                        : Instant.ofEpochMilli(s.startedAt()).toString());
-        field(
-                out,
-                "stopped_at",
-                s.stoppedAt() == null
-                        ? null
-                        : Instant.ofEpochMilli(s.stoppedAt()).toString());
-        if (s.rawAttributes() != null) {
-            common(out, attributes.common(s.rawAttributes()));
-        }
-        out.append("}\n");
-    }
-
-    private static void common(StringBuilder out, Attributes.Common c) {
-        field(out, "user_name", c.userName());
-        field(out, "framed_ip", c.framedIp());
-        field(out, "nas_ip", c.nasIp());
-        field(out, "calling_station_id", c.callingStationId());
-        field(out, "terminate_cause", c.terminateCause());
-        field(out, "acct_multi_session_id", c.acctMultiSessionId());
-    }
-
-    private static void field(StringBuilder out, String name, Object value) {
-        out.append(",\"").append(name).append("\":");
-        if (value == null) {
-            out.append("null");
-        } else if (value instanceof Number) {
-            out.append(value);
-        } else {
-            Json.quote(out, value.toString());
-        }
     }
 
     @Override
