@@ -57,15 +57,7 @@ a Helm chart and the libraries for developers. Documentation for operators and d
 
 ## Architecture in short
 
-```text
- NAS ──UDP/TLS/DTLS/TCP──▶ server A  ─┐                       ┌──▶ sink: PostgreSQL
-                           server B  ─┼─▶ Aeron Cluster ──────┼──▶ sink: JSON files
-                              │       │   (3 nodes, Raft,     └──▶ sink: RADIUS forwarding
-                              │       │    fsync, dedup,
-                              │       │    shared auth state)
- Accounting-Response ◀────────┼───────┘   only after commit
- Access-Accept/Reject ◀── identity stores (file, SQL, LDAP/AD, Netlogon) · home servers (proxying)
-```
+![radiusward architecture: NAS → RADIUS servers A and B → a three-member Aeron Cluster → exporter and sinks](docs/architecture.svg)
 
 - **RADIUS servers** (stateless, NIO): own the sockets, validate and authenticate packets, extract the hot attributes
   without allocating, forward accounting to the cluster and reply after commit; decide Access-Requests on worker

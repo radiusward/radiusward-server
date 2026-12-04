@@ -1,0 +1,211 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 800" width="1400" height="800" role="img" aria-labelledby="title desc">
+  <title id="title">radiusward architecture</title>
+  <desc id="desc">NAS send requests to two stateless RADIUS servers. The RADIUS servers look up users in identity stores, proxy realms to home servers, and send accounting to a three-member Aeron Cluster that commits it with fsync on a majority before the Accounting-Response is sent. An exporter in every member writes the committed log to sinks: PostgreSQL, JSON-lines files and RADIUS forwarding.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#4a6fa5"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2b8a94"/>
+    </marker>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif; fill: #1f2a44; }
+      .title { font-size: 30px; font-weight: 700; }
+      .subtitle { font-size: 15px; fill: #5b6578; }
+      .head { font-size: 17px; font-weight: 700; }
+      .name { font-size: 15px; font-weight: 700; }
+      .label { font-size: 13px; }
+      .small { font-size: 12px; fill: #5b6578; }
+      .strong { font-weight: 700; }
+      .lead { fill: #c4621a; font-weight: 600; }
+      .panel { fill: #f5f7fa; stroke: #c7cfdb; stroke-width: 1.5; }
+      .card { fill: #e8f1f8; stroke: #3d6ea8; stroke-width: 1.5; }
+      .cluster { fill: #e6f3f4; stroke: #2b8a94; stroke-width: 2; }
+      .member { fill: #ffffff; stroke: #2b8a94; stroke-width: 1.5; }
+      .leader { fill: #fff6ee; stroke: #c4621a; stroke-width: 2; }
+      .sink { fill: #ffffff; stroke: #3d6ea8; stroke-width: 1.5; }
+      .flow { stroke: #4a6fa5; stroke-width: 2; fill: none; }
+      .repl { stroke: #2b8a94; stroke-width: 2; fill: none; }
+      .icon { fill: none; stroke: #3d6ea8; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+      .dot { fill: #2b8a94; }
+      .opsdot { fill: #3d6ea8; }
+    </style>
+  </defs>
+
+  <rect width="1400" height="800" fill="#ffffff"/>
+
+  <!-- title -->
+  <text x="700" y="52" text-anchor="middle" class="title">radiusward — replicated RADIUS in Java on Aeron Cluster</text>
+  <text x="700" y="82" text-anchor="middle" class="subtitle">Accounting is acknowledged only after it is written with fsync on a majority of three members</text>
+
+  <!-- column headings -->
+  <text x="110" y="135" text-anchor="middle" class="head">NAS</text>
+  <text x="450" y="135" text-anchor="middle" class="head">RADIUS servers</text>
+  <text x="890" y="135" text-anchor="middle" class="head">Replicated cluster</text>
+  <text x="1255" y="135" text-anchor="middle" class="head">Export</text>
+
+  <!-- NAS -->
+  <rect x="30" y="150" width="160" height="330" rx="10" class="panel"/>
+  <!-- access point -->
+  <rect x="85" y="196" width="50" height="22" rx="5" class="icon"/>
+  <path d="M96,190 a18,18 0 0 1 28,0 M90,184 a26,26 0 0 1 40,0" class="icon"/>
+  <text x="110" y="240" text-anchor="middle" class="label">Wi-Fi controllers</text>
+  <!-- router -->
+  <rect x="80" y="272" width="60" height="26" rx="5" class="icon"/>
+  <path d="M90,285 h6 M102,285 h6 M114,285 h6 M126,285 h4" class="icon"/>
+  <text x="110" y="320" text-anchor="middle" class="label">BNG and routers</text>
+  <!-- switch -->
+  <rect x="80" y="352" width="60" height="22" rx="4" class="icon"/>
+  <path d="M88,363 h4 M97,363 h4 M106,363 h4 M115,363 h4 M124,363 h4" class="icon"/>
+  <text x="110" y="396" text-anchor="middle" class="label">switches, VPN</text>
+  <text x="110" y="440" text-anchor="middle" class="name">⋮</text>
+
+  <!-- NAS ↔ RADIUS servers -->
+  <text x="260" y="214" text-anchor="middle" class="label">Access-Request</text>
+  <text x="260" y="230" text-anchor="middle" class="label">Accounting-Request</text>
+  <line x1="192" y1="240" x2="328" y2="240" class="flow" marker-end="url(#arrow)"/>
+  <text x="260" y="257" text-anchor="middle" class="small">UDP · TLS · DTLS · TCP</text>
+
+  <text x="260" y="314" text-anchor="middle" class="label">Access-Accept / Reject</text>
+  <text x="260" y="330" text-anchor="middle" class="label">Accounting-Response</text>
+  <line x1="328" y1="340" x2="192" y2="340" class="flow" marker-end="url(#arrow)"/>
+
+  <text x="260" y="410" text-anchor="middle" class="label">CoA / Disconnect</text>
+  <line x1="328" y1="420" x2="192" y2="420" class="flow" marker-end="url(#arrow)"/>
+
+  <!-- RADIUS servers -->
+  <rect x="330" y="150" width="240" height="330" rx="10" class="panel"/>
+  <text x="450" y="176" text-anchor="middle" class="small">UDP · RadSec · DTLS · TCP</text>
+  <text x="450" y="194" text-anchor="middle" class="small">stateless · non-blocking NIO · Java 25</text>
+
+  <rect x="350" y="212" width="200" height="110" rx="8" class="card"/>
+  <rect x="368" y="236" width="34" height="46" rx="4" class="icon"/>
+  <path d="M375,248 h20 M375,258 h20 M375,268 h12" class="icon"/>
+  <text x="414" y="254" class="name">RADIUS server A</text>
+  <text x="414" y="274" class="small">authenticates, decides,</text>
+  <text x="414" y="290" class="small">forwards accounting</text>
+
+  <rect x="350" y="346" width="200" height="110" rx="8" class="card"/>
+  <rect x="368" y="370" width="34" height="46" rx="4" class="icon"/>
+  <path d="M375,382 h20 M375,392 h20 M375,402 h12" class="icon"/>
+  <text x="414" y="388" class="name">RADIUS server B</text>
+  <text x="414" y="408" class="small">the NAS's secondary,</text>
+  <text x="414" y="424" class="small">same replicated state</text>
+
+  <!-- RADIUS servers ↔ cluster -->
+  <text x="640" y="262" text-anchor="middle" class="label">accounting,</text>
+  <text x="640" y="278" text-anchor="middle" class="label">shared auth state</text>
+  <line x1="572" y1="288" x2="708" y2="288" class="flow" marker-end="url(#arrow)"/>
+  <line x1="708" y1="348" x2="572" y2="348" class="flow" marker-end="url(#arrow)"/>
+  <text x="640" y="367" text-anchor="middle" class="label">committed:</text>
+  <text x="640" y="383" text-anchor="middle" class="label">only now the reply</text>
+
+  <!-- cluster -->
+  <rect x="710" y="150" width="360" height="400" rx="12" class="cluster"/>
+  <text x="890" y="180" text-anchor="middle" class="name">Aeron Cluster</text>
+  <text x="890" y="199" text-anchor="middle" class="small">3 members · Raft consensus · fsync on</text>
+
+  <rect x="840" y="220" width="100" height="54" rx="8" class="leader"/>
+  <text x="890" y="243" text-anchor="middle" class="label strong">Member 1</text>
+  <text x="890" y="262" text-anchor="middle" class="small lead">leader</text>
+
+  <rect x="745" y="344" width="100" height="54" rx="8" class="member"/>
+  <text x="795" y="367" text-anchor="middle" class="label strong">Member 2</text>
+  <text x="795" y="386" text-anchor="middle" class="small">follower</text>
+
+  <rect x="935" y="344" width="100" height="54" rx="8" class="member"/>
+  <text x="985" y="367" text-anchor="middle" class="label strong">Member 3</text>
+  <text x="985" y="386" text-anchor="middle" class="small">follower</text>
+
+  <line x1="862" y1="276" x2="815" y2="340" class="repl" marker-end="url(#arrow-teal)"/>
+  <line x1="918" y1="276" x2="965" y2="340" class="repl" marker-end="url(#arrow-teal)"/>
+  <text x="890" y="318" text-anchor="middle" class="small">replicates the log</text>
+
+  <text x="890" y="428" text-anchor="middle" class="label strong">committed once written with fsync</text>
+  <text x="890" y="446" text-anchor="middle" class="label strong">on a majority (2 of 3)</text>
+
+  <circle cx="740" cy="481" r="4" class="dot"/>
+  <text x="752" y="486" class="label"><tspan class="strong">Shared state</tspan> — simultaneous use, SIM sequences</text>
+  <circle cx="740" cy="505" r="4" class="dot"/>
+  <text x="752" y="510" class="label"><tspan class="strong">Per-session deduplication</tspan> of retransmissions</text>
+  <circle cx="740" cy="529" r="4" class="dot"/>
+  <text x="752" y="534" class="label"><tspan class="strong">Snapshots</tspan>, log purge, reseeding a lost disk</text>
+
+  <!-- cluster → export -->
+  <text x="1105" y="196" text-anchor="middle" class="label">committed</text>
+  <text x="1105" y="212" text-anchor="middle" class="label">log</text>
+  <line x1="1072" y1="222" x2="1138" y2="222" class="flow" marker-end="url(#arrow)"/>
+
+  <!-- export -->
+  <rect x="1140" y="150" width="230" height="400" rx="10" class="panel"/>
+  <rect x="1158" y="180" width="194" height="70" rx="8" class="card"/>
+  <text x="1255" y="207" text-anchor="middle" class="name">Exporter</text>
+  <text x="1255" y="226" text-anchor="middle" class="small">in every member,</text>
+  <text x="1255" y="241" text-anchor="middle" class="small">one active (lease)</text>
+
+  <text x="1255" y="282" text-anchor="middle" class="label strong">Sinks</text>
+  <path d="M1172,252 V467" class="flow"/>
+  <line x1="1172" y1="321" x2="1186" y2="321" class="flow" marker-end="url(#arrow)"/>
+  <line x1="1172" y1="394" x2="1186" y2="394" class="flow" marker-end="url(#arrow)"/>
+  <line x1="1172" y1="467" x2="1186" y2="467" class="flow" marker-end="url(#arrow)"/>
+
+  <rect x="1188" y="296" width="164" height="50" rx="6" class="sink"/>
+  <text x="1270" y="317" text-anchor="middle" class="label strong">PostgreSQL</text>
+  <text x="1270" y="335" text-anchor="middle" class="small">sessions and events</text>
+
+  <rect x="1188" y="369" width="164" height="50" rx="6" class="sink"/>
+  <text x="1270" y="390" text-anchor="middle" class="label strong">JSON-lines files</text>
+  <text x="1270" y="408" text-anchor="middle" class="small">one record per line</text>
+
+  <rect x="1188" y="442" width="164" height="50" rx="6" class="sink"/>
+  <text x="1270" y="463" text-anchor="middle" class="label strong">RADIUS forwarding</text>
+  <text x="1270" y="481" text-anchor="middle" class="small">proxied realms' accounting</text>
+
+  <text x="1255" y="526" text-anchor="middle" class="small">more through the sink plug-in API</text>
+
+  <!-- RADIUS servers ↓ identity stores and home servers -->
+  <line x1="410" y1="482" x2="410" y2="597" class="flow" marker-end="url(#arrow)"/>
+  <text x="400" y="552" text-anchor="end" class="label">Access-Request:</text>
+  <text x="400" y="568" text-anchor="end" class="label">look up the user</text>
+
+  <line x1="545" y1="484" x2="545" y2="597" class="flow" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="557" y="552" class="label">proxied realms</text>
+  <text x="557" y="568" class="small">over RADIUS</text>
+
+  <!-- identity stores and home servers -->
+  <rect x="290" y="600" width="410" height="180" rx="10" class="panel"/>
+  <text x="495" y="626" text-anchor="middle" class="head">Identity stores and home servers</text>
+
+  <rect x="310" y="640" width="200" height="122" rx="8" class="card"/>
+  <ellipse cx="342" cy="666" rx="16" ry="5" class="icon"/>
+  <path d="M326,666 v26 a16,5 0 0 0 32,0 v-26 M326,679 a16,5 0 0 0 32,0" class="icon"/>
+  <text x="370" y="672" class="name">Identity stores</text>
+  <text x="326" y="718" class="label">users file · SQL (radcheck)</text>
+  <text x="326" y="736" class="label">LDAP · Active Directory</text>
+  <text x="326" y="754" class="label">Netlogon</text>
+
+  <rect x="525" y="640" width="160" height="122" rx="8" class="card"/>
+  <rect x="543" y="656" width="26" height="34" rx="3" class="icon"/>
+  <path d="M549,666 h14 M549,675 h14" class="icon"/>
+  <text x="543" y="718" class="name">Home servers</text>
+  <text x="543" y="736" class="small">other RADIUS servers,</text>
+  <text x="543" y="752" class="small">for proxied realms</text>
+
+  <!-- operations -->
+  <rect x="740" y="600" width="630" height="180" rx="10" class="panel"/>
+  <text x="1055" y="626" text-anchor="middle" class="head">Operations</text>
+
+  <circle cx="770" cy="668" r="5" class="opsdot"/>
+  <text x="784" y="673" class="label"><tspan class="strong">Prometheus</tspan> metrics · Grafana dashboards · alerts</text>
+  <circle cx="770" cy="704" r="5" class="opsdot"/>
+  <text x="784" y="709" class="label"><tspan class="strong">Health and readiness</tspan> · per-request traces</text>
+  <circle cx="770" cy="740" r="5" class="opsdot"/>
+  <text x="784" y="745" class="label"><tspan class="strong">CoA / Disconnect</tspan> through the HTTP API</text>
+
+  <circle cx="1130" cy="668" r="5" class="opsdot"/>
+  <text x="1144" y="673" class="label"><tspan class="strong">Continuous backup</tspan> and restore</text>
+  <circle cx="1130" cy="704" r="5" class="opsdot"/>
+  <text x="1144" y="709" class="label"><tspan class="strong">Helm chart</tspan> · systemd · Compose</text>
+  <circle cx="1130" cy="740" r="5" class="opsdot"/>
+  <text x="1144" y="745" class="label"><tspan class="strong">Configuration reload</tspan> on SIGHUP</text>
+</svg>
