@@ -52,7 +52,7 @@ row inserts.
 
 | Target | Phase | Idempotency | Notes |
 |---|---|---|---|
-| Apache Kafka (and Redpanda, Amazon MSK, Azure Event Hubs via the Kafka protocol) | 3b | key = `event_id`, idempotent producer; consumers deduplicate or use compaction | recommended hub when several systems need the data: export once, consume many times |
+| Apache Kafka (and Redpanda, Amazon MSK, Azure Event Hubs via the Kafka protocol) | 3b | one Kafka transaction per batch with its checkpoint; key = session, `event_id` in a header; consumers read committed, keep the newest session and deduplicate events ([ADR 0069](../adr/0069-kafka-sink.md), [plan](kafka-sink.md)) | recommended hub when several systems need the data: export once, consume many times |
 | Apache Pulsar, NATS JetStream, RabbitMQ streams | later | message id / dedup window = `event_id` | |
 | Apache Cassandra / ScyllaDB | later | primary key `event_id`; rewriting the same row is harmless (no `IF NOT EXISTS`) | unlogged batches per partition |
 | Amazon DynamoDB | later | `PutItem` with `attribute_not_exists(event_id)` or identical overwrite | `BatchWriteItem` (25 items) |

@@ -1,0 +1,80 @@
+# Kafka sink
+
+**Status: designed, being built** ([ADR 0069](../adr/0069-kafka-sink.md), [plan](../plans/kafka-sink.md)). This page
+describes the sink as it will ship; until the plan's K2 is done, `sink.<name>.type = kafka` is not available.
+
+The Kafka sink publishes radiusward's committed accounting to Apache Kafka, or to a service that speaks its
+protocol: Redpanda, Amazon MSK, Azure Event Hubs. It is the hub when several systems need the data: export once,
+consume many times.
+
+## What goes where
+
+| Topic (default name) | Key | Cleanup | Records |
+|---|---|---|---|
+| `radiusward.sessions` | session key | compact | the snapshot of a session after every change |
+| `radiusward.events` | session key; `nas:<nas id>` for Accounting-On/Off | delete (retention) | every exported event, only with `mode = sessions+events` |
+| `radiusward.checkpoints` | the sink's name | compact, one partition | the sink's position; not for consumers |
+
+The values are the same JSON records the [file sink](../../sinks/file/README.md) writes, one per Kafka record:
+
+```json
+{"type":"session","session_key":"…","version":4096,"nas_id":3,"acct_session_id":"s-1","state":"active",
+ "close_cause":"none","status_type":3,"session_seconds":600,"input_octets":1000,"output_octets":2000,
+ "last_received_at":"2026-01-01T00:00:00Z","started_at":"2025-12-31T23:50:00Z","stopped_at":null,
+ "user_name":"alice","framed_ip":"100.64.0.10", …}
+```
+
+Events add `event_id`, `log_position`, `committed_at`, `outcome` and the canonical attribute JSON
+(`attribute_format`, `attributes`). Every record has the headers `radiusward-type` (`session` or `event`) and
+`radiusward-version` (a session's `version`, an event's log position); events also have `radiusward-event-id`.
+
+Everything about one session lands in one partition, in the order the cluster committed it.
+
+## Rules for consumers
+
+1. **Read committed:** `isolation.level=read_committed`. The sink writes each batch in one Kafka transaction; an
+   aborted one (a crash, a lease handover) is never seen.
+2. **Sessions: keep the newest.** Store a session snapshot only if its `version` is greater than the one you hold.
+3. **Events: deduplicate by `event_id`.**
+
+Within transactions nothing repeats. Records repeat only after `radiusward admin resync` (which replays from an older
+position) or with `transactions = false`, and the two rules make that harmless. A replay is always an unbroken tail
+of the log, so the newest snapshot of a session is again the last record of its key, which compaction keeps.
+
+## Configuration
+
+```properties
+export.sinks = stream
+sink.stream.type = kafka
+sink.stream.bootstrap.servers = kafka-1:9092,kafka-2:9092,kafka-3:9092
+sink.stream.mode = sessions+events                  # default: sessions
+sink.stream.topic.sessions = radiusward.sessions    # the defaults
+sink.stream.topic.events = radiusward.events
+sink.stream.topic.checkpoints = radiusward.checkpoints
+sink.stream.transactions = true                     # false: for brokers without transactions, see below
+sink.stream.transactional.id = radiusward-stream    # default: radiusward-<sink>
+sink.stream.create.topics = false                   # true: create missing topics with the next two
+sink.stream.partitions = 12
+sink.stream.replication.factor = 3
+sink.stream.kafka.security.protocol = SASL_SSL      # sink.<name>.kafka.* goes to the Kafka producer unchanged
+sink.stream.kafka.sasl.mechanism = SCRAM-SHA-512
+```
+
+Secrets stay out of the file: reference the environment, `sink.stream.kafka.sasl.jaas.config = ${env:KAFKA_JAAS}`
+([configuration](../configuration.md); for plug-in settings an environment variable only overrides a key the file
+has). The producer's
+`buffer.memory` defaults to 8 MiB to fit the member's memory budget; `kafka.buffer.memory` raises it.
+
+**Without transactions** (`transactions = false`): the sink keeps no position of its own and resumes from the cluster's
+checkpoint, so after a crash or a lease handover the last batches can arrive again. Use it only where the broker
+offers no transactions; the consumer rules cover the repeats.
+
+## Brokers
+
+- Topics: replication factor 3 and `min.insync.replicas = 2` for the data topics, so `acks=all` means two copies.
+  `radiusward.sessions` and `radiusward.checkpoints` must be compacted; with `create.topics = true` the sink creates
+  them so.
+- Transactions: the brokers' transaction log (`transaction.state.log.replication.factor`,
+  `transaction.state.log.min.isr`) sized as for any transactional producer.
+- The sink's principal needs write on the three topics, read on `radiusward.checkpoints` and the transactional id
+  (`TransactionalId` resource), and `IdempotentWrite` on the cluster.

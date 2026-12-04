@@ -59,7 +59,7 @@ arrives. Events carry the state machine's outcome: `APPLIED`, `STALE` (older tha
 | SQLite | `INSERT OR IGNORE` | `ON CONFLICT DO UPDATE … WHERE` |
 | Cassandra / ScyllaDB | same primary key = same row | `USING TIMESTAMP <projectionVersion>` |
 | DynamoDB | `attribute_not_exists(event_id)` or identical overwrite | `ConditionExpression v < :v` |
-| Kafka | key = `eventId`, idempotent producer | compacted topic keyed by session with the version |
+| Kafka | one transaction per batch with the checkpoint; `eventId` in a header for consumers | compacted topic keyed by session; consumers keep the newest version ([ADR 0069](../adr/0069-kafka-sink.md)) |
 
 ## Packaging and licences
 
