@@ -1,7 +1,8 @@
 # Kafka sink
 
-**Status: designed, being built** ([ADR 0069](../adr/0069-kafka-sink.md), [plan](../plans/kafka-sink.md)). This page
-describes the sink as it will ship; until the plan's K2 is done, `sink.<name>.type = kafka` is not available.
+**Status: being built** ([ADR 0069](../adr/0069-kafka-sink.md), [plan](../plans/kafka-sink.md)). `sink.<name>.type =
+kafka` works in builds of `main` with the settings below; settings marked *(coming)* follow with K3, and the image
+includes the sink from K4.
 
 The Kafka sink publishes radiusward's committed accounting to Apache Kafka, or to a service that speaks its
 protocol: Redpanda, Amazon MSK, Azure Event Hubs. It is the hub when several systems need the data: export once,
@@ -51,13 +52,13 @@ sink.stream.mode = sessions+events                  # default: sessions
 sink.stream.topic.sessions = radiusward.sessions    # the defaults
 sink.stream.topic.events = radiusward.events
 sink.stream.topic.checkpoints = radiusward.checkpoints
-sink.stream.transactions = true                     # false: for brokers without transactions, see below
 sink.stream.transactional.id = radiusward-stream    # default: radiusward-<sink>
-sink.stream.create.topics = false                   # true: create missing topics with the next two
-sink.stream.partitions = 12
-sink.stream.replication.factor = 3
-sink.stream.kafka.security.protocol = SASL_SSL      # sink.<name>.kafka.* goes to the Kafka producer unchanged
-sink.stream.kafka.sasl.mechanism = SCRAM-SHA-512
+sink.stream.transactions = true                     # (coming) false: for brokers without transactions, see below
+sink.stream.create.topics = false                   # (coming) true: create missing topics with the next two
+sink.stream.partitions = 12                         # (coming)
+sink.stream.replication.factor = 3                  # (coming)
+sink.stream.kafka.security.protocol = SASL_SSL      # (coming) sink.<name>.kafka.* goes to the Kafka producer unchanged
+sink.stream.kafka.sasl.mechanism = SCRAM-SHA-512    # (coming)
 ```
 
 Secrets stay out of the file: reference the environment, `sink.stream.kafka.sasl.jaas.config = ${env:KAFKA_JAAS}`
@@ -65,7 +66,7 @@ Secrets stay out of the file: reference the environment, `sink.stream.kafka.sasl
 has). The producer's
 `buffer.memory` defaults to 8 MiB to fit the member's memory budget; `kafka.buffer.memory` raises it.
 
-**Without transactions** (`transactions = false`): the sink keeps no position of its own and resumes from the cluster's
+**Without transactions** (`transactions = false`, coming with K3): the sink keeps no position of its own and resumes from the cluster's
 checkpoint, so after a crash or a lease handover the last batches can arrive again. Use it only where the broker
 offers no transactions; the consumer rules cover the repeats.
 

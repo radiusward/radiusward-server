@@ -365,6 +365,10 @@ all), `sessions.retention` (closed sessions, default `0`: keep), `radacct.view` 
 
 File (`type=file`): `dir` (required), `mode`, `max.file.size` (`256m`).
 
+Kafka (`type=kafka`, [the sink's page](sinks/kafka.md)): `bootstrap.servers` (required), `mode`, `topic.sessions`
+(`radiusward.sessions`), `topic.events` (`radiusward.events`), `topic.checkpoints` (`radiusward.checkpoints`, compacted, one
+partition), `transactional.id` (`radiusward-<sink>`). The topics must exist.
+
 ## NAS clients (server)
 
 | Key | Default | Meaning |

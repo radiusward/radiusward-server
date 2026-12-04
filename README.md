@@ -220,6 +220,7 @@ class NasTest {
 | [`exporter`](exporter/README.md) | exports the committed log to sinks (lease, state-machine reducer) |
 | [`sinks/postgres`](sinks/postgres/README.md) | PostgreSQL sink |
 | [`sinks/file`](sinks/file/README.md) | JSON-lines sink |
+| [`sinks/kafka`](sinks/kafka/README.md) | Kafka sink, one transaction per batch (being built: [plan](docs/plans/kafka-sink.md)) |
 | [`sinks/radius`](sinks/radius/README.md) | forwards accounting of proxied realms to their home servers |
 | [`auth-api`](auth-api/README.md) | identity store and credential verifier plug-in API (public) |
 | [`stores/file`](stores/file/README.md) | users-file identity store |
