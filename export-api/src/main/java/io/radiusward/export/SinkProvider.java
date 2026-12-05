@@ -20,6 +20,16 @@ public interface SinkProvider {
     /** Called once for each {@code sink.<name>} of this type when the member starts; the exporter closes it at stop. */
     AccountingSink create();
 
+    /**
+     * Reads back what a sink of this type stored with these settings, for {@code radiusward admin verify-export}. Sinks
+     * that cannot be read back keep this default.
+     *
+     * @throws UnsupportedOperationException if this type offers no read-back
+     */
+    default ExportedSessions exportedSessions(SinkContext context) throws Exception {
+        throw new UnsupportedOperationException("sinks of type " + type() + " cannot be read back");
+    }
+
     /** A provider in code: {@code create} returns what {@code factory} supplies. */
     static SinkProvider of(String type, Supplier<AccountingSink> factory) {
         Objects.requireNonNull(type, "type");

@@ -27,7 +27,8 @@ Gradle: `compileOnly("io.radiusward:radiusward-export-api")` for a plug-in (vers
 | Type | Role |
 |---|---|
 | `AccountingSink` | `open`, `checkpointStyle`, `storedPosition` (-1 if none), `write(Batch)` (durable when it returns), `close`; `AccountingSink.of(batch -> ...)` makes one from a function for tests |
-| `SinkProvider` | `type()` (what `sink.<name>.type` names) and `create()`; `SinkProvider.of(type, factory)` makes one in code |
+| `SinkProvider` | `type()` (what `sink.<name>.type` names) and `create()`; `SinkProvider.of(type, factory)` makes one in code; optionally `exportedSessions(context)` to read back what the sink stored |
+| `ExportedSessions` | a sink's stored sessions read back (`session(key)`: stopped, session seconds), for `radiusward admin verify-export` |
 | `Batch` | the log range (`fromPosition`, `toPosition`], the lease `epoch`, the applied events and at most one snapshot per session |
 | `ExportEvent`, `SessionSnapshot` | an accounting event with its outcome, keys and raw attributes; a session's state with its `projectionVersion` |
 | `SinkContext` | the sink's name, the member, its `sink.<name>.*` settings, the storage mode, and `attributes()` to decode raw attributes |

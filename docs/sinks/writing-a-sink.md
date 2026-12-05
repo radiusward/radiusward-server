@@ -84,6 +84,13 @@ A member started in code (an embedded one, a test) also takes sinks that are not
 mine` as for a plug-in. The exporter runs it with the same contract, position and lease, so the class runs unchanged
 as a plug-in later. A type given in code must not also be a plug-in's.
 
+## Reading back
+
+A provider may also implement `exportedSessions(SinkContext)`: the stored session for a key (stopped, session
+seconds), read the way the store's consumers would. `radiusward admin verify-export --config <the members' file>
+--sink <name>` then checks the sink against an acknowledgement log and the replicated state. Without it, the command
+says the type cannot be read back. The Kafka sink's is an example (newest version per session, read committed).
+
 ## Testing
 
 Use the file sink (`sinks/file`) and the PostgreSQL sink (`sinks/postgres`, `PostgresSinkTest`) as references:

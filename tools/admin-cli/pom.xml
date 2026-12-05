@@ -27,6 +27,11 @@
             <artifactId>radiusward-server</artifactId>
         </dependency>
         <dependency>
+            <!-- verify-export against a sink read back through its plug-in (the exporter's plug-in loading) -->
+            <groupId>io.radiusward</groupId>
+            <artifactId>radiusward-exporter</artifactId>
+        </dependency>
+        <dependency>
             <!-- export-schema and verify-export (also brings the JDBC driver) -->
             <groupId>io.radiusward</groupId>
             <artifactId>radiusward-sink-postgres</artifactId>
@@ -34,6 +39,17 @@
         <dependency>
             <groupId>org.testcontainers</groupId>
             <artifactId>testcontainers-postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <!-- verify-export against Kafka in the tests; a plug-in in production, never in radiusward.jar -->
+            <groupId>io.radiusward</groupId>
+            <artifactId>radiusward-sink-kafka</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers-kafka</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>

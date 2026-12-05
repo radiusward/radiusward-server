@@ -31,6 +31,17 @@ Events add `event_id`, `log_position`, `committed_at`, `outcome` and the canonic
 
 Everything about one session lands in one partition, in the order the cluster committed it.
 
+## Checking the export
+
+`radiusward admin verify-export` compares an acknowledgement log (`radclient load --ack-log`) with the sessions topic,
+read as a consumer must: committed records, the newest version of every session. It takes the sink's settings and
+plug-in directory from the members' configuration and loads the plug-in itself:
+
+```bash
+radiusward admin verify-export --config /etc/radiusward/cluster.properties --sink kafka \
+    --ack-log acks.csv --nas-id 1001 [--members m0,m1,m2]      # --members: also equal to the replicated sessions
+```
+
 ## Rules for consumers
 
 1. **Read committed:** `isolation.level=read_committed`. The sink writes each batch in one Kafka transaction; an

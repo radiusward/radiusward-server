@@ -53,6 +53,8 @@ put the plug-in and its driver into `export.plugins.dir` (`/opt/radiusward/plugi
 radiusward admin sinks --members m0,m1,m2              # checkpoint, lag, owner, epoch, detached
 curl -s http://member:9090/metrics | grep radiusward_export_
 radiusward admin verify-export --jdbc-url … --ack-log acks.csv --nas-id 1001 --members m0,m1,m2
+radiusward admin verify-export --config /etc/radiusward/cluster.properties --sink kafka \
+    --ack-log acks.csv --nas-id 1001 --members m0,m1,m2       # a plug-in sink, read back through its plug-in
 ```
 
 | Situation | What happens | What to do |

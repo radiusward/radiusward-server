@@ -404,6 +404,30 @@ class KafkaSinkTest {
     }
 
     @Test
+    void theProviderReadsBackTheNewestVersionOfEverySession() throws Exception {
+        KafkaSink sink = open("sessions");
+        sink.write(batch(1, 0, 100));
+        sink.write(batch(1, 100, 200));
+        sink.close();
+        KafkaSink resynced = open("sessions"); // an older version written after the newer ones
+        resynced.write(batch(2, 0, 100));
+        resynced.close();
+
+        try (var read =
+                new KafkaSinkProvider().exportedSessions(new SinkContext(name, 0, settings("sessions"), null))) {
+            var s = read.session(SESSION);
+            assertThat(s).as("version 200 wins over the replayed 100").isNotNull();
+            assertThat(s.sessionSeconds()).isEqualTo(60);
+            assertThat(s.stopped()).isFalse();
+            assertThat(read.session(new UUID(7, 7))).isNull();
+        }
+        Map<String, String> missing = settings("sessions");
+        missing.put("topic.sessions", name + ".nowhere");
+        assertThatThrownBy(() -> new KafkaSinkProvider().exportedSessions(new SinkContext(name, 0, missing, null)))
+                .hasMessageContaining("does not exist");
+    }
+
+    @Test
     void theProviderNamesTheType() {
         KafkaSinkProvider provider = new KafkaSinkProvider();
         assertThat(provider.type()).isEqualTo("kafka");
