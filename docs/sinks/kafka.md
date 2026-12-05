@@ -1,8 +1,7 @@
 # Kafka sink
 
 **Status: being built** ([ADR 0069](../adr/0069-kafka-sink.md), [plan](../plans/kafka-sink.md)). `sink.<name>.type =
-kafka` works in builds of `main` with the settings below; settings marked *(coming)* follow with K3. The sink is a
-plug-in, not part of the image: from K4 each release attaches it as a zip to unpack into the plug-in directory, and
+kafka` works in builds of `main` with every setting below. The sink is a plug-in, not part of the image: from K4 each release attaches it as a zip to unpack into the plug-in directory, and
 the Helm chart installs it with `plugins: [kafka]`.
 
 The Kafka sink publishes radiusward's committed accounting to Apache Kafka, or to a service that speaks its
@@ -54,22 +53,37 @@ sink.stream.topic.sessions = radiusward.sessions    # the defaults
 sink.stream.topic.events = radiusward.events
 sink.stream.topic.checkpoints = radiusward.checkpoints
 sink.stream.transactional.id = radiusward-stream    # default: radiusward-<sink>
-sink.stream.transactions = true                     # (coming) false: for brokers without transactions, see below
-sink.stream.create.topics = false                   # (coming) true: create missing topics with the next two
-sink.stream.partitions = 12                         # (coming)
-sink.stream.replication.factor = 3                  # (coming)
-sink.stream.kafka.security.protocol = SASL_SSL      # (coming) sink.<name>.kafka.* goes to the Kafka producer unchanged
-sink.stream.kafka.sasl.mechanism = SCRAM-SHA-512    # (coming)
+sink.stream.transactions = true                     # false: for brokers without transactions, see below
+sink.stream.create.topics = false                   # true: create missing topics, with the next two if given
+sink.stream.partitions = 12                         # default: the brokers' num.partitions
+sink.stream.replication.factor = 3                  # default: the brokers' default.replication.factor
+sink.stream.kafka.security.protocol = SASL_SSL      # sink.<name>.kafka.* goes to the Kafka clients unchanged
+sink.stream.kafka.sasl.mechanism = SCRAM-SHA-512
 ```
 
 Secrets stay out of the file: reference the environment, `sink.stream.kafka.sasl.jaas.config = ${env:KAFKA_JAAS}`
 ([configuration](../configuration.md); for plug-in settings an environment variable only overrides a key the file
-has). The producer's
-`buffer.memory` defaults to 8 MiB to fit the member's memory budget; `kafka.buffer.memory` raises it.
+has). The producer's `buffer.memory` defaults to 8 MiB to fit the member's memory budget; `kafka.buffer.memory`
+raises it, and `kafka.compression.type` (`zstd`, `lz4`, `snappy`, `gzip`) compresses the records.
 
-**Without transactions** (`transactions = false`, coming with K3): the sink keeps no position of its own and resumes from the cluster's
-checkpoint, so after a crash or a lease handover the last batches can arrive again. Use it only where the broker
-offers no transactions; the consumer rules cover the repeats.
+`sink.<name>.kafka.*` takes any Kafka client setting except those the sink sets itself, which it refuses at start:
+`bootstrap.servers` (use `sink.<name>.bootstrap.servers`), `acks`, `enable.idempotence`, `transactional.id` (use
+`sink.<name>.transactional.id`), the serializers and deserializers, `isolation.level`, `enable.auto.commit` and
+`allow.auto.create.topics`.
+
+**Topics:** with `create.topics = true` the sink creates the topics it writes to that do not exist yet, on every
+start: `radiusward.sessions` and `radiusward.checkpoints` compacted, the checkpoint topic with one partition, the
+events topic only with `mode = sessions+events`. Existing topics are left as they are. Without it the topics must
+exist, and a missing checkpoint topic stops the sink with a message saying so.
+
+**Without transactions** (`transactions = false`): the sink keeps no position of its own and resumes from the
+cluster's checkpoint, so after a crash or a lease handover the last batches can arrive again. A batch counts as written once
+the brokers have acknowledged every record of it. Use it only where the broker offers no transactions; the consumer
+rules cover the repeats.
+
+**Metrics:** the exporter's per-sink metrics apply as to every sink (`radiusward_export_rows_total`,
+`radiusward_export_errors_total`, `radiusward_export_lag_seconds`, … with `sink="stream"`); the Kafka client's own
+metrics are not exported.
 
 ## Brokers
 

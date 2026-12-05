@@ -367,7 +367,10 @@ File (`type=file`): `dir` (required), `mode`, `max.file.size` (`256m`).
 
 Kafka (`type=kafka`, [the sink's page](sinks/kafka.md)): `bootstrap.servers` (required), `mode`, `topic.sessions`
 (`radiusward.sessions`), `topic.events` (`radiusward.events`), `topic.checkpoints` (`radiusward.checkpoints`, compacted, one
-partition), `transactional.id` (`radiusward-<sink>`). The topics must exist.
+partition), `transactional.id` (`radiusward-<sink>`), `transactions` (`true`; `false` keeps no position of its own),
+`create.topics` (`false`) with `partitions` and `replication.factor` (the brokers' defaults), `kafka.*` (any Kafka
+client setting except those the sink manages, e.g. `kafka.security.protocol`, `kafka.compression.type`;
+`kafka.buffer.memory` default `8388608`).
 
 ## NAS clients (server)
 

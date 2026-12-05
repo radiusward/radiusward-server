@@ -14,7 +14,7 @@ the hub when several systems need the data: export once, consume many times. `ra
 | Type | Role |
 |---|---|
 | `KafkaSinkProvider` | the `SinkProvider` for `type = kafka`, registered in `META-INF/services` |
-| `KafkaSink` | one Kafka transaction per batch: the records and a checkpoint record, fenced by `transactional.id` and by epoch |
+| `KafkaSink` | one Kafka transaction per batch: the records and a checkpoint record, fenced by `transactional.id` and by epoch; with `transactions = false`, records acknowledged by the brokers and no position of its own |
 
 One batch, one transaction:
 
@@ -39,10 +39,15 @@ sink.stream.topic.sessions = radiusward.sessions    # the defaults
 sink.stream.topic.events = radiusward.events
 sink.stream.topic.checkpoints = radiusward.checkpoints
 sink.stream.transactional.id = radiusward-stream    # default: radiusward-<sink>
+sink.stream.transactions = true                     # false: no transactions, no position of its own
+sink.stream.create.topics = false                   # true: create missing topics (partitions, replication.factor)
+sink.stream.kafka.security.protocol = SASL_SSL      # sink.<name>.kafka.*: any Kafka client setting
 ```
 
-The topics must exist: `radiusward.sessions` and `radiusward.checkpoints` compacted, the checkpoint topic with one
-partition. Still to come (K3): `transactions = false`, `create.topics`, and `sink.<name>.kafka.*` for TLS and SASL.
+Without `create.topics` the topics must exist: `radiusward.sessions` and `radiusward.checkpoints` compacted, the
+checkpoint topic with one partition. `sink.<name>.kafka.*` refuses the settings the sink manages (`acks`,
+`enable.idempotence`, `transactional.id`, serializers, `isolation.level`, …); all of them:
+[the sink's page](../../docs/sinks/kafka.md#configuration).
 
 ## Requirements
 

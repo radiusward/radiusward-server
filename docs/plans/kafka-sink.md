@@ -2,7 +2,7 @@
 
 Design: [ADR 0069](../adr/0069-kafka-sink.md). The sink's page: [sinks/kafka.md](../sinks/kafka.md). Roadmap: Phase 3b.
 
-Status: K1 and K2 done; K3 next.
+Status: K1–K3 done; K4 next.
 
 Each package is its own branch and pull request, merged when every test passes.
 
@@ -10,7 +10,7 @@ Each package is its own branch and pull request, merged when every test passes.
 |---|---|---|
 | K1 | ADR 0069, the sink's page, this plan; the file sink's JSON records move to `export-api` as `ExportJson`, shared by both sinks | ✅ |
 | K2 | `sinks/kafka`: the transactional writer, the checkpoint topic, fencing by `transactional.id` and by epoch; the sink guide's tests and the second-producer test against `apache/kafka` (Testcontainers) | ✅ |
-| K3 | `transactions = false` (`IDEMPOTENT_REPLAY`), `create.topics`, `sink.<name>.kafka.*` passed to the producer, metrics; `docs/configuration.md` | |
+| K3 | `transactions = false` (`IDEMPOTENT_REPLAY`), `create.topics`, `sink.<name>.kafka.*` passed to the Kafka clients (the sink's own settings refused); `docs/configuration.md`. Metrics: the exporter's per-sink metrics cover the sink, so none of its own | ✅ |
 | K4 | the plug-in, outside the image: `radiusward-sink-kafka-<version>-plugin.zip` on every release (the sink, `kafka-clients` and its libraries, `slf4j-api` and Log4j's slf4j bridge) and the image `ghcr.io/radiusward/radiusward-sink-kafka:<version>` with the same jars; a test that loads the sink from the zip through the exporter's plug-in class loader; `plugins` in the Helm chart (copied into the plug-in directory before the member starts) and a `kafka` profile in Compose; `radiusward admin verify-export` for Kafka; the zip's licences | |
 | K5 | a nightly fault-injection scenario (leader killed under load, every acknowledged record in Kafka); README, roadmap and the architecture diagram's Kafka box no longer "planned" | |
 
