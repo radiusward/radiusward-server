@@ -4,19 +4,25 @@
 |---|---|---|---|
 | **0** | Repo, build, CI; RADIUS codec; FreeRADIUS dictionaries + parser; code generation; vendor fixtures; allocation test + JMH; radclient; docs, ADRs, contributor guide | local | ✅ done ([report](phase-0.md#phase-0-report)) |
 | **1** | SBE protocol; Aeron Cluster (3 local nodes) with AccountingService, per-session dedup, snapshots; RADIUS server (NIO UdpAgent, response cache, ClusterClientAgent); NAS registry; in-JVM harness, dev mode, `run-local.sh`; e2e tests (`-Pe2e`): ACK-after-commit, kill -9 failover, retransmit + cross-server dedup, node restart | local, no Docker | ✅ done ([plan + report](phase-1.md)) |
-| **2** | One container image, docker-compose; failover without NAS retransmissions; Linux fault-injection tests (power loss with LazyFS, partition, full disk, overload at 2M sessions in 1 GiB); latency and memory measured; CI e2e, nightly linux tests, release workflow (GHCR, amd64 + arm64) | Docker | ✅ done ([plan + report](phase-2.md#phase-2-report)); first release candidate `v0.1.0-rc.1` on 2026-11-11 |
+| **2** | One container image, docker-compose; failover without NAS retransmissions; Linux fault-injection tests (power loss with LazyFS, partition, full disk, overload at 2M sessions in 1 GiB); latency and memory measured; CI e2e, nightly linux tests, release workflow (GHCR, amd64 + arm64) | Docker | ✅ done ([plan + report](phase-2.md#phase-2-report)) |
 | **3** | Exporter tailing the log; sink SPI (stable `export-api`); Postgres sink (COPY + ON CONFLICT) and file sink, lag policy, log purge, Prometheus metrics; Testcontainers | Docker | ✅ done ([plan + report](phase-3.md#phase-3-report)) |
-| **3b** | Generic JDBC sink with dialects for the relational databases below; Kafka sink | Docker | next |
+| **3b** | Kafka sink, a plug-in outside the image ([ADR 0069](../adr/0069-kafka-sink.md)); then a generic JDBC sink with dialects for the relational databases below | Docker, Kubernetes | in progress: the Kafka sink ([plan](kafka-sink.md)), K1–K4a done |
 | **4** | Helm chart (StatefulSet, PDB, anti-affinity, UDP LB with source IP preservation), systemd units, observability dashboards, chaos and load tests, ClusterBackup / DR runbooks | Kubernetes, bare metal | ✅ done ([plan + report](phase-4.md#phase-4-report)) |
-| **5** | Authentication and authorization (identity stores, Active Directory, EAP-TLS/PEAP/TTLS/TEAP/pwd), Simultaneous-Use through the cluster, RadSec, DTLS, CoA/Disconnect, proxying; EAP-SIM/AKA/AKA′ with local SIM keys | local, Docker | ✅ done: 5.1–5.36 ([plan](phase-5-auth.md)), 5.37–5.41 ([SIM/AKA plan](eap-sim-aka.md)) |
-| **E** | radiusward as a library for development and tests: `radiusward-embedded` (one member, one RADIUS server in the developer's JVM), JUnit 5 extension, test client, BOM; every module on Maven Central under `io.radiusward` | Maven Central | designed ([plan](embedded.md), [ADR 0068](../adr/0068-embedded-radiusward-and-maven-central.md)) |
+| **5** | Authentication and authorization (identity stores, Active Directory, EAP-TLS/PEAP/TTLS/TEAP/pwd), Simultaneous-Use through the cluster, RadSec, DTLS, CoA/Disconnect, proxying with accounting forwarded to home servers (`radius` sink); EAP-SIM/AKA/AKA′ with local SIM keys | local, Docker | ✅ done: 5.1–5.36 ([plan](phase-5-auth.md)), 5.37–5.41 ([SIM/AKA plan](eap-sim-aka.md)) |
+| **E** | radiusward as a library for development and tests: `radiusward-embedded` (one member, one RADIUS server in the developer's JVM), JUnit 5 extension, test client, BOM; every module on Maven Central under `io.radiusward` | GitHub Packages, then Maven Central | ✅ E1–E6 done: `0.1.0` published 2026-11-30 ([plan](embedded.md), [ADR 0068](../adr/0068-embedded-radiusward-and-maven-central.md)); E7, Maven Central, waits for the domain, a Central Portal account and a signing key |
 
-Alongside the phases: benchmarks ([plan](benchmarks.md), [ADR 0066](../adr/0066-benchmarks.md)) and published test reports for the integration, end-to-end, fault-injection and Kubernetes suites
-([plan](test-reports.md), [ADR 0064](../adr/0064-test-reports.md)).
+**Releases:** `0.1.0-rc.1` (2026-11-11), `0.1.0-rc.2` (2026-11-20), `0.1.0` (2026-11-30): the container image, the
+Helm chart, `radiusward.jar` and the libraries for developers
+([releases](https://github.com/radiusward/radiusward-server/releases), [release.md](../operations/release.md)).
+
+Alongside the phases: benchmarks, weekly on GitHub and on demand on AWS ([plan](benchmarks.md),
+[ADR 0066](../adr/0066-benchmarks.md)); published test reports for the integration, end-to-end, fault-injection and
+Kubernetes suites ([plan](test-reports.md), [ADR 0064](../adr/0064-test-reports.md)); the documentation for operators
+and developers at [radiusward.com](https://radiusward.com/docs/).
 
 State-machine versions are gated since 2026-11-09 ([ADR 0005](../adr/0005-log-determinism-versioning.md)): version 5 is
 the baseline of the first release; every later rule change gets a new version and `atLeast(n)`, activated by the
-cluster once all members run it.
+cluster once all members run it. Version 8 is current.
 
 ## Sinks
 
@@ -25,8 +31,13 @@ the exporter core does reading, batching, retry, checkpoints, failover and lag f
 writes a batch durably and must be **idempotent by `event_id`** (writing an event twice changes nothing).
 Deployments usually run one sink; several at once are supported, each holding the log until it has caught up.
 
+Built in: `postgres` (Phase 3), `file` (JSON lines, Phase 3), `radius` (accounting of proxied realms forwarded to
+their home servers, Phase 5). As a plug-in: `kafka` (Phase 3b, in progress).
+
 **Drivers are not bundled unless their licence allows it** (the image is Apache-2.0). Other sinks ship as
-separate plug-ins; the operator adds the plug-in and the driver to `plugins/`.
+separate plug-ins; the operator adds the plug-in and the driver to `plugins/`. Sinks with heavy dependencies stay
+outside the image even when their licence would allow it, as the Kafka sink does
+([ADR 0069](../adr/0069-kafka-sink.md)): a zip on every release, and an image the Helm chart copies it from.
 
 ### Relational databases
 
@@ -52,7 +63,7 @@ row inserts.
 
 | Target | Phase | Idempotency | Notes |
 |---|---|---|---|
-| Apache Kafka (and Redpanda, Amazon MSK, Azure Event Hubs via the Kafka protocol) | 3b | one Kafka transaction per batch with its checkpoint; key = session, `event_id` in a header; consumers read committed, keep the newest session and deduplicate events ([ADR 0069](../adr/0069-kafka-sink.md), [plan](kafka-sink.md)) | recommended hub when several systems need the data: export once, consume many times |
+| Apache Kafka (and Redpanda, Amazon MSK, Azure Event Hubs via the Kafka protocol) | 3b, in progress (plug-in) | one Kafka transaction per batch with its checkpoint; key = session, `event_id` in a header; consumers read committed, keep the newest session and deduplicate events ([ADR 0069](../adr/0069-kafka-sink.md), [plan](kafka-sink.md)) | recommended hub when several systems need the data: export once, consume many times |
 | Apache Pulsar, NATS JetStream, RabbitMQ streams | later | message id / dedup window = `event_id` | |
 | Apache Cassandra / ScyllaDB | later | primary key `event_id`; rewriting the same row is harmless (no `IF NOT EXISTS`) | unlogged batches per partition |
 | Amazon DynamoDB | later | `PutItem` with `attribute_not_exists(event_id)` or identical overwrite | `BatchWriteItem` (25 items) |
@@ -60,4 +71,4 @@ row inserts.
 | Elasticsearch / OpenSearch | later | document id = `event_id` | bulk API; for search and dashboards |
 | Object storage (S3, GCS, Azure Blob) as Parquet / JSON lines | later | file names by log position range | archive and data lakes |
 
-Open questions: cloud load balancers verified only in a cloud account (MetalLB is tested nightly, [ADR 0062](../adr/0062-members-and-gateways-on-kubernetes.md)), Maven Central publishing.
+Open questions: cloud load balancers verified only in a cloud account (MetalLB is tested nightly, [ADR 0062](../adr/0062-members-and-gateways-on-kubernetes.md)); Maven Central publishing (E7 above).
