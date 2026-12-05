@@ -26,6 +26,7 @@ LINUX_TESTS_ARGS="-Dradiusward.outage.minutes=3 -Dradiusward.purge.minutes=8" sc
 | `ComposeSmokeIT` | the shipped `deploy/compose` stack | healthy, both RADIUS servers acknowledge, `/metrics` |
 | `MonitoringConfigIT` | `promtool` on `deploy/monitoring` | alert rules and scrape config valid |
 | `PostgresOutageIT` | PostgreSQL down under load (`radiusward.outage.minutes`, default 30) | ACKs continue, backlog drains, every acknowledged session in the database |
+| `KafkaExportFailoverIT` | the member exporting to Kafka killed under load (the release's plug-in zip on the members, a Kafka container) | ACKs continue, another member takes the sink with a newer epoch, every acknowledged session in Kafka and equal to the cluster (`verify-export` through the plug-in) |
 | `ExportLagBlockIT` | required sink, `maxLag` 30 s, PostgreSQL down | `EXPORT_LAG` stops ACKs, they resume after catch-up, nothing acknowledged missing |
 | `DetachIT` | optional sink, `maxLag` 20 s | detached without blocking ACKs, re-attaches, the lease stays put |
 | `ExportThroughputIT` | backlog drain per storage variant | faster than intake; rows/s and bytes per row |

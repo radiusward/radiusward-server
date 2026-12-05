@@ -25,8 +25,10 @@ import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.Container.ExecResult;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.Network;
+import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.images.builder.Transferable;
 import org.testcontainers.utility.DockerImageName;
+import org.testcontainers.utility.MountableFile;
 
 /**
  * Three cluster members, two RADIUS servers and a tools container in one Docker network with the static addresses
@@ -64,9 +66,10 @@ final class ContainerCluster implements AutoCloseable {
             long dataTmpfsMib,
             boolean postgres,
             Map<String, String> nodeEnv,
-            boolean systemd) {
+            boolean systemd,
+            boolean kafka) {
         static Options defaults() {
-            return new Options(2, false, 1024, 384, 0, false, Map.of(), false);
+            return new Options(2, false, 1024, 384, 0, false, Map.of(), false, false);
         }
 
         /**
@@ -75,31 +78,51 @@ final class ContainerCluster implements AutoCloseable {
          */
         Options systemd(boolean on) {
             return new Options(
-                    fileSyncLevel, lazyFs, nodeMemoryMib, serverMemoryMib, dataTmpfsMib, postgres, nodeEnv, on);
+                    fileSyncLevel, lazyFs, nodeMemoryMib, serverMemoryMib, dataTmpfsMib, postgres, nodeEnv, on, kafka);
         }
 
         Options fileSyncLevel(int level) {
-            return new Options(level, lazyFs, nodeMemoryMib, serverMemoryMib, dataTmpfsMib, postgres, nodeEnv, systemd);
+            return new Options(
+                    level, lazyFs, nodeMemoryMib, serverMemoryMib, dataTmpfsMib, postgres, nodeEnv, systemd, kafka);
         }
 
         Options lazyFs(boolean on) {
             return new Options(
-                    fileSyncLevel, on, nodeMemoryMib, serverMemoryMib, dataTmpfsMib, postgres, nodeEnv, systemd);
+                    fileSyncLevel, on, nodeMemoryMib, serverMemoryMib, dataTmpfsMib, postgres, nodeEnv, systemd, kafka);
         }
 
         /** Data directory on a tmpfs of this size (0: the image volume), to run out of disk space. */
         Options dataTmpfsMib(long mib) {
-            return new Options(fileSyncLevel, lazyFs, nodeMemoryMib, serverMemoryMib, mib, postgres, nodeEnv, systemd);
+            return new Options(
+                    fileSyncLevel, lazyFs, nodeMemoryMib, serverMemoryMib, mib, postgres, nodeEnv, systemd, kafka);
         }
 
         Options memoryMib(long node, long radiusServer) {
-            return new Options(fileSyncLevel, lazyFs, node, radiusServer, dataTmpfsMib, postgres, nodeEnv, systemd);
+            return new Options(
+                    fileSyncLevel, lazyFs, node, radiusServer, dataTmpfsMib, postgres, nodeEnv, systemd, kafka);
         }
 
         /** PostgreSQL at the compose address with the compose sink {@code pg} enabled on the members. */
         Options postgres(boolean on) {
             return new Options(
-                    fileSyncLevel, lazyFs, nodeMemoryMib, serverMemoryMib, dataTmpfsMib, on, nodeEnv, systemd);
+                    fileSyncLevel, lazyFs, nodeMemoryMib, serverMemoryMib, dataTmpfsMib, on, nodeEnv, systemd, kafka);
+        }
+
+        /**
+         * A single-node Kafka at {@link #KAFKA_IP} and the Kafka sink {@code kafka} on the members: the release's plug-in
+         * zip (unpacked by the build) as their plug-in directory, {@code deploy/compose/config/kafka-sink.properties}.
+         */
+        Options kafka(boolean on) {
+            return new Options(
+                    fileSyncLevel,
+                    lazyFs,
+                    nodeMemoryMib,
+                    serverMemoryMib,
+                    dataTmpfsMib,
+                    postgres,
+                    nodeEnv,
+                    systemd,
+                    on);
         }
 
         /** An extra environment variable for every member, e.g. {@code RADIUSWARD_SINK_PG_MAX_LAG=30s}. */
@@ -114,7 +137,8 @@ final class ContainerCluster implements AutoCloseable {
                     dataTmpfsMib,
                     postgres,
                     Map.copyOf(env),
-                    systemd);
+                    systemd,
+                    kafka);
         }
     }
 
@@ -129,6 +153,9 @@ final class ContainerCluster implements AutoCloseable {
     private final List<Member> radiusServers = new ArrayList<>();
     private final GenericContainer<?> tools;
     private final GenericContainer<?> postgres;
+    private final GenericContainer<?> kafka;
+    static final String KAFKA_IP = "172.28.0.60";
+    static final Path KAFKA_PLUGIN = Path.of(System.getProperty("radiusward.kafka.plugin", "target/kafka-plugin"));
     static final String POSTGRES_IP = "172.28.0.40";
     static final String JDBC_URL = "jdbc:postgresql://" + POSTGRES_IP + ":5432/radius";
 
@@ -147,6 +174,34 @@ final class ContainerCluster implements AutoCloseable {
                 .withNetwork(network)
                 .withCreateContainerCmdModifier(cmd ->
                         cmd.withIpv4Address(TOOLS_IP).withHostName("tools").withEntrypoint("sleep", "infinity"));
+        if (options.kafka()) {
+            // verify-export --config reads the sink from a members' file: the compose one, naming only this sink
+            tools.withCopyToContainer(MountableFile.forHostPath(KAFKA_PLUGIN), "/opt/radiusward/plugins")
+                    .withCopyToContainer(
+                            Transferable.of("export.sinks=kafka\n"
+                                    + new String(config("kafka-sink.properties").getBytes(), StandardCharsets.UTF_8)
+                                            .replaceAll("(?m)^export\\.sinks=.*$", "")),
+                            "/etc/radiusward/verify-kafka.properties");
+        }
+        kafka = options.kafka()
+                ? new GenericContainer<>(DockerImageName.parse("apache/kafka:4.4.0"))
+                        .withNetwork(network)
+                        .withEnv("KAFKA_NODE_ID", "1")
+                        .withEnv("KAFKA_PROCESS_ROLES", "broker,controller")
+                        .withEnv("KAFKA_LISTENERS", "PLAINTEXT://:9092,CONTROLLER://:9093")
+                        .withEnv("KAFKA_ADVERTISED_LISTENERS", "PLAINTEXT://" + KAFKA_IP + ":9092")
+                        .withEnv("KAFKA_CONTROLLER_LISTENER_NAMES", "CONTROLLER")
+                        .withEnv("KAFKA_LISTENER_SECURITY_PROTOCOL_MAP", "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT")
+                        .withEnv("KAFKA_CONTROLLER_QUORUM_VOTERS", "1@localhost:9093")
+                        .withEnv("KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR", "1")
+                        .withEnv("KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR", "1")
+                        .withEnv("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", "1")
+                        .withEnv("KAFKA_HEAP_OPTS", "-Xms256m -Xmx512m")
+                        .waitingFor(Wait.forLogMessage(".*Kafka Server started.*", 1)
+                                .withStartupTimeout(Duration.ofMinutes(2)))
+                        .withCreateContainerCmdModifier(
+                                cmd -> cmd.withIpv4Address(KAFKA_IP).withHostName("kafka"))
+                : null;
         postgres = options.postgres()
                 ? new GenericContainer<>(DockerImageName.parse("postgres:17-alpine"))
                         .withNetwork(network)
@@ -176,7 +231,7 @@ final class ContainerCluster implements AutoCloseable {
                 .withEnv("RADIUSWARD_ARCHIVE_FILE_SYNC_LEVEL", Integer.toString(options.fileSyncLevel()))
                 .withEnv("RADIUSWARD_TEST_LAZYFS", options.lazyFs() ? "1" : "0")
                 // the compose configuration exports to its PostgreSQL; tests that want an exporter set it themselves
-                .withEnv("RADIUSWARD_EXPORT_SINKS", options.postgres() ? "pg" : "")
+                .withEnv("RADIUSWARD_EXPORT_SINKS", exportSinks())
                 .withEnv(options.nodeEnv())
                 // a small tmpfs data directory needs a matching warning threshold (default 1 GiB)
                 .withEnv(
@@ -202,7 +257,34 @@ final class ContainerCluster implements AutoCloseable {
                                 .withTmpFs(Map.of("/var/lib/radiusward", "rw,size=" + options.dataTmpfsMib() + "m"));
                     }
                 });
+        if (options.kafka()) {
+            withKafkaSink(c);
+        }
         return c;
+    }
+
+    /** The members' export.sinks: the compose PostgreSQL and/or the Kafka sink, as the options ask. */
+    private String exportSinks() {
+        List<String> sinks = new ArrayList<>();
+        if (options.postgres()) {
+            sinks.add("pg");
+        }
+        if (options.kafka()) {
+            sinks.add("kafka");
+        }
+        return String.join(",", sinks);
+    }
+
+    /** The Kafka sink on a member: the plug-in and its settings, as compose.kafka.yaml gives them. */
+    private void withKafkaSink(GenericContainer<?> c) {
+        c.withCopyToContainer(MountableFile.forHostPath(KAFKA_PLUGIN), "/opt/radiusward/plugins")
+                .withCopyToContainer(config("kafka-sink.properties"), "/etc/radiusward/kafka-sink.properties")
+                .withCommand(
+                        "cluster-node",
+                        "--config",
+                        "/etc/radiusward/cluster.properties",
+                        "--config",
+                        "/etc/radiusward/kafka-sink.properties");
     }
 
     private GenericContainer<?> radiusServer(int index) {
@@ -347,6 +429,9 @@ final class ContainerCluster implements AutoCloseable {
                 postgres.start();
                 awaitPostgres(Duration.ofSeconds(60));
             }
+            if (kafka != null) {
+                kafka.start();
+            }
             nodes.parallelStream().forEach(n -> n.container().start());
             if (options.systemd()) {
                 nodes.parallelStream().forEach(this::enableUnit);
@@ -451,6 +536,27 @@ final class ContainerCluster implements AutoCloseable {
                 "radiusward",
                 "--jdbc-password",
                 "radiusward",
+                "--ack-log",
+                ackLog,
+                "--nas-id",
+                Integer.toString(NAS_ID),
+                "--members",
+                MEMBERS,
+                "--egress-host",
+                TOOLS_IP);
+        System.out.println(r.getStdout() + r.getStderr());
+        return r;
+    }
+
+    /** {@code radiusward admin verify-export} against the Kafka sink (read back through its plug-in) and the cluster. */
+    ExecResult verifyKafkaExport(String ackLog) {
+        ExecResult r = radiusward(
+                "admin",
+                "verify-export",
+                "--config",
+                "/etc/radiusward/verify-kafka.properties",
+                "--sink",
+                "kafka",
                 "--ack-log",
                 ackLog,
                 "--nas-id",
@@ -795,6 +901,15 @@ final class ContainerCluster implements AutoCloseable {
         tools.stop();
         if (postgres != null) {
             postgres.stop();
+        }
+        if (kafka != null) {
+            try {
+                Files.createDirectories(dir);
+                Files.writeString(dir.resolve("kafka.log"), kafka.getLogs());
+            } catch (IOException | RuntimeException e) {
+                System.err.println("could not save the log of kafka: " + e);
+            }
+            kafka.stop();
         }
         network.close();
     }

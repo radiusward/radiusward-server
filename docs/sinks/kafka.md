@@ -1,8 +1,9 @@
 # Kafka sink
 
-**Status: being built** ([ADR 0069](../adr/0069-kafka-sink.md), [plan](../plans/kafka-sink.md)). `sink.<name>.type =
-kafka` works in builds of `main` with every setting below. The sink is a plug-in, not part of the image: from K4 each release attaches it as a zip to unpack into the plug-in directory, and
-the Helm chart installs it with `node.export.kafka.enabled`.
+**Status: done** ([ADR 0069](../adr/0069-kafka-sink.md), [plan](../plans/kafka-sink.md)); in the release after 0.1.0.
+The sink is a plug-in, not part of the image: each release attaches it as a zip to unpack into the plug-in directory,
+and the Helm chart installs it with `node.export.kafka.enabled`. A nightly fault-injection test kills the member that
+exports to Kafka under load and checks that every acknowledged session is in Kafka.
 
 The Kafka sink publishes radiusward's committed accounting to Apache Kafka, or to a service that speaks its
 protocol: Redpanda, Amazon MSK, Azure Event Hubs. It is the hub when several systems need the data: export once,
