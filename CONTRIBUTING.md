@@ -134,7 +134,9 @@ Dependabot (`.github/dependabot.yml`) proposes updates of the pinned GitHub Acti
   ([writing-a-sink.md](docs/sinks/writing-a-sink.md)); tests that need Docker skip locally and fail in CI
   (`-Dradiusward.require.docker=true`).
 - **Dependencies:** plain JDBC, never Hibernate/an ORM; plain NIO `DatagramChannel`, never Netty.
-  The Maven enforcer bans both. Discuss any new runtime dependency before adding it.
+  The Maven enforcer bans both. Discuss any new runtime dependency before adding it. Optional integrations with heavy
+  dependencies (the Kafka sink) ship as plug-ins outside the image and `radiusward.jar`
+  ([ADR 0069](docs/adr/0069-kafka-sink.md)).
 - **Logging (Phase 1+):** Log4j2 async loggers; never log per packet on the hot path, never block the
   logging thread; parameterized, garbage-free calls only.
 - **Docker stays optional for development:** `./mvnw verify` and `-Pe2e` never need it; only the image,

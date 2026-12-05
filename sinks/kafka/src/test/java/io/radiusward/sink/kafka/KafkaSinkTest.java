@@ -34,6 +34,7 @@ import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.config.TopicConfig;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
@@ -106,13 +107,13 @@ class KafkaSinkTest {
         return s;
     }
 
-    private KafkaSink open(Map<String, String> settings) {
+    private KafkaSink open(Map<String, String> settings) throws Exception {
         KafkaSink sink = new KafkaSink();
         sink.open(new SinkContext(name, 0, settings, ATTRIBUTES));
         return sink;
     }
 
-    private KafkaSink open(String mode) {
+    private KafkaSink open(String mode) throws Exception {
         return open(settings(mode));
     }
 
@@ -325,18 +326,81 @@ class KafkaSinkTest {
     }
 
     @Test
-    void refusesAMissingCheckpointTopicAndUnsupportedSettings() {
+    void refusesAMissingCheckpointTopicAndMissingBrokers() {
         Map<String, String> missing = settings("sessions");
         missing.put("topic.checkpoints", name + ".nowhere");
-        assertThatThrownBy(() -> open(missing)).hasMessageContaining("does not exist");
-
-        Map<String, String> plain = settings("sessions");
-        plain.put("transactions", "false");
-        assertThatThrownBy(() -> open(plain)).hasMessageContaining("not supported yet");
+        assertThatThrownBy(() -> open(missing))
+                .hasMessageContaining("does not exist")
+                .hasMessageContaining("create.topics");
 
         Map<String, String> noServers = settings("sessions");
         noServers.remove("bootstrap.servers");
         assertThatThrownBy(() -> open(noServers)).hasMessageContaining("bootstrap.servers is required");
+    }
+
+    @Test
+    void withoutTransactionsItWritesAndKeepsNoPositionOfItsOwn() throws Exception {
+        Map<String, String> plain = settings("sessions+events");
+        plain.put("transactions", "false");
+        plain.put("kafka.compression.type", "zstd"); // passed through: the compression library comes with the sink
+        KafkaSink sink = open(plain);
+        assertThat(sink.checkpointStyle()).isEqualTo(KafkaSink.CheckpointStyle.IDEMPOTENT_REPLAY);
+        assertThat(sink.storedPosition()).isEqualTo(-1);
+        sink.write(batch(1, 0, 100));
+        sink.write(batch(1, 0, 100)); // the same batch again in this run: nothing new
+        sink.write(batch(1, 100, 200));
+        assertThatThrownBy(() -> sink.write(batch(0, 200, 300))).isInstanceOf(FencedException.class);
+        sink.close();
+        assertThat(committed(sessions)).extracting(KafkaSinkTest::version).containsExactly(100L, 200L);
+        assertThat(committed(events)).hasSize(2);
+        assertThat(committed(checkpoints)).as("no position of its own").isEmpty();
+
+        KafkaSink reopened = open(plain);
+        assertThat(reopened.storedPosition())
+                .as("the exporter resumes from the cluster's checkpoint")
+                .isEqualTo(-1);
+        reopened.close();
+    }
+
+    @Test
+    void createsTheMissingTopicsAsTheyMustBe() throws Exception {
+        Map<String, String> s = settings("sessions+events");
+        s.put("topic.sessions", name + ".new.sessions");
+        s.put("topic.events", name + ".new.events");
+        s.put("topic.checkpoints", name + ".new.checkpoints");
+        s.put("create.topics", "true");
+        s.put("partitions", "2");
+        s.put("replication.factor", "1");
+        KafkaSink sink = open(s);
+        sink.write(batch(1, 0, 100));
+        sink.close();
+        KafkaSink again = open(s); // the topics exist now: nothing to create, nothing fails
+        assertThat(again.storedPosition()).isEqualTo(100);
+        again.close();
+
+        try (Admin admin =
+                Admin.create(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getBootstrapServers()))) {
+            var described = admin.describeTopics(
+                            List.of(name + ".new.sessions", name + ".new.events", name + ".new.checkpoints"))
+                    .allTopicNames()
+                    .get();
+            assertThat(described.get(name + ".new.sessions").partitions()).hasSize(2);
+            assertThat(described.get(name + ".new.events").partitions()).hasSize(2);
+            assertThat(described.get(name + ".new.checkpoints").partitions()).hasSize(1);
+            var configs = admin.describeConfigs(List.of(
+                            new ConfigResource(ConfigResource.Type.TOPIC, name + ".new.sessions"),
+                            new ConfigResource(ConfigResource.Type.TOPIC, name + ".new.events"),
+                            new ConfigResource(ConfigResource.Type.TOPIC, name + ".new.checkpoints")))
+                    .all()
+                    .get();
+            Map<String, String> policy = new HashMap<>();
+            configs.forEach((r, c) -> policy.put(
+                    r.name(), c.get(TopicConfig.CLEANUP_POLICY_CONFIG).value()));
+            assertThat(policy)
+                    .containsEntry(name + ".new.sessions", "compact")
+                    .containsEntry(name + ".new.events", "delete")
+                    .containsEntry(name + ".new.checkpoints", "compact");
+        }
     }
 
     @Test

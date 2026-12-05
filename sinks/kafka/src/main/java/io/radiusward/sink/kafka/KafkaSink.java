@@ -15,18 +15,29 @@ import io.radiusward.export.SinkContext;
 import io.radiusward.export.StorageMode;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.config.TopicConfig;
 import org.apache.kafka.common.errors.InvalidProducerEpochException;
 import org.apache.kafka.common.errors.ProducerFencedException;
+import org.apache.kafka.common.errors.TopicExistsException;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
@@ -37,11 +48,14 @@ import org.apache.kafka.common.serialization.StringSerializer;
  * events (mode {@code sessions+events}) to a topic keyed by session, NAS-wide events by {@code nas:<nas id>}; the values
  * are {@link ExportJson} records.
  *
- * <p>Transactional: each batch and a checkpoint record ({@code <position> <epoch>}, keyed by the sink's name on the
- * checkpoint topic) are committed in one Kafka transaction, so consumers reading committed see a batch whole or not at
- * all and the checkpoint matches the data exactly. Every exporter of the sink shares one {@code transactional.id}: a new
- * owner's {@code initTransactions} fences the previous producer, whose next write fails with {@link FencedException};
- * a batch of an older lease epoch than the checkpoint's is refused as well.
+ * <p>Transactional (the default): each batch and a checkpoint record ({@code <position> <epoch>}, keyed by the sink's
+ * name on the checkpoint topic) are committed in one Kafka transaction, so consumers reading committed see a batch whole
+ * or not at all and the checkpoint matches the data exactly. Every exporter of the sink shares one {@code
+ * transactional.id}: a new owner's {@code initTransactions} fences the previous producer, whose next write fails with
+ * {@link FencedException}; a batch of an older lease epoch than the checkpoint's is refused as well.
+ *
+ * <p>With {@code transactions = false}, for brokers without transactions, the sink keeps no position and the exporter
+ * resumes from the cluster's checkpoint: after a crash or a lease handover the last batches can arrive again.
  */
 public final class KafkaSink implements AccountingSink {
 
@@ -49,12 +63,28 @@ public final class KafkaSink implements AccountingSink {
     static final String VERSION_HEADER = "radiusward-version";
     static final String EVENT_ID_HEADER = "radiusward-event-id";
 
+    /** {@code sink.<name>.kafka.*} keys the sink sets itself: changing them would break its guarantees. */
+    static final Set<String> MANAGED = Set.of(
+            ProducerConfig.BOOTSTRAP_SERVERS_CONFIG,
+            ProducerConfig.ACKS_CONFIG,
+            ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG,
+            ProducerConfig.TRANSACTIONAL_ID_CONFIG,
+            ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG,
+            ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG,
+            ConsumerConfig.ISOLATION_LEVEL_CONFIG,
+            ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG,
+            ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG,
+            ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG,
+            ConsumerConfig.ALLOW_AUTO_CREATE_TOPICS_CONFIG);
+
+    private static final String KAFKA = "kafka.";
     private static final long BUFFER_MEMORY = 8L << 20;
     private static final Duration CHECKPOINT_READ = Duration.ofSeconds(30);
 
     private String name;
     private Attributes attributes;
     private boolean events;
+    private boolean transactions;
     private String sessionsTopic;
     private String eventsTopic;
     private String checkpointsTopic;
@@ -63,45 +93,114 @@ public final class KafkaSink implements AccountingSink {
     private long epoch;
 
     @Override
-    public void open(SinkContext context) {
+    public void open(SinkContext context) throws InterruptedException, ExecutionException {
         name = context.name();
         attributes = context.attributes();
         events = context.mode() == StorageMode.SESSIONS_AND_EVENTS;
+        transactions = Boolean.parseBoolean(context.setting("transactions", "true"));
         sessionsTopic = context.setting("topic.sessions", "radiusward.sessions");
         eventsTopic = context.setting("topic.events", "radiusward.events");
         checkpointsTopic = context.setting("topic.checkpoints", "radiusward.checkpoints");
-        if (!Boolean.parseBoolean(context.setting("transactions", "true"))) {
-            throw new IllegalArgumentException("sink." + name + ".transactions = false is not supported yet");
+        Properties client = clientProperties(context);
+        if (Boolean.parseBoolean(context.setting("create.topics", "false"))) {
+            createTopics(context, client);
         }
-        String servers = context.required("bootstrap.servers");
-        String clientId = "radiusward-" + name + "-m" + context.memberId();
-
-        Properties p = new Properties();
-        p.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, servers);
-        p.put(ProducerConfig.CLIENT_ID_CONFIG, clientId);
-        p.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, context.setting("transactional.id", "radiusward-" + name));
-        p.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true");
-        p.put(ProducerConfig.ACKS_CONFIG, "all");
-        p.put(ProducerConfig.BUFFER_MEMORY_CONFIG, Long.toString(BUFFER_MEMORY));
-        p.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
-        p.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
-        producer = new KafkaProducer<>(p);
+        producer = new KafkaProducer<>(producerProperties(context, client, transactions));
+        if (!transactions) {
+            return;
+        }
         try {
             // fences every earlier producer of this transactional.id and ends its open transaction, so the
             // checkpoint read next is final
             producer.initTransactions();
-            readCheckpoint(servers, clientId);
+            readCheckpoint(client);
         } catch (RuntimeException e) {
             close();
             throw e;
         }
     }
 
-    /** The last committed checkpoint record of this sink: the compacted topic holds one per sink name. */
-    private void readCheckpoint(String servers, String clientId) {
+    /**
+     * What every client of the sink shares: the brokers, a client id, and {@code sink.<name>.kafka.*} as given (TLS,
+     * SASL, timeouts, compression), except the keys the sink manages.
+     */
+    static Properties clientProperties(SinkContext context) {
         Properties p = new Properties();
-        p.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, servers);
-        p.put(ConsumerConfig.CLIENT_ID_CONFIG, clientId + "-checkpoint");
+        p.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, context.required("bootstrap.servers"));
+        p.put(ProducerConfig.CLIENT_ID_CONFIG, "radiusward-" + context.name() + "-m" + context.memberId());
+        for (Map.Entry<String, String> e : context.settings().entrySet()) {
+            if (!e.getKey().startsWith(KAFKA)) {
+                continue;
+            }
+            String key = e.getKey().substring(KAFKA.length());
+            if (MANAGED.contains(key)) {
+                throw new IllegalArgumentException("sink." + context.name() + "." + e.getKey()
+                        + " is set by the sink itself"
+                        + (key.equals(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG)
+                                ? "; use sink." + context.name() + ".bootstrap.servers"
+                                : ""));
+            }
+            p.put(key, e.getValue());
+        }
+        return p;
+    }
+
+    /** The producer: idempotent, every replica acknowledging, transactional unless switched off; 8 MiB of buffer. */
+    static Properties producerProperties(SinkContext context, Properties client, boolean transactions) {
+        Properties p = new Properties();
+        p.putAll(client);
+        p.putIfAbsent(ProducerConfig.BUFFER_MEMORY_CONFIG, Long.toString(BUFFER_MEMORY));
+        p.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true");
+        p.put(ProducerConfig.ACKS_CONFIG, "all");
+        p.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+        p.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        if (transactions) {
+            p.put(
+                    ProducerConfig.TRANSACTIONAL_ID_CONFIG,
+                    context.setting("transactional.id", "radiusward-" + context.name()));
+        }
+        return p;
+    }
+
+    /**
+     * Creates the topics the sink writes to that do not exist yet: sessions and checkpoints compacted, the checkpoint
+     * topic with one partition; partitions and replication factor from the settings, or the brokers' defaults.
+     */
+    private void createTopics(SinkContext context, Properties client) throws InterruptedException, ExecutionException {
+        Optional<Integer> partitions =
+                Optional.ofNullable(context.settings().get("partitions")).map(Integer::valueOf);
+        Optional<Short> replication = Optional.ofNullable(context.settings().get("replication.factor"))
+                .map(Short::valueOf);
+        Map<String, String> compact = Map.of(TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_COMPACT);
+        List<NewTopic> wanted = new ArrayList<>();
+        wanted.add(new NewTopic(sessionsTopic, partitions, replication).configs(compact));
+        if (events) {
+            wanted.add(new NewTopic(eventsTopic, partitions, replication));
+        }
+        if (transactions) {
+            wanted.add(new NewTopic(checkpointsTopic, Optional.of(1), replication).configs(compact));
+        }
+        Properties admin = new Properties();
+        admin.putAll(client);
+        admin.put(ProducerConfig.CLIENT_ID_CONFIG, client.getProperty(ProducerConfig.CLIENT_ID_CONFIG) + "-admin");
+        try (Admin a = Admin.create(admin)) {
+            for (var result : a.createTopics(wanted).values().values()) {
+                try {
+                    result.get();
+                } catch (ExecutionException e) {
+                    if (!(e.getCause() instanceof TopicExistsException)) {
+                        throw e;
+                    }
+                }
+            }
+        }
+    }
+
+    /** The last committed checkpoint record of this sink: the compacted topic holds one per sink name. */
+    private void readCheckpoint(Properties client) {
+        Properties p = new Properties();
+        p.putAll(client);
+        p.put(ConsumerConfig.CLIENT_ID_CONFIG, client.getProperty(ConsumerConfig.CLIENT_ID_CONFIG) + "-checkpoint");
         p.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, "read_committed");
         p.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
         p.put(ConsumerConfig.ALLOW_AUTO_CREATE_TOPICS_CONFIG, "false");
@@ -111,7 +210,7 @@ public final class KafkaSink implements AccountingSink {
             List<PartitionInfo> partitions = consumer.partitionsFor(checkpointsTopic, CHECKPOINT_READ);
             if (partitions == null || partitions.isEmpty()) {
                 throw new IllegalStateException("sink " + name + ": topic " + checkpointsTopic
-                        + " does not exist; create it compacted with one partition");
+                        + " does not exist; create it compacted with one partition, or set create.topics = true");
             }
             if (partitions.size() != 1) {
                 throw new IllegalStateException(
@@ -140,46 +239,38 @@ public final class KafkaSink implements AccountingSink {
 
     @Override
     public CheckpointStyle checkpointStyle() {
-        return CheckpointStyle.TRANSACTIONAL;
+        return transactions ? CheckpointStyle.TRANSACTIONAL : CheckpointStyle.IDEMPOTENT_REPLAY;
     }
 
     @Override
     public long storedPosition() {
-        return position;
+        return transactions ? position : -1;
     }
 
     @Override
-    public void write(Batch batch) throws FencedException {
+    public void write(Batch batch) throws FencedException, InterruptedException {
         if (batch.epoch() < epoch) {
             throw new FencedException("epoch " + batch.epoch() + " < stored epoch " + epoch);
         }
         if (batch.epoch() == epoch && batch.toPosition() <= position) {
-            return; // committed already: the same batch again changes nothing (a resync comes with a newer epoch)
+            return; // written already: the same batch again changes nothing (a resync comes with a newer epoch)
         }
         if (producer == null) {
             throw new IllegalStateException("sink " + name + " was fenced; it has to be opened again");
         }
+        if (transactions) {
+            writeInTransaction(batch);
+        } else {
+            writeAndWait(batch);
+        }
+        position = batch.toPosition();
+        epoch = batch.epoch();
+    }
+
+    private void writeInTransaction(Batch batch) throws FencedException {
         try {
             producer.beginTransaction();
-            if (events) {
-                for (ExportEvent e : batch.events()) {
-                    String key = e.sessionKey() == null
-                            ? "nas:" + e.nasId()
-                            : e.sessionKey().toString();
-                    RecordHeaders h = headers("event", e.logPosition());
-                    h.add(EVENT_ID_HEADER, ascii(e.eventId().toString()));
-                    producer.send(
-                            new ProducerRecord<>(eventsTopic, null, key, utf8(ExportJson.event(e, attributes)), h));
-                }
-            }
-            for (SessionSnapshot s : batch.sessions()) {
-                producer.send(new ProducerRecord<>(
-                        sessionsTopic,
-                        null,
-                        s.sessionKey().toString(),
-                        utf8(ExportJson.session(s, attributes)),
-                        headers("session", s.projectionVersion())));
-            }
+            send(batch);
             producer.send(
                     new ProducerRecord<>(checkpointsTopic, name, ascii(batch.toPosition() + " " + batch.epoch())));
             producer.commitTransaction();
@@ -192,8 +283,46 @@ public final class KafkaSink implements AccountingSink {
             abortQuietly();
             throw e;
         }
-        position = batch.toPosition();
-        epoch = batch.epoch();
+    }
+
+    /** Without transactions: durable when the brokers have acknowledged every record of the batch. */
+    private void writeAndWait(Batch batch) throws InterruptedException {
+        List<Future<RecordMetadata>> sent = send(batch);
+        producer.flush();
+        for (Future<RecordMetadata> f : sent) {
+            try {
+                f.get();
+            } catch (ExecutionException e) {
+                throw e.getCause() instanceof RuntimeException r
+                        ? r
+                        : new IllegalStateException("sink " + name + ": a record was not written", e.getCause());
+            }
+        }
+    }
+
+    private List<Future<RecordMetadata>> send(Batch batch) {
+        List<Future<RecordMetadata>> sent =
+                new ArrayList<>(batch.events().size() + batch.sessions().size());
+        if (events) {
+            for (ExportEvent e : batch.events()) {
+                String key = e.sessionKey() == null
+                        ? "nas:" + e.nasId()
+                        : e.sessionKey().toString();
+                RecordHeaders h = headers("event", e.logPosition());
+                h.add(EVENT_ID_HEADER, ascii(e.eventId().toString()));
+                sent.add(producer.send(
+                        new ProducerRecord<>(eventsTopic, null, key, utf8(ExportJson.event(e, attributes)), h)));
+            }
+        }
+        for (SessionSnapshot s : batch.sessions()) {
+            sent.add(producer.send(new ProducerRecord<>(
+                    sessionsTopic,
+                    null,
+                    s.sessionKey().toString(),
+                    utf8(ExportJson.session(s, attributes)),
+                    headers("session", s.projectionVersion()))));
+        }
+        return sent;
     }
 
     private static RecordHeaders headers(String type, long version) {
