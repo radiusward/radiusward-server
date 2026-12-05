@@ -19,17 +19,33 @@ data:
     cluster.election.timeout={{ .Values.node.electionTimeout }}
     archive.file.sync.level=2
     management.http.port=9090
+    {{- $sinks := list }}
+    {{- if .Values.node.export.postgres.enabled }}{{ $sinks = append $sinks "pg" }}{{ end }}
+    {{- if .Values.node.export.kafka.enabled }}{{ $sinks = append $sinks "kafka" }}{{ end }}
+    export.sinks={{ join "," $sinks }}
     {{- with .Values.node.export.postgres }}
     {{- if .enabled }}
-    export.sinks=pg
     sink.pg.type=postgres
     sink.pg.url={{ required "node.export.postgres.url is required" .url }}
     sink.pg.user={{ .user }}
     sink.pg.password=${env:RW_PG_PASSWORD:-}
     sink.pg.mode={{ .mode }}
     sink.pg.radacct.view={{ .radacctView }}
-    {{- else }}
-    export.sinks=
+    {{- end }}
+    {{- end }}
+    {{- with .Values.node.export.kafka }}
+    {{- if .enabled }}
+    export.plugins.dir=/opt/radiusward/plugins
+    sink.kafka.type=kafka
+    sink.kafka.bootstrap.servers={{ required "node.export.kafka.bootstrapServers is required" .bootstrapServers }}
+    sink.kafka.mode={{ .mode }}
+    sink.kafka.create.topics={{ .createTopics }}
+    {{- if .jaasExistingSecret }}
+    sink.kafka.kafka.sasl.jaas.config=${env:RW_KAFKA_JAAS}
+    {{- end }}
+    {{- range $k, $v := .config }}
+    sink.kafka.{{ $k }}={{ $v }}
+    {{- end }}
     {{- end }}
     {{- end }}
     {{- range $k, $v := .Values.node.config }}

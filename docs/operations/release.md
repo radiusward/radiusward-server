@@ -4,14 +4,16 @@ Workflow: [.github/workflows/release.yml](../../.github/workflows/release.yml).
 
 | Trigger | Result |
 |---|---|
-| push to `main` | `ghcr.io/radiusward/radiusward-server:edge`; the Maven artifacts `X.Y.Z-SNAPSHOT` |
+| push to `main` | `ghcr.io/radiusward/radiusward-server:edge` and `ghcr.io/radiusward/radiusward-sink-kafka:edge`; the Maven artifacts `X.Y.Z-SNAPSHOT` |
 | tag `vX.Y.Z-rc.N` | `:X.Y.Z-rc.N`, Helm chart `X.Y.Z-rc.N`, GitHub pre-release; the Maven artifacts `X.Y.Z-rc.N` |
 | tag `vX.Y.Z` | `:X.Y.Z`, `:X.Y`, `:latest`, Helm chart `X.Y.Z`, GitHub release; the Maven artifacts `X.Y.Z` |
 
 Every image is built for `linux/amd64` and `linux/arm64` with an SBOM and provenance attestation. A release
 runs the full build with JDK 25, unit and end-to-end tests, then publishes the image, the Helm chart
 (`oci://ghcr.io/radiusward/charts/radiusward`, chart and app version equal to the tag, so it installs that image) and
-a GitHub Release with `radiusward.jar` and `radclient.jar`. The fault-injection tests (`linux-tests.yml`) run
+a GitHub Release with `radiusward.jar`, `radclient.jar` and `radiusward-sink-kafka-X.Y.Z-plugin.zip`. The Kafka sink's
+plug-in image `ghcr.io/radiusward/radiusward-sink-kafka` gets the same tags as the image: the zip's jars on top of it,
+for the Helm chart's init container (ADR 0069). The fault-injection tests (`linux-tests.yml`) run
 for the same tag in parallel; check them before announcing a release.
 
 ## Maven artifacts

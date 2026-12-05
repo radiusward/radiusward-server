@@ -36,6 +36,22 @@
                 "url": {"type": "string"},
                 "mode": {"type": "string", "enum": ["sessions", "sessions+events"]}
               }
+            },
+            "kafka": {
+              "type": "object",
+              "properties": {
+                "enabled": {"type": "boolean"},
+                "bootstrapServers": {"type": "string"},
+                "mode": {"type": "string", "enum": ["sessions", "sessions+events"]},
+                "createTopics": {"type": "boolean"},
+                "jaasExistingSecret": {"type": "string"},
+                "jaasExistingSecretKey": {"type": "string"},
+                "config": {"type": "object"},
+                "image": {
+                  "type": "object",
+                  "properties": {"repository": {"type": "string"}, "tag": {"type": "string"}}
+                }
+              }
             }
           }
         }

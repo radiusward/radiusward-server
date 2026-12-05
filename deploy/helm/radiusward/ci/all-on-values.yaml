@@ -13,6 +13,15 @@ node:
       password: ci-only
       mode: sessions+events
       radacctView: true
+    kafka:
+      enabled: true
+      bootstrapServers: kafka-0.kafka:9092,kafka-1.kafka:9092
+      mode: sessions+events
+      createTopics: true
+      jaasExistingSecret: kafka-jaas
+      config:
+        kafka.security.protocol: SASL_SSL
+        kafka.sasl.mechanism: SCRAM-SHA-512
   config:
     snapshot.interval: 30m
 server:

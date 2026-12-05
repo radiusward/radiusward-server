@@ -64,6 +64,7 @@ members' configuration rolls the members.
 | `node.antiAffinity`, `server.antiAffinity` | `hard` | one member (server) per node; `soft` or `none` for small test clusters |
 | `node.zoneSpread` | `false` | also spread members over zones |
 | `node.export.postgres.*` | off | the PostgreSQL sink; password from `existingSecret` or `password` |
+| `node.export.kafka.*` | off | the Kafka sink, a plug-in copied in by an init container ([below](#kafka-export)) |
 | `server.nas[]` | — | `name`, `address` (address or CIDR), `secret` or `existingSecret`/`existingSecretKey`, `vendor`, `id` |
 | `server.auth.stores[]` | — | `file` (`users` or a Secret with the users file), `sql` (`url`, `user`, password Secret); `chap`, `mschap` |
 | `server.auth.eap.methods`, `.tls.existingSecret` | — | EAP methods and the server certificate Secret (`tls.crt`, `tls.key`, `ca.crt`) |
@@ -72,6 +73,31 @@ members' configuration rolls the members.
 | `server.service.type` / `.perServer` | `LoadBalancer` / — | per-server Service type; fixed addresses per pod index (`loadBalancerIP`, annotations) |
 | `server.minReadySeconds` | `10` | a restarted RADIUS server serves this long before the next one restarts |
 | `metrics.*` | annotations on | `prometheus.io/*` annotations; PodMonitor, PrometheusRule and dashboards for the Prometheus Operator and Grafana sidecar |
+
+## Kafka export
+
+The Kafka sink ([docs/sinks/kafka.md](../sinks/kafka.md)) is a plug-in, not part of the image. With
+`node.export.kafka.enabled`, every member pod gets an init container from `node.export.kafka.image`
+(`ghcr.io/radiusward/radiusward-sink-kafka`, the chart's app version by default): the plug-in's jars on top of the
+radiusward image, so the node pulls only their layer. It copies them into an `emptyDir` that the member mounts
+read-only as its plug-in directory, and exits before the member starts; it costs no memory while the member runs.
+
+```yaml
+node:
+  export:
+    kafka:
+      enabled: true
+      bootstrapServers: kafka-0.kafka:9092,kafka-1.kafka:9092,kafka-2.kafka:9092
+      mode: sessions+events
+      createTopics: true                 # or create the topics beforehand (docs/sinks/kafka.md)
+      jaasExistingSecret: kafka-jaas     # key `jaas`: the SASL JAAS line
+      config:
+        kafka.security.protocol: SASL_SSL
+        kafka.sasl.mechanism: SCRAM-SHA-512
+```
+
+It runs next to the PostgreSQL sink when both are enabled (`export.sinks=pg,kafka`). `config` takes any further
+`sink.kafka.*` key, such as `topic.sessions` or `kafka.compression.type`.
 
 ## NAS configuration: two RADIUS servers
 

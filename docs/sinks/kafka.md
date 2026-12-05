@@ -2,7 +2,7 @@
 
 **Status: being built** ([ADR 0069](../adr/0069-kafka-sink.md), [plan](../plans/kafka-sink.md)). `sink.<name>.type =
 kafka` works in builds of `main` with every setting below. The sink is a plug-in, not part of the image: from K4 each release attaches it as a zip to unpack into the plug-in directory, and
-the Helm chart installs it with `plugins: [kafka]`.
+the Helm chart installs it with `node.export.kafka.enabled`.
 
 The Kafka sink publishes radiusward's committed accounting to Apache Kafka, or to a service that speaks its
 protocol: Redpanda, Amazon MSK, Azure Event Hubs. It is the hub when several systems need the data: export once,
@@ -46,12 +46,18 @@ of the log, so the newest snapshot of a session is again the last record of its 
 
 The sink is a plug-in, not part of the image or `radiusward.jar`, so deployments without Kafka carry none of it.
 
-- **Bare metal, systemd, Compose:** unpack `radiusward-sink-kafka-<version>-plugin.zip` from the
+- **Bare metal, systemd:** unpack `radiusward-sink-kafka-<version>-plugin.zip` from the
   [release](https://github.com/radiusward/radiusward-server/releases) into the members' `export.plugins.dir`
   (default `/opt/radiusward/plugins`; mount it into the containers). Use the zip of the same version as the members.
   The log shows `sink plug-ins from /opt/radiusward/plugins: 7 jar(s)` at start and `sink <name> (kafka) open` once
   the sink runs.
-- **Kubernetes:** the Helm chart installs it with `plugins: [kafka]` (coming with K4b).
+- **Compose:** unpack the zip into `deploy/compose/plugins` and add
+  [`compose.kafka.yaml`](../../deploy/compose/compose.kafka.yaml), which also starts a single-node Kafka to try it
+  with ([docker.md](../operations/docker.md#kafka-export)).
+- **Kubernetes:** `node.export.kafka.enabled: true` in the Helm chart. An init container runs the image
+  `ghcr.io/radiusward/radiusward-sink-kafka:<version>` (the zip's jars on top of the radiusward image of the same
+  version, so a node pulls only their ~20 MB layer) and copies the jars into the members' plug-in directory before
+  they start ([kubernetes.md](../operations/kubernetes.md#kafka-export)).
 - **Embedded radiusward and tests:** the Maven dependency `io.radiusward:radiusward-sink-kafka`.
 
 ## Configuration
