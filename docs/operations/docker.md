@@ -99,6 +99,24 @@ own (`radclient load --first-session`), so it can run again on the same stack. E
 `sink.pg.mode=sessions+events`; no export: `RADIUSWARD_EXPORT_SINKS=` (empty). Details:
 [export.md](export.md).
 
+## Kafka export
+
+[`compose.kafka.yaml`](../../deploy/compose/compose.kafka.yaml) adds a single-node Kafka 4.4 (KRaft, 172.28.0.60; for
+trying it out, without a volume or replication) and makes the members export to it next to PostgreSQL
+([config/kafka-sink.properties](../../deploy/compose/config/kafka-sink.properties); the sink creates its topics).
+The sink is a plug-in: unpack the release's zip of the members' version into `deploy/compose/plugins` first, or point
+`RADIUSWARD_PLUGINS` at the unpacked directory.
+
+```bash
+unzip radiusward-sink-kafka-<version>-plugin.zip -d deploy/compose/plugins
+docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.kafka.yaml up -d --wait
+docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.kafka.yaml exec kafka \
+    /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic radiusward.sessions \
+    --from-beginning --isolation-level read_committed --property print.key=true
+```
+
+With a locally built image, the zip is in `sinks/kafka/target/` after `./mvnw install`.
+
 ## Backup
 
 `docker compose -f deploy/compose/compose.yaml --profile backup up -d` adds a continuous backup outside the cluster

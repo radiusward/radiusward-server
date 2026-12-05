@@ -1,8 +1,8 @@
 name: release
 
-# main  -> ghcr.io/radiusward/radiusward-server:edge
+# main  -> ghcr.io/radiusward/radiusward-server:edge and ghcr.io/radiusward/radiusward-sink-kafka:edge
 #          and the Maven artifacts X.Y.Z-SNAPSHOT to GitHub Packages
-# vX.Y.Z[-rc.N] -> :X.Y.Z[-rc.N] (+ :X.Y and :latest for final releases), SBOM and provenance attached,
+# vX.Y.Z[-rc.N] -> :X.Y.Z[-rc.N] (+ :X.Y and :latest for final releases) of both images, SBOM and provenance attached,
 #                  Helm chart oci://ghcr.io/radiusward/charts/radiusward:X.Y.Z[-rc.N],
 #                  GitHub Release with radiusward.jar, radclient.jar and the Kafka sink's plug-in zip, the Maven artifacts X.Y.Z[-rc.N] to GitHub
 #                  Packages (see docs/operations/release.md)
@@ -16,6 +16,7 @@ permissions:
 
 env:
   IMAGE: ghcr.io/radiusward/radiusward-server
+  KAFKA_PLUGIN_IMAGE: ghcr.io/radiusward/radiusward-sink-kafka
 
 jobs:
   image:
@@ -62,6 +63,31 @@ jobs:
           build-args: |
             VERSION=${{ steps.meta.outputs.version }}
             REVISION=${{ github.sha }}
+          sbom: true
+          provenance: mode=max
+      # the Kafka sink's plug-in for the Helm chart (ADR 0069): the plug-in zip's jars on the image just pushed, so a
+      # node pulls only their layer; same tags as the image
+      - id: plugin-meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.KAFKA_PLUGIN_IMAGE }}
+          flavor: latest=auto
+          tags: |
+            type=edge,branch=main
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - name: Unpack the Kafka sink's plug-in zip
+        run: mkdir -p build/kafka-plugin && unzip -q sinks/kafka/target/radiusward-sink-kafka-*-plugin.zip -d build/kafka-plugin
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: build/kafka-plugin
+          file: deploy/docker/kafka-plugin.Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.plugin-meta.outputs.tags }}
+          labels: ${{ steps.plugin-meta.outputs.labels }}
+          build-args: |
+            BASE=${{ env.IMAGE }}:${{ steps.meta.outputs.version }}
           sbom: true
           provenance: mode=max
       - name: Helm chart (oci://ghcr.io/radiusward/charts/radiusward, same version as the image)

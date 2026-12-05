@@ -1,0 +1,46 @@
+# Copyright 2026 The radiusward Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Kafka sink (docs/sinks/kafka.md): a single-node Kafka (KRaft, for trying it out: no volume, no replication) and the
+# members exporting to it next to PostgreSQL. The sink is a plug-in: unpack the release's
+# radiusward-sink-kafka-<version>-plugin.zip of the members' version into ./plugins first.
+#   unzip radiusward-sink-kafka-<version>-plugin.zip -d deploy/compose/plugins
+#   docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.kafka.yaml up -d --wait
+#   docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.kafka.yaml exec kafka \
+#     /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic radiusward.sessions \
+#     --from-beginning --isolation-level read_committed --property print.key=true
+x-node: &node
+  command: ["cluster-node", "--config", "/etc/radiusward/cluster.properties",
+            "--config", "/etc/radiusward/kafka-sink.properties"]
+  depends_on:
+    kafka: {condition: service_healthy}
+x-node-volumes: &node-volumes
+  - "./config/kafka-sink.properties:/etc/radiusward/kafka-sink.properties:ro"
+  - "${RADIUSWARD_PLUGINS:-./plugins}:/opt/radiusward/plugins:ro"
+services:
+  kafka:
+    image: apache/kafka:4.4.0
+    hostname: kafka
+    mem_limit: 1g
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://172.28.0.60:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
+      interval: 5s
+      timeout: 10s
+      retries: 24
+      start_period: 10s
+    networks: {radius: {ipv4_address: 172.28.0.60}}
+  node-0: {<<: *node, volumes: *node-volumes}
+  node-1: {<<: *node, volumes: *node-volumes}
+  node-2: {<<: *node, volumes: *node-volumes}

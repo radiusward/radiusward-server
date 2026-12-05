@@ -54,9 +54,10 @@ checked by the broker; it does have transactions across partitions and topics, p
   part of the image or `radiusward.jar`**, so operators who do not use Kafka carry none of it. Each release attaches
   `radiusward-sink-kafka-<version>-plugin.zip`: the sink's jar and the libraries the member does not have
   (`kafka-clients`, its compression libraries, `slf4j-api` and Log4j's slf4j bridge, so the client logs into the
-  member's Log4j2). It is unpacked into `export.plugins.dir`; for Kubernetes a small image
-  `ghcr.io/radiusward/radiusward-sink-kafka:<version>` holds the same jars, which the Helm chart copies into the
-  plug-in directory before the member starts. Embedded radiusward and tests take `radiusward-sink-kafka` from Maven.
+  member's Log4j2). It is unpacked into `export.plugins.dir`; for Kubernetes the image
+  `ghcr.io/radiusward/radiusward-sink-kafka:<version>` holds the same jars on top of the radiusward image of that
+  version (a node pulls only their layer, and the init container has a shell to copy them), which the Helm chart copies
+  into the plug-in directory before the member starts (`node.export.kafka.enabled`). Embedded radiusward and tests take `radiusward-sink-kafka` from Maven.
 - **Tests** against the official `apache/kafka` image (KRaft) through Testcontainers, skipped locally without Docker
   and required in CI: the guide's four (every batch twice, an older epoch after a newer one, sessions out of order, a
   connection killed mid-batch), a second producer with the same `transactional.id`, the mode without transactions,

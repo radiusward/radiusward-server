@@ -43,7 +43,8 @@ licence and notice files inside:
 The published image (`deploy/docker/Dockerfile`) is based on
 [`eclipse-temurin:25-jre-noble`](https://hub.docker.com/_/eclipse-temurin): the Eclipse Temurin JRE
 (GPL-2.0 with Classpath Exception) on Ubuntu 24.04 (packages under their own licenses, listed in the image's
-SBOM). radiusward runs on it unmodified.
+SBOM). radiusward runs on it unmodified. The Kafka sink's plug-in image `ghcr.io/radiusward/radiusward-sink-kafka`
+(`deploy/docker/kafka-plugin.Dockerfile`) is that image with the plug-in zip's jars added (above).
 
 ## Build and test dependencies (not distributed)
 

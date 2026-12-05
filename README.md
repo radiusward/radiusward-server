@@ -104,7 +104,8 @@ deploy/compose/demo-failover.sh                              # kill -9 the leade
 
 Released images (public, amd64 and arm64): `ghcr.io/radiusward/radiusward-server:0.1.0` (also `latest`; `edge` follows
 `main`)
-([docs/operations/docker.md](docs/operations/docker.md)); a `backup` profile in compose runs the continuous backup.
+([docs/operations/docker.md](docs/operations/docker.md)); a `backup` profile in compose runs the continuous backup, and
+`compose.kafka.yaml` adds a Kafka and the Kafka sink plug-in.
 
 ## Kubernetes
 
@@ -115,7 +116,8 @@ helm install radiusward oci://ghcr.io/radiusward/charts/radiusward --version 0.1
 
 Three members and two RADIUS servers, each RADIUS server with its own address for the NAS's primary and secondary server —
 [docs/operations/kubernetes.md](docs/operations/kubernetes.md).
-The chart also runs the continuous backup and ships the dashboards and alert rules; it is tested nightly on kind
+The chart also runs the continuous backup, installs the Kafka sink plug-in on request (`node.export.kafka`) and ships
+the dashboards and alert rules; it is tested nightly on kind
 under load (leader killed, members and RADIUS servers rolled, a volume replaced, a lost quorum restored).
 On Amazon ECS: [docs/operations/aws-ecs.md](docs/operations/aws-ecs.md) with example CloudFormation and Terraform
 templates for Graviton in [deploy/aws](deploy/aws). On plain hosts with systemd:

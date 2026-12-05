@@ -48,6 +48,19 @@ node:
       existingSecretKey: password
       mode: sessions             # sessions | sessions+events
       radacctView: false
+    # The Kafka sink (docs/sinks/kafka.md), a plug-in outside the image: an init container copies its jars from
+    # image.repository into the members' plug-in directory before they start.
+    kafka:
+      enabled: false
+      bootstrapServers: ""       # kafka-1:9092,kafka-2:9092,kafka-3:9092
+      mode: sessions             # sessions | sessions+events
+      createTopics: false        # true: the sink creates the topics it writes to that are missing
+      jaasExistingSecret: ""     # a Secret holding the SASL JAAS line: sink.kafka.kafka.sasl.jaas.config
+      jaasExistingSecretKey: jaas
+      config: {}                 # more sink.kafka.* keys, e.g. kafka.security.protocol: SASL_SSL, topic.sessions: x
+      image:
+        repository: ghcr.io/radiusward/radiusward-sink-kafka
+        tag: ""                  # default: the chart's appVersion, the members' version
   # more properties for the members, e.g. snapshot.interval: 1h
   config: {}
   extraEnv: []

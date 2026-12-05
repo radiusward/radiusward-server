@@ -49,6 +49,22 @@ spec:
       {{- with .Values.node.tolerations }}
       tolerations: {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- with .Values.node.export.kafka }}
+      {{- if .enabled }}
+      initContainers:
+        # the Kafka sink is a plug-in (ADR 0069): its image's jars into the plug-in directory before the member starts
+        - name: kafka-plugin
+          image: {{ .image.repository }}:{{ .image.tag | default $.Chart.AppVersion }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command: ["sh", "-c", "cp /plugins/kafka/*.jar /opt/radiusward/plugins/"]
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {memory: 64Mi}
+          securityContext: {{- include "radiusward.containerSecurity" $ | nindent 12 }}
+          volumeMounts:
+            - {name: plugins, mountPath: /opt/radiusward/plugins}
+      {{- end }}
+      {{- end }}
       containers:
         - name: node
           image: {{ include "radiusward.image" . }}
@@ -67,6 +83,13 @@ spec:
                 secretKeyRef:
                   name: {{ .existingSecret | default (include "radiusward.secretName" $) }}
                   key: {{ ternary .existingSecretKey "postgres-password" (ne .existingSecret "") }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.node.export.kafka }}
+            {{- if and .enabled .jaasExistingSecret }}
+            - name: RW_KAFKA_JAAS
+              valueFrom:
+                secretKeyRef: {name: {{ .jaasExistingSecret }}, key: {{ .jaasExistingSecretKey }}}
             {{- end }}
             {{- end }}
             {{- with .Values.node.extraEnv }}{{ toYaml . | nindent 12 }}{{ end }}
@@ -91,6 +114,9 @@ spec:
             - {name: data, mountPath: /var/lib/radiusward}
             - {name: shm, mountPath: /dev/shm}
             - {name: tmp, mountPath: /tmp}
+            {{- if .Values.node.export.kafka.enabled }}
+            - {name: plugins, mountPath: /opt/radiusward/plugins, readOnly: true}
+            {{- end }}
       volumes:
         - name: config
           configMap: {name: {{ $fn }}-node}
@@ -98,6 +124,10 @@ spec:
           emptyDir: {medium: Memory, sizeLimit: {{ include "radiusward.nodeShm" . }}}
         - name: tmp
           emptyDir: {sizeLimit: 64Mi}
+        {{- if .Values.node.export.kafka.enabled }}
+        - name: plugins
+          emptyDir: {sizeLimit: 64Mi}
+        {{- end }}
   volumeClaimTemplates:
     - metadata: {name: data}
       spec:
