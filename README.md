@@ -32,8 +32,8 @@ a Helm chart and the libraries for developers. Documentation for operators and d
 ## What it does
 
 - **Accounting**: acknowledged only after the commit; deduplication of retransmissions across RADIUS servers;
-  Accounting-On/Off; idle sessions closed; export to PostgreSQL, JSON-lines files, or forwarded to other RADIUS
-  servers ([docs/accounting-contract.md](docs/accounting-contract.md)).
+  Accounting-On/Off; idle sessions closed; export to PostgreSQL, JSON-lines files, Kafka (a plug-in, one Kafka
+  transaction per batch), or forwarded to other RADIUS servers ([docs/accounting-contract.md](docs/accounting-contract.md)).
 - **Authentication methods**: PAP, CHAP, MS-CHAPv1/v2, EAP-MD5, EAP-TLS, PEAP (MS-CHAPv2, GTC, TLS inside, crypto
   binding), TTLS (PAP, CHAP, MS-CHAP, EAP inside), TEAP, EAP-pwd, EAP-SIM, EAP-AKA, EAP-AKA′ (pseudonyms and fast
   re-authentication); TOTP as a second factor; stored passwords from cleartext to bcrypt, SHA-crypt, yescrypt and
@@ -67,7 +67,8 @@ a Helm chart and the libraries for developers. Documentation for operators and d
 - **Cluster** (Aeron Cluster, 3 nodes): replicated, fsynced log; per-session deduplication; snapshots; the shared
   state of authentication (reservations, sequence numbers).
 - **Exporter** (inside every member): tails the committed log into pluggable sinks — PostgreSQL, JSON files and RADIUS
-  forwarding built in, more on the [roadmap](docs/plans/roadmap.md#sinks).
+  forwarding built in, Kafka as a plug-in ([docs/sinks/kafka.md](docs/sinks/kafka.md)), more on the
+  [roadmap](docs/plans/roadmap.md#sinks).
 
 Test reports of the integration, end-to-end, fault-injection and Kubernetes suites, and the benchmarks:
 [radiusward.github.io/radiusward-server](https://radiusward.github.io/radiusward-server/).
@@ -220,7 +221,7 @@ class NasTest {
 | [`exporter`](exporter/README.md) | exports the committed log to sinks (lease, state-machine reducer) |
 | [`sinks/postgres`](sinks/postgres/README.md) | PostgreSQL sink |
 | [`sinks/file`](sinks/file/README.md) | JSON-lines sink |
-| [`sinks/kafka`](sinks/kafka/README.md) | Kafka sink, one transaction per batch (being built: [plan](docs/plans/kafka-sink.md)) |
+| [`sinks/kafka`](sinks/kafka/README.md) | Kafka sink, one transaction per batch; a plug-in outside the image (zip on every release) |
 | [`sinks/radius`](sinks/radius/README.md) | forwards accounting of proxied realms to their home servers |
 | [`auth-api`](auth-api/README.md) | identity store and credential verifier plug-in API (public) |
 | [`stores/file`](stores/file/README.md) | users-file identity store |

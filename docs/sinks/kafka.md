@@ -42,6 +42,18 @@ Within transactions nothing repeats. Records repeat only after `radiusward admin
 position) or with `transactions = false`, and the two rules make that harmless. A replay is always an unbroken tail
 of the log, so the newest snapshot of a session is again the last record of its key, which compaction keeps.
 
+## Installing
+
+The sink is a plug-in, not part of the image or `radiusward.jar`, so deployments without Kafka carry none of it.
+
+- **Bare metal, systemd, Compose:** unpack `radiusward-sink-kafka-<version>-plugin.zip` from the
+  [release](https://github.com/radiusward/radiusward-server/releases) into the members' `export.plugins.dir`
+  (default `/opt/radiusward/plugins`; mount it into the containers). Use the zip of the same version as the members.
+  The log shows `sink plug-ins from /opt/radiusward/plugins: 7 jar(s)` at start and `sink <name> (kafka) open` once
+  the sink runs.
+- **Kubernetes:** the Helm chart installs it with `plugins: [kafka]` (coming with K4b).
+- **Embedded radiusward and tests:** the Maven dependency `io.radiusward:radiusward-sink-kafka`.
+
 ## Configuration
 
 ```properties

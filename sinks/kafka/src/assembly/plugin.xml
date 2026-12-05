@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The Kafka sink as a plug-in (ADR 0069): unpacked into export.plugins.dir, where every jar goes onto one class loader
+  whose parent is the member's. So it leaves out what radiusward.jar already has (radiusward's own modules, Agrona,
+  Log4j's API) and brings the rest: the sink, kafka-clients and its compression libraries, slf4j and Log4j's slf4j
+  bridge. PluginZipIT checks the list.
+-->
+<assembly xmlns="http://maven.apache.org/ASSEMBLY/2.2.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/ASSEMBLY/2.2.0 https://maven.apache.org/xsd/assembly-2.2.0.xsd">
+    <id>plugin</id>
+    <formats>
+        <format>zip</format>
+    </formats>
+    <includeBaseDirectory>false</includeBaseDirectory>
+    <dependencySets>
+        <dependencySet>
+            <outputDirectory>/</outputDirectory>
+            <useProjectArtifact>true</useProjectArtifact>
+            <scope>runtime</scope>
+            <excludes>
+                <exclude>io.radiusward:radiusward-export-api</exclude>
+                <exclude>io.radiusward:radiusward-units</exclude>
+                <exclude>io.radiusward:radiusward-codec</exclude>
+                <exclude>io.radiusward:radiusward-dictionary</exclude>
+                <exclude>io.radiusward:radiusward-dictionaries</exclude>
+                <exclude>org.agrona:agrona</exclude>
+            </excludes>
+        </dependencySet>
+        <dependencySet>
+            <outputDirectory>/</outputDirectory>
+            <useProjectArtifact>false</useProjectArtifact>
+            <scope>provided</scope>
+            <includes>
+                <include>org.apache.logging.log4j:log4j-slf4j2-impl</include>
+            </includes>
+        </dependencySet>
+    </dependencySets>
+    <files>
+        <file>
+            <source>../../LICENSE</source>
+            <outputDirectory>licenses</outputDirectory>
+        </file>
+        <file>
+            <source>../../NOTICE</source>
+            <outputDirectory>licenses</outputDirectory>
+        </file>
+        <file>
+            <source>../../THIRD-PARTY-LICENSES.md</source>
+            <outputDirectory>licenses</outputDirectory>
+        </file>
+    </files>
+</assembly>

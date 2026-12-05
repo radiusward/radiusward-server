@@ -41,6 +41,21 @@
                 </exclusion>
             </exclusions>
         </dependency>
+        <!-- the Kafka sink's plug-in zip, unpacked into a plug-in directory for KafkaPluginIT -->
+        <dependency>
+            <groupId>io.radiusward</groupId>
+            <artifactId>radiusward-sink-kafka</artifactId>
+            <version>${project.version}</version>
+            <classifier>plugin</classifier>
+            <type>zip</type>
+            <scope>test</scope>
+            <exclusions>
+                <exclusion>
+                    <groupId>*</groupId>
+                    <artifactId>*</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
     </dependencies>
 
     <build>
@@ -51,9 +66,35 @@
                 <configuration>
                     <systemPropertyVariables>
                         <radiusward.jar>${project.basedir}/../../distribution/target/radiusward.jar</radiusward.jar>
+                        <radiusward.kafka.plugin>${project.build.directory}/kafka-plugin</radiusward.kafka.plugin>
                     </systemPropertyVariables>
                     <runOrder>alphabetical</runOrder>
                 </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>kafka-plugin</id>
+                        <phase>pre-integration-test</phase>
+                        <goals>
+                            <goal>unpack</goal>
+                        </goals>
+                        <configuration>
+                            <artifactItems>
+                                <artifactItem>
+                                    <groupId>io.radiusward</groupId>
+                                    <artifactId>radiusward-sink-kafka</artifactId>
+                                    <version>${project.version}</version>
+                                    <classifier>plugin</classifier>
+                                    <type>zip</type>
+                                    <outputDirectory>${project.build.directory}/kafka-plugin</outputDirectory>
+                                </artifactItem>
+                            </artifactItems>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
             <plugin>
                 <groupId>org.jacoco</groupId>

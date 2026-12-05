@@ -69,6 +69,16 @@ class PluginLoadingTest {
         assertThat(Exporter.providers(plugins.resolve("missing"))).doesNotContainKey("test-plugin");
     }
 
+    /** The real plug-in case, a loader the member cannot see into, is KafkaPluginIT's (e2e) with the Kafka sink's zip. */
+    @Test
+    void aSinkRunsWithItsOwnClassLoaderAsTheThreadsContextLoader() {
+        AccountingSink sink = new TestProvider().create();
+        Thread t = Exporter.sinkThread(() -> {}, "named", sink);
+        assertThat(t.getContextClassLoader()).isSameAs(sink.getClass().getClassLoader());
+        assertThat(t.getName()).isEqualTo("exporter-named");
+        assertThat(t.isDaemon()).isTrue();
+    }
+
     @Test
     void aSinkTypeGivenInCodeMustNotAlsoBeAPluginsOrAnotherOnes() {
         SinkConfig sink = new SinkConfig("mine", "mine", true, 0, 0, false, 10, 10, 2000, Map.of());

@@ -127,6 +127,8 @@
 
         <!-- plugins -->
         <compiler-plugin.version>3.16.0</compiler-plugin.version>
+        <assembly-plugin.version>3.8.0</assembly-plugin.version>
+        <dependency-plugin.version>3.11.0</dependency-plugin.version>
         <surefire.version>3.6.1</surefire.version>
         <jar-plugin.version>3.5.1</jar-plugin.version>
         <resources-plugin.version>3.5.0</resources-plugin.version>
@@ -492,6 +494,16 @@
         </resources>
         <pluginManagement>
             <plugins>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-assembly-plugin</artifactId>
+                    <version>${assembly-plugin.version}</version>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-dependency-plugin</artifactId>
+                    <version>${dependency-plugin.version}</version>
+                </plugin>
                 <plugin>
                     <groupId>org.sonarsource.scanner.maven</groupId>
                     <artifactId>sonar-maven-plugin</artifactId>
