@@ -65,7 +65,17 @@ arrives. Events carry the state machine's outcome: `APPLIED`, `STALE` (older tha
 
 Build the plug-in against `export-api` only and put the jar (with its driver) into `export.plugins.dir`. The
 radiusward image is Apache-2.0 and bundles a driver only when its licence allows it; drivers under GPL or
-proprietary licences (MySQL Connector/J, Oracle, Db2) ship with the plug-in, installed by the operator.
+proprietary licences (MySQL Connector/J, Oracle, Db2) ship with the plug-in, installed by the operator. A sink with
+heavy dependencies stays outside the image even when its licence would allow it, as the Kafka sink does
+([ADR 0069](../adr/0069-kafka-sink.md)).
+
+How the member loads plug-ins: every `.jar` in `export.plugins.dir` goes onto **one** class loader whose parent is
+the member's own, and the member's classes win (parent first). So:
+
+- leave out what the member has: `export-api`, `units`, the codec and dictionaries, Agrona, Log4j's API;
+- bring the rest, including `slf4j-api` and Log4j's slf4j bridge (`log4j-slf4j2-impl`) if a library logs through
+  slf4j: `radiusward.jar` has neither, and the bridge sends the library's logging into the member's Log4j2;
+- all plug-ins in the directory share the loader: two plug-ins that need different versions of one library clash.
 
 A member started in code (an embedded one, a test) also takes sinks that are not plug-ins:
 `SinkProvider.of("mine", () -> new MySink())` in its `ExportConfig` (`withProviders(...)`), with `sink.<name>.type =

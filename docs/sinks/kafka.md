@@ -1,8 +1,9 @@
 # Kafka sink
 
 **Status: being built** ([ADR 0069](../adr/0069-kafka-sink.md), [plan](../plans/kafka-sink.md)). `sink.<name>.type =
-kafka` works in builds of `main` with the settings below; settings marked *(coming)* follow with K3, and the image
-includes the sink from K4.
+kafka` works in builds of `main` with the settings below; settings marked *(coming)* follow with K3. The sink is a
+plug-in, not part of the image: from K4 each release attaches it as a zip to unpack into the plug-in directory, and
+the Helm chart installs it with `plugins: [kafka]`.
 
 The Kafka sink publishes radiusward's committed accounting to Apache Kafka, or to a service that speaks its
 protocol: Redpanda, Amazon MSK, Azure Event Hubs. It is the hub when several systems need the data: export once,
