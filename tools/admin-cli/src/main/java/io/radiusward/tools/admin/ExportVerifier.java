@@ -83,25 +83,33 @@ public final class ExportVerifier {
 
     /** The PostgreSQL sink's {@code accounting_session}: state 2 is stopped. */
     static ExportedSessions accountingSession(Connection db) throws SQLException {
-        PreparedStatement ps =
-                db.prepareStatement("SELECT state, session_seconds FROM accounting_session WHERE session_key = ?");
-        return new ExportedSessions() {
-            @Override
-            public Stored session(UUID sessionKey) throws SQLException {
-                ps.setObject(1, sessionKey);
-                try (ResultSet rs = ps.executeQuery()) {
-                    return rs.next() ? new Stored(rs.getInt(1) == 2, rs.getLong(2)) : null;
-                }
-            }
+        return new AccountingSessionTable(db);
+    }
 
-            @Override
-            public void close() {
-                try {
-                    ps.close();
-                } catch (SQLException ignored) {
-                    // the connection is closed by its owner
-                }
+    /** One prepared query for the whole check; closed with the read-back, the connection by its owner. */
+    private static final class AccountingSessionTable implements ExportedSessions {
+
+        private final PreparedStatement query;
+
+        AccountingSessionTable(Connection db) throws SQLException {
+            query = db.prepareStatement("SELECT state, session_seconds FROM accounting_session WHERE session_key = ?");
+        }
+
+        @Override
+        public Stored session(UUID sessionKey) throws SQLException {
+            query.setObject(1, sessionKey);
+            try (ResultSet rs = query.executeQuery()) {
+                return rs.next() ? new Stored(rs.getInt(1) == 2, rs.getLong(2)) : null;
             }
-        };
+        }
+
+        @Override
+        public void close() {
+            try {
+                query.close();
+            } catch (SQLException ignored) {
+                // closing a statement of a connection that is going away: nothing left to release
+            }
+        }
     }
 }
