@@ -2,16 +2,16 @@
 
 Design: [ADR 0069](../adr/0069-kafka-sink.md). The sink's page: [sinks/kafka.md](../sinks/kafka.md). Roadmap: Phase 3b.
 
-Status: K1 done; K2 next.
+Status: K1 and K2 done; K3 next.
 
 Each package is its own branch and pull request, merged when every test passes.
 
 | | What | Status |
 |---|---|---|
 | K1 | ADR 0069, the sink's page, this plan; the file sink's JSON records move to `export-api` as `ExportJson`, shared by both sinks | ✅ |
-| K2 | `sinks/kafka`: the transactional writer, the checkpoint topic, fencing by `transactional.id` and by epoch; the sink guide's tests and the second-producer test against `apache/kafka` (Testcontainers) | |
+| K2 | `sinks/kafka`: the transactional writer, the checkpoint topic, fencing by `transactional.id` and by epoch; the sink guide's tests and the second-producer test against `apache/kafka` (Testcontainers) | ✅ |
 | K3 | `transactions = false` (`IDEMPOTENT_REPLAY`), `create.topics`, `sink.<name>.kafka.*` passed to the producer, metrics; `docs/configuration.md` | |
-| K4 | `radiusward admin verify-export` for Kafka; the plug-in in the image; a `kafka` profile in Compose and values in the Helm chart | |
+| K4 | `radiusward admin verify-export` for Kafka; the plug-in in the image, its client logging through slf4j routed to Log4j2, `THIRD-PARTY-LICENSES.md`; a `kafka` profile in Compose and values in the Helm chart | |
 | K5 | a nightly fault-injection scenario (leader killed under load, every acknowledged record in Kafka); README, roadmap and the architecture diagram's Kafka box no longer "planned" | |
 
 ## Decisions (2026-12-04)

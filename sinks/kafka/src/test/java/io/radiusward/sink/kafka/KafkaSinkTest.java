@@ -1,0 +1,348 @@
+/*
+ * Copyright 2026 The radiusward Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package io.radiusward.sink.kafka;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import io.radiusward.export.Attributes;
+import io.radiusward.export.Batch;
+import io.radiusward.export.ExportEvent;
+import io.radiusward.export.ExportJson;
+import io.radiusward.export.FencedException;
+import io.radiusward.export.SessionSnapshot;
+import io.radiusward.export.SinkContext;
+import io.radiusward.radius.dictionary.DictionaryLoader;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.config.TopicConfig;
+import org.apache.kafka.common.serialization.StringDeserializer;
+import org.apache.kafka.common.serialization.StringSerializer;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.testcontainers.DockerClientFactory;
+import org.testcontainers.kafka.KafkaContainer;
+
+/** Against a real broker (the official {@code apache/kafka} image, KRaft), as the sink guide asks of every sink. */
+class KafkaSinkTest {
+
+    private static final Attributes ATTRIBUTES = new Attributes(DictionaryLoader.loadBundled());
+    private static final AtomicInteger RUNS = new AtomicInteger();
+    private static final byte[] ALICE = {1, 7, 'a', 'l', 'i', 'c', 'e', 8, 6, 100, 64, 0, 10};
+    private static final UUID SESSION = new UUID(1, 1);
+    private static KafkaContainer kafka;
+
+    private String name;
+    private String sessions;
+    private String events;
+    private String checkpoints;
+
+    @BeforeAll
+    static void startKafka() {
+        DockerRequirement.check(
+                DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
+        kafka = new KafkaContainer("apache/kafka:4.4.0");
+        kafka.start();
+    }
+
+    @AfterAll
+    static void stopKafka() {
+        if (kafka != null) {
+            kafka.stop();
+        }
+    }
+
+    /** Topics of their own for every test, created as an operator would: data compacted or kept, one checkpoint partition. */
+    @BeforeEach
+    void freshTopics() throws Exception {
+        int run = RUNS.incrementAndGet();
+        name = "k" + run;
+        sessions = name + ".sessions";
+        events = name + ".events";
+        checkpoints = name + ".checkpoints";
+        try (Admin admin =
+                Admin.create(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getBootstrapServers()))) {
+            admin.createTopics(List.of(
+                            new NewTopic(sessions, 3, (short) 1)
+                                    .configs(Map.of(
+                                            TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_COMPACT)),
+                            new NewTopic(events, 3, (short) 1),
+                            new NewTopic(checkpoints, 1, (short) 1)
+                                    .configs(Map.of(
+                                            TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_COMPACT))))
+                    .all()
+                    .get();
+        }
+    }
+
+    private Map<String, String> settings(String mode) {
+        Map<String, String> s = new HashMap<>();
+        s.put("bootstrap.servers", kafka.getBootstrapServers());
+        s.put("mode", mode);
+        s.put("topic.sessions", sessions);
+        s.put("topic.events", events);
+        s.put("topic.checkpoints", checkpoints);
+        return s;
+    }
+
+    private KafkaSink open(Map<String, String> settings) {
+        KafkaSink sink = new KafkaSink();
+        sink.open(new SinkContext(name, 0, settings, ATTRIBUTES));
+        return sink;
+    }
+
+    private KafkaSink open(String mode) {
+        return open(settings(mode));
+    }
+
+    private static ExportEvent event(long position, UUID sessionKey) {
+        return new ExportEvent(
+                new UUID(9, position),
+                position,
+                1_767_225_600_000L + position,
+                3,
+                1,
+                sessionKey,
+                sessionKey == null ? null : "s-1",
+                sessionKey == null ? 7 : 3,
+                ExportEvent.EventOutcome.APPLIED,
+                sessionKey == null ? null : 60L,
+                null,
+                position,
+                2 * position,
+                sessionKey == null ? null : ALICE);
+    }
+
+    private static SessionSnapshot session(long version) {
+        return new SessionSnapshot(
+                SESSION,
+                version,
+                3,
+                "s-1",
+                SessionSnapshot.State.ACTIVE,
+                SessionSnapshot.CloseCause.NONE,
+                3,
+                60L,
+                version,
+                2 * version,
+                1_767_225_600_000L + version,
+                1_767_225_000_000L,
+                null,
+                ALICE);
+    }
+
+    private static Batch batch(long epoch, long from, long to) {
+        return new Batch("k", epoch, from, to, 0, List.of(event(to, SESSION)), List.of(session(to)));
+    }
+
+    /** Every committed record of a topic, read as a consumer must: read_committed. */
+    private static List<ConsumerRecord<String, String>> committed(String topic) {
+        Properties p = new Properties();
+        p.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getBootstrapServers());
+        p.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, "read_committed");
+        p.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
+        p.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
+        List<ConsumerRecord<String, String>> out = new ArrayList<>();
+        try (KafkaConsumer<String, String> c = new KafkaConsumer<>(p)) {
+            List<TopicPartition> parts = c.partitionsFor(topic).stream()
+                    .map(i -> new TopicPartition(topic, i.partition()))
+                    .toList();
+            c.assign(parts);
+            c.seekToBeginning(parts);
+            Map<TopicPartition, Long> end = c.endOffsets(parts);
+            long deadline = System.nanoTime() + 30_000_000_000L;
+            while (parts.stream().anyMatch(tp -> c.position(tp) < end.get(tp))) {
+                assertThat(System.nanoTime())
+                        .as("read " + topic + " to its end")
+                        .isLessThan(deadline);
+                c.poll(Duration.ofMillis(200)).forEach(out::add);
+            }
+        }
+        out.sort((a, b) -> Long.compare(version(a), version(b)));
+        return out;
+    }
+
+    private static long version(ConsumerRecord<String, String> r) {
+        var h = r.headers().lastHeader(KafkaSink.VERSION_HEADER);
+        return h == null ? r.offset() : Long.parseLong(new String(h.value(), StandardCharsets.US_ASCII));
+    }
+
+    private static String header(ConsumerRecord<String, String> r, String key) {
+        return new String(r.headers().lastHeader(key).value(), StandardCharsets.US_ASCII);
+    }
+
+    @Test
+    void writesSessionsEventsAndTheCheckpointAndResumesThere() throws Exception {
+        KafkaSink sink = open("sessions+events");
+        assertThat(sink.checkpointStyle()).isEqualTo(KafkaSink.CheckpointStyle.TRANSACTIONAL);
+        assertThat(sink.storedPosition()).isEqualTo(-1);
+        ExportEvent nasWide = event(150, null);
+        sink.write(new Batch("k", 1, 0, 100, 0, List.of(event(100, SESSION)), List.of(session(100))));
+        sink.write(new Batch("k", 1, 100, 200, 0, List.of(nasWide, event(200, SESSION)), List.of(session(200))));
+        sink.close();
+
+        List<ConsumerRecord<String, String>> s = committed(sessions);
+        assertThat(s).hasSize(2);
+        assertThat(s.get(1).key()).isEqualTo(SESSION.toString());
+        assertThat(s.get(1).value()).isEqualTo(ExportJson.session(session(200), ATTRIBUTES));
+        assertThat(header(s.get(1), KafkaSink.TYPE_HEADER)).isEqualTo("session");
+        assertThat(header(s.get(1), KafkaSink.VERSION_HEADER)).isEqualTo("200");
+
+        List<ConsumerRecord<String, String>> e = committed(events);
+        assertThat(e).extracting(ConsumerRecord::key).containsExactly(SESSION.toString(), "nas:3", SESSION.toString());
+        assertThat(e.get(1).value()).isEqualTo(ExportJson.event(nasWide, ATTRIBUTES));
+        assertThat(header(e.get(1), KafkaSink.TYPE_HEADER)).isEqualTo("event");
+        assertThat(header(e.get(1), KafkaSink.EVENT_ID_HEADER))
+                .isEqualTo(nasWide.eventId().toString());
+        assertThat(header(e.get(1), KafkaSink.VERSION_HEADER)).isEqualTo("150");
+        assertThat(committed(checkpoints))
+                .extracting(ConsumerRecord::key, ConsumerRecord::value)
+                .last()
+                .isEqualTo(org.assertj.core.groups.Tuple.tuple(name, "200 1"));
+
+        KafkaSink again = open("sessions+events");
+        assertThat(again.storedPosition()).isEqualTo(200);
+        again.close();
+    }
+
+    @Test
+    void sessionsModeWritesNoEvents() throws Exception {
+        KafkaSink sink = open("sessions");
+        sink.write(batch(1, 0, 100));
+        sink.close();
+        assertThat(committed(sessions)).hasSize(1);
+        assertThat(committed(events)).isEmpty();
+    }
+
+    @Test
+    void theSameBatchTwiceChangesNothing() throws Exception {
+        KafkaSink sink = open("sessions+events");
+        sink.write(batch(1, 0, 100));
+        sink.write(batch(1, 0, 100));
+        sink.close();
+        KafkaSink reopened = open("sessions+events");
+        reopened.write(batch(1, 0, 100));
+        reopened.close();
+        assertThat(committed(sessions)).hasSize(1);
+        assertThat(committed(events)).hasSize(1);
+    }
+
+    @Test
+    void anOlderEpochAfterANewerOneIsFenced() throws Exception {
+        KafkaSink sink = open("sessions");
+        sink.write(batch(2, 0, 100));
+        assertThatThrownBy(() -> sink.write(batch(1, 100, 200))).isInstanceOf(FencedException.class);
+        sink.close();
+        KafkaSink reopened = open("sessions");
+        assertThatThrownBy(() -> reopened.write(batch(1, 100, 200))).isInstanceOf(FencedException.class);
+        reopened.close();
+        assertThat(committed(sessions)).hasSize(1);
+    }
+
+    @Test
+    void aSecondExporterOfTheSinkFencesTheFirst() throws Exception {
+        KafkaSink first = open("sessions");
+        first.write(batch(1, 0, 100));
+        KafkaSink second = open("sessions"); // the new lease owner: same transactional.id
+        assertThat(second.storedPosition()).isEqualTo(100);
+        assertThatThrownBy(() -> first.write(batch(1, 100, 200)))
+                .isInstanceOf(FencedException.class)
+                .hasMessageContaining("took over");
+        assertThatThrownBy(() -> first.write(batch(3, 100, 200)))
+                .as("fenced for good: the exporter has to open it anew")
+                .hasMessageContaining("opened again");
+        first.close();
+        second.write(batch(2, 100, 200));
+        second.close();
+        assertThat(committed(sessions)).extracting(KafkaSinkTest::version).containsExactly(100L, 200L);
+    }
+
+    @Test
+    void aBatchCutOffMidwayIsNeverSeen() throws Exception {
+        KafkaSink sink = open("sessions");
+        sink.write(batch(1, 0, 100));
+        sink.close();
+        // an exporter that dies inside a transaction: records sent, no commit
+        Properties p = new Properties();
+        p.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getBootstrapServers());
+        p.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, "radiusward-" + name);
+        p.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+        p.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+        KafkaProducer<String, String> dying = new KafkaProducer<>(p);
+        dying.initTransactions();
+        dying.beginTransaction();
+        dying.send(new ProducerRecord<>(sessions, SESSION.toString(), "half"));
+        dying.send(new ProducerRecord<>(checkpoints, name, "999 1"));
+        dying.flush();
+
+        KafkaSink next = open("sessions"); // ends the open transaction
+        assertThat(next.storedPosition()).isEqualTo(100);
+        next.write(batch(1, 100, 200));
+        next.close();
+        dying.close(Duration.ZERO);
+        assertThat(committed(sessions))
+                .extracting(ConsumerRecord::value)
+                .noneMatch("half"::equals)
+                .hasSize(2);
+    }
+
+    @Test
+    void aResyncWritesTheReplayedTailAgainSoTheNewestSessionIsLastAgain() throws Exception {
+        KafkaSink sink = open("sessions");
+        sink.write(batch(1, 0, 100));
+        sink.write(batch(1, 100, 200));
+        sink.close();
+        KafkaSink resynced = open("sessions"); // admin resync: a newer epoch, replaying from an older position
+        resynced.write(batch(2, 0, 100));
+        resynced.write(batch(2, 100, 200));
+        resynced.close();
+        List<ConsumerRecord<String, String>> s = committed(sessions);
+        assertThat(s).hasSize(4);
+        ConsumerRecord<String, String> last =
+                s.stream().max((a, b) -> Long.compare(a.offset(), b.offset())).orElseThrow();
+        assertThat(version(last)).as("compaction keeps the newest").isEqualTo(200);
+    }
+
+    @Test
+    void refusesAMissingCheckpointTopicAndUnsupportedSettings() {
+        Map<String, String> missing = settings("sessions");
+        missing.put("topic.checkpoints", name + ".nowhere");
+        assertThatThrownBy(() -> open(missing)).hasMessageContaining("does not exist");
+
+        Map<String, String> plain = settings("sessions");
+        plain.put("transactions", "false");
+        assertThatThrownBy(() -> open(plain)).hasMessageContaining("not supported yet");
+
+        Map<String, String> noServers = settings("sessions");
+        noServers.remove("bootstrap.servers");
+        assertThatThrownBy(() -> open(noServers)).hasMessageContaining("bootstrap.servers is required");
+    }
+
+    @Test
+    void theProviderNamesTheType() {
+        KafkaSinkProvider provider = new KafkaSinkProvider();
+        assertThat(provider.type()).isEqualTo("kafka");
+        assertThat(provider.create()).isInstanceOf(KafkaSink.class);
+    }
+}

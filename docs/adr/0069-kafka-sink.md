@@ -67,8 +67,8 @@ checked by the broker; it does have transactions across partitions and topics, p
 - **Avro or Protobuf with a schema registry:** later, if asked for; JSON matches the file sink and needs no registry.
 
 ## Consequences
-- One new runtime dependency in one plug-in module, about 5 MB with its compression libraries, some of them with
-  native code for amd64 and arm64.
+- One new runtime dependency in one plug-in module: about 20 MB (`kafka-clients` 10.7 MB, and its compression
+  libraries zstd-jni 6.2 MB, snappy-java 2.3 MB, lz4-java 0.9 MB, the first two with native code for amd64 and arm64).
 - Consumers carry the two rules; the page states them, and `ExportJson` defines the record once for files and Kafka.
 - Operators size the brokers' transaction log (`transaction.state.log.replication.factor`,
   `transaction.state.log.min.isr`) like any transactional producer's.

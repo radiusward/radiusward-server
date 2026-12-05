@@ -72,6 +72,7 @@
         <module>exporter</module>
         <module>sinks/file</module>
         <module>sinks/postgres</module>
+        <module>sinks/kafka</module>
         <module>sinks/radius</module>
         <module>cluster-node</module>
         <module>auth-api</module>
@@ -114,6 +115,8 @@
         <assertj.version>3.27.7</assertj.version>
         <pgjdbc.version>42.7.15</pgjdbc.version>
         <testcontainers.version>2.0.5</testcontainers.version>
+        <kafka.version>4.4.0</kafka.version>
+        <slf4j.version>2.0.20</slf4j.version><!-- one slf4j for all: kafka-clients asks for 1.7, Allure and Log4j's bridge for 2 -->
         <!-- test-only reference for password hash checks; never a runtime dependency -->
         <bouncycastle.version>1.87</bouncycastle.version>
         <!-- CI sets true: tests that need Docker fail instead of being skipped -->
@@ -290,8 +293,29 @@
                 <version>${pgjdbc.version}</version>
             </dependency>
             <dependency>
+                <groupId>io.radiusward</groupId>
+                <artifactId>radiusward-sink-kafka</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.slf4j</groupId>
+                <artifactId>slf4j-api</artifactId>
+                <version>${slf4j.version}</version>
+            </dependency>
+            <dependency>
+                <!-- Kafka client for the Kafka sink, sinks/kafka only (Apache-2.0; ADR 0069) -->
+                <groupId>org.apache.kafka</groupId>
+                <artifactId>kafka-clients</artifactId>
+                <version>${kafka.version}</version>
+            </dependency>
+            <dependency>
                 <groupId>org.testcontainers</groupId>
                 <artifactId>testcontainers-postgresql</artifactId>
+                <version>${testcontainers.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.testcontainers</groupId>
+                <artifactId>testcontainers-kafka</artifactId>
                 <version>${testcontainers.version}</version>
             </dependency>
             <dependency>
