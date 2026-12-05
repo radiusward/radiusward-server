@@ -57,7 +57,7 @@ a Helm chart and the libraries for developers. Documentation for operators and d
 
 ## Architecture in short
 
-[![radiusward architecture: NAS → RADIUS servers A and B → a three-member Aeron Cluster → exporter and sinks](docs/architecture.svg)](docs/architecture.svg)
+[![radiusward architecture: NAS → RADIUS servers A and B → a three-member Aeron Cluster → exporter and sinks](docs/architecture.png)](docs/architecture.png)
 
 <sub>Click the diagram to open it full size.</sub>
 
