@@ -7,6 +7,7 @@ package io.radiusward.exporter;
 import io.radiusward.common.config.ConfigException;
 import io.radiusward.common.management.JsonWriter;
 import io.radiusward.common.management.PrometheusWriter;
+import io.radiusward.export.AccountingSink;
 import io.radiusward.export.Attributes;
 import io.radiusward.export.SinkContext;
 import io.radiusward.export.SinkProvider;
@@ -75,9 +76,9 @@ public final class Exporter implements AutoCloseable {
             }
             SinkContext sinkContext =
                     new SinkContext(sink.name(), context.memberId(), sink.settings(), new Attributes(dictionary));
-            SinkRunner runner = new SinkRunner(sink, provider.create(), sinkContext, context, 7_200_000 + 10 * index++);
-            Thread thread = new Thread(runner, "exporter-" + sink.name());
-            thread.setDaemon(true);
+            AccountingSink created = provider.create();
+            SinkRunner runner = new SinkRunner(sink, created, sinkContext, context, 7_200_000 + 10 * index++);
+            Thread thread = sinkThread(runner, sink.name(), created);
             exporter.runners.add(runner);
             exporter.threads.add(thread);
             thread.start();
@@ -86,6 +87,18 @@ public final class Exporter implements AutoCloseable {
                 "exporter started: sinks {}",
                 sinks.stream().map(SinkConfig::name).toList());
         return exporter;
+    }
+
+    /**
+     * The thread a sink runs on, with the sink's class loader as its context class loader: libraries of a plug-in that
+     * look classes up through it (the Kafka client, JDBC's {@code DriverManager}) find the plug-in's classes, which the
+     * member's own loader cannot see.
+     */
+    static Thread sinkThread(Runnable runner, String sinkName, AccountingSink sink) {
+        Thread thread = new Thread(runner, "exporter-" + sinkName);
+        thread.setDaemon(true);
+        thread.setContextClassLoader(sink.getClass().getClassLoader());
+        return thread;
     }
 
     static Map<String, SinkProvider> providers(Path pluginsDir) {

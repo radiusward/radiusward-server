@@ -23,6 +23,21 @@
 | [PostgreSQL JDBC driver (pgjdbc)](https://jdbc.postgresql.org/) (PostgreSQL sink) | BSD-2-Clause |
 | [Bouncy Castle](https://www.bouncycastle.org/) (bcprov, bcpkix; `radiusward-embedded` only, for its throwaway CA; not in the image) | MIT (Bouncy Castle Licence) |
 
+## Kafka sink plug-in
+
+`radiusward-sink-kafka-<version>-plugin.zip`, a separate download attached to each release and not part of the image
+or `radiusward.jar` ([ADR 0069](docs/adr/0069-kafka-sink.md)), carries these jars unmodified, each with its own
+licence and notice files inside:
+
+| Dependency | License |
+|---|---|
+| [Apache Kafka client](https://kafka.apache.org/) (`kafka-clients`) | Apache-2.0 |
+| [zstd-jni](https://github.com/luben/zstd-jni) (with the Zstandard native library) | BSD-2-Clause |
+| [snappy-java](https://github.com/xerial/snappy-java) (with the Snappy native library) | Apache-2.0 (Snappy: BSD-3-Clause) |
+| [lz4-java](https://github.com/yawkat/lz4-java) | Apache-2.0 |
+| [SLF4J API](https://www.slf4j.org/) | MIT |
+| [Apache Log4j 2 SLF4J 2 bridge](https://logging.apache.org/log4j/2.x/) (`log4j-slf4j2-impl`) | Apache-2.0 |
+
 ## Container image
 
 The published image (`deploy/docker/Dockerfile`) is based on
@@ -40,7 +55,8 @@ SBOM). radiusward runs on it unmodified.
 | aaa4j-radius | Apache-2.0 | reference implementation for differential tests |
 | SBE (sbe-tool) | Apache-2.0 | code generation for the protocol module; generated code ships, the tool does not |
 | JMH | GPL-2.0 with Classpath Exception | benchmarks module only (`-Pbench`), never shipped |
-| Testcontainers (with docker-java, PostgreSQL module) | MIT (Apache-2.0) | `testing/linux-tests`, PostgreSQL tests |
+| Testcontainers (with docker-java, PostgreSQL and Kafka modules) | MIT (Apache-2.0) | `testing/linux-tests`, PostgreSQL and Kafka sink tests |
+| `apache/kafka` container image | Apache-2.0 | the Kafka sink's tests, pulled by the test, not distributed |
 | PostgreSQL, Prometheus, Grafana container images | PostgreSQL License, Apache-2.0, AGPL-3.0 | referenced by the compose file and tests, pulled by the user, not distributed |
 | [LazyFS](https://github.com/dsrhaslab/lazyfs) | MIT | built from source into the test image `radiusward-test` (`testing/linux-tests/docker`, with a small `statfs` patch), never published |
 | spdlog, toml11 | MIT | LazyFS build dependencies, test image only |

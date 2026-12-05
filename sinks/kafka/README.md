@@ -6,14 +6,16 @@ the hub when several systems need the data: export once, consume many times. `ra
 `sink.<name>.type = kafka`; operators set it up in a cluster's settings, no code needed. Design:
 [ADR 0069](../../docs/adr/0069-kafka-sink.md); for operators and consumers: [the sink's page](../../docs/sinks/kafka.md).
 
-**Stability:** Internal: built and tested with radiusward, shipped as a plug-in outside the image
-([ADR 0069](../../docs/adr/0069-kafka-sink.md), [plan](../../docs/plans/kafka-sink.md), K4); it may change in any release.
+**Stability:** Internal: shipped as a plug-in outside the image, `radiusward-sink-kafka-<version>-plugin.zip` on every
+release ([ADR 0069](../../docs/adr/0069-kafka-sink.md), [installing](../../docs/sinks/kafka.md#installing)); it may
+change in any release.
 
 ## What's inside
 
 | Type | Role |
 |---|---|
 | `KafkaSinkProvider` | the `SinkProvider` for `type = kafka`, registered in `META-INF/services` |
+| `src/assembly/plugin.xml` | the plug-in zip: the sink and the libraries the member lacks, checked by `PluginZipIT` |
 | `KafkaSink` | one Kafka transaction per batch: the records and a checkpoint record, fenced by `transactional.id` and by epoch; with `transactions = false`, records acknowledged by the brokers and no position of its own |
 
 One batch, one transaction:
