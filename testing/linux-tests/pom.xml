@@ -32,6 +32,21 @@
             <artifactId>log4j-slf4j2-impl</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- the Kafka sink's plug-in zip, unpacked for the members of Options.kafka (KafkaExportFailoverIT) -->
+        <dependency>
+            <groupId>io.radiusward</groupId>
+            <artifactId>radiusward-sink-kafka</artifactId>
+            <version>${project.version}</version>
+            <classifier>plugin</classifier>
+            <type>zip</type>
+            <scope>test</scope>
+            <exclusions>
+                <exclusion>
+                    <groupId>*</groupId>
+                    <artifactId>*</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
         <dependency>
             <groupId>org.apache.logging.log4j</groupId>
             <artifactId>log4j-core</artifactId>
@@ -50,6 +65,7 @@
                         <radiusward.test.image>${radiusward.test.image}</radiusward.test.image>
                         <radiusward.compose.dir>${project.basedir}/../../deploy/compose</radiusward.compose.dir>
                         <radiusward.logs.dir>${project.build.directory}/container-logs</radiusward.logs.dir>
+                        <radiusward.kafka.plugin>${project.build.directory}/kafka-plugin</radiusward.kafka.plugin>
                     </systemPropertyVariables>
                     <runOrder>alphabetical</runOrder>
                     <properties>
@@ -61,6 +77,31 @@
                         <configurationParameters>junit.jupiter.extensions.autodetection.enabled = true</configurationParameters>
                     </properties>
                 </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>kafka-plugin</id>
+                        <phase>pre-integration-test</phase>
+                        <goals>
+                            <goal>unpack</goal>
+                        </goals>
+                        <configuration>
+                            <artifactItems>
+                                <artifactItem>
+                                    <groupId>io.radiusward</groupId>
+                                    <artifactId>radiusward-sink-kafka</artifactId>
+                                    <version>${project.version}</version>
+                                    <classifier>plugin</classifier>
+                                    <type>zip</type>
+                                    <outputDirectory>${project.build.directory}/kafka-plugin</outputDirectory>
+                                </artifactItem>
+                            </artifactItems>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
             <plugin>
                 <groupId>org.jacoco</groupId>

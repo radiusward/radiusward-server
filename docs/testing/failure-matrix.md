@@ -69,6 +69,7 @@ Status: ✅ covered · 🔜 planned (phase).
 | Case | Expected behaviour | Test | Status |
 |---|---|---|---|
 | PostgreSQL down under load (30 min nightly) | ACKs continue, lag grows, backlog drains afterwards, every acknowledged session in the database | linux `PostgresOutageIT` | ✅ |
+| member exporting to Kafka killed under load, possibly inside a Kafka transaction | ACKs continue; another member takes the lease with a newer epoch and fences the old producer; its open transaction is never seen; every acknowledged session in Kafka (read committed, newest version), equal to the cluster | linux `KafkaExportFailoverIT`; fencing and aborted transactions also `KafkaSinkTest` | ✅ |
 | required sink over `maxLag` | new accounting not acknowledged (`EXPORT_LAG`), ACKs resume after catch-up, nothing acknowledged missing | linux `ExportLagBlockIT`, `ThreeNodeClusterIT`, `LogApplierTest` | ✅ |
 | optional sink over `maxLag` | detached, ACKs never stop, re-attaches after catch-up, the lease stays put | linux `DetachIT`, `ExportStateTest` | ✅ |
 | exporting member stopped under load | lease moves with a new epoch, no gap, no duplicate | `ExporterIT`, `PostgresExportIT` | ✅ |

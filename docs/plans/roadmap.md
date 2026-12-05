@@ -6,7 +6,7 @@
 | **1** | SBE protocol; Aeron Cluster (3 local nodes) with AccountingService, per-session dedup, snapshots; RADIUS server (NIO UdpAgent, response cache, ClusterClientAgent); NAS registry; in-JVM harness, dev mode, `run-local.sh`; e2e tests (`-Pe2e`): ACK-after-commit, kill -9 failover, retransmit + cross-server dedup, node restart | local, no Docker | ✅ done ([plan + report](phase-1.md)) |
 | **2** | One container image, docker-compose; failover without NAS retransmissions; Linux fault-injection tests (power loss with LazyFS, partition, full disk, overload at 2M sessions in 1 GiB); latency and memory measured; CI e2e, nightly linux tests, release workflow (GHCR, amd64 + arm64) | Docker | ✅ done ([plan + report](phase-2.md#phase-2-report)) |
 | **3** | Exporter tailing the log; sink SPI (stable `export-api`); Postgres sink (COPY + ON CONFLICT) and file sink, lag policy, log purge, Prometheus metrics; Testcontainers | Docker | ✅ done ([plan + report](phase-3.md#phase-3-report)) |
-| **3b** | Kafka sink, a plug-in outside the image ([ADR 0069](../adr/0069-kafka-sink.md)); then a generic JDBC sink with dialects for the relational databases below | Docker, Kubernetes | in progress: the Kafka sink ([plan](kafka-sink.md)), K1–K4a done |
+| **3b** | Kafka sink, a plug-in outside the image ([ADR 0069](../adr/0069-kafka-sink.md)); then a generic JDBC sink with dialects for the relational databases below | Docker, Kubernetes | Kafka sink ✅ done ([plan](kafka-sink.md)); the generic JDBC sink next |
 | **4** | Helm chart (StatefulSet, PDB, anti-affinity, UDP LB with source IP preservation), systemd units, observability dashboards, chaos and load tests, ClusterBackup / DR runbooks | Kubernetes, bare metal | ✅ done ([plan + report](phase-4.md#phase-4-report)) |
 | **5** | Authentication and authorization (identity stores, Active Directory, EAP-TLS/PEAP/TTLS/TEAP/pwd), Simultaneous-Use through the cluster, RadSec, DTLS, CoA/Disconnect, proxying with accounting forwarded to home servers (`radius` sink); EAP-SIM/AKA/AKA′ with local SIM keys | local, Docker | ✅ done: 5.1–5.36 ([plan](phase-5-auth.md)), 5.37–5.41 ([SIM/AKA plan](eap-sim-aka.md)) |
 | **E** | radiusward as a library for development and tests: `radiusward-embedded` (one member, one RADIUS server in the developer's JVM), JUnit 5 extension, test client, BOM; every module on Maven Central under `io.radiusward` | GitHub Packages, then Maven Central | ✅ E1–E6 done: `0.1.0` published 2026-11-30 ([plan](embedded.md), [ADR 0068](../adr/0068-embedded-radiusward-and-maven-central.md)); E7, Maven Central, waits for the domain, a Central Portal account and a signing key |
@@ -32,7 +32,7 @@ writes a batch durably and must be **idempotent by `event_id`** (writing an even
 Deployments usually run one sink; several at once are supported, each holding the log until it has caught up.
 
 Built in: `postgres` (Phase 3), `file` (JSON lines, Phase 3), `radius` (accounting of proxied realms forwarded to
-their home servers, Phase 5). As a plug-in: `kafka` (Phase 3b, in progress).
+their home servers, Phase 5). As a plug-in: `kafka` (Phase 3b).
 
 **Drivers are not bundled unless their licence allows it** (the image is Apache-2.0). Other sinks ship as
 separate plug-ins; the operator adds the plug-in and the driver to `plugins/`. Sinks with heavy dependencies stay
@@ -63,7 +63,7 @@ row inserts.
 
 | Target | Phase | Idempotency | Notes |
 |---|---|---|---|
-| Apache Kafka (and Redpanda, Amazon MSK, Azure Event Hubs via the Kafka protocol) | 3b, in progress (plug-in) | one Kafka transaction per batch with its checkpoint; key = session, `event_id` in a header; consumers read committed, keep the newest session and deduplicate events ([ADR 0069](../adr/0069-kafka-sink.md), [plan](kafka-sink.md)) | recommended hub when several systems need the data: export once, consume many times |
+| Apache Kafka (and Redpanda, Amazon MSK, Azure Event Hubs via the Kafka protocol) | 3b, ✅ done (plug-in) | one Kafka transaction per batch with its checkpoint; key = session, `event_id` in a header; consumers read committed, keep the newest session and deduplicate events ([ADR 0069](../adr/0069-kafka-sink.md), [plan](kafka-sink.md)) | recommended hub when several systems need the data: export once, consume many times |
 | Apache Pulsar, NATS JetStream, RabbitMQ streams | later | message id / dedup window = `event_id` | |
 | Apache Cassandra / ScyllaDB | later | primary key `event_id`; rewriting the same row is harmless (no `IF NOT EXISTS`) | unlogged batches per partition |
 | Amazon DynamoDB | later | `PutItem` with `attribute_not_exists(event_id)` or identical overwrite | `BatchWriteItem` (25 items) |
