@@ -101,7 +101,8 @@ public final class Exporter implements AutoCloseable {
         return thread;
     }
 
-    static Map<String, SinkProvider> providers(Path pluginsDir) {
+    /** The sink types on the class path and in {@code pluginsDir}'s jars, by type; also for the admin tool. */
+    public static Map<String, SinkProvider> providers(Path pluginsDir) {
         ClassLoader loader = Exporter.class.getClassLoader();
         if (pluginsDir != null && Files.isDirectory(pluginsDir)) {
             try (Stream<Path> jars = Files.list(pluginsDir)) {

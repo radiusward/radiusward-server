@@ -4,7 +4,14 @@
  */
 package io.radiusward.tools.admin;
 
+import io.radiusward.common.config.Config;
+import io.radiusward.export.ExportedSessions;
+import io.radiusward.export.SinkContext;
+import io.radiusward.export.SinkProvider;
 import io.radiusward.export.SqlMigrations;
+import io.radiusward.exporter.ExportConfig;
+import io.radiusward.exporter.Exporter;
+import io.radiusward.exporter.SinkConfig;
 import io.radiusward.sink.postgres.PostgresSink;
 import io.radiusward.units.Units;
 import java.io.PrintStream;
@@ -26,6 +33,7 @@ import java.util.Map;
  * admin activate-version --members ... --version 6
  * admin export-schema  [--type postgres]
  * admin verify-export  --jdbc-url ... [--jdbc-user u --jdbc-password p] --ack-log acks.csv --nas-id 1001 [--members ...]
+ *                      | --config cluster.properties --sink stream --ack-log acks.csv --nas-id 1001 [--members ...]
  * </pre>
  *
  * <p>{@code verify-acks} and {@code verify-export} take {@code --identity nas-identifier} when the NAS entry tells
@@ -58,7 +66,12 @@ public final class AdminMain {
                 case "verify-acks" -> need(o, "members", "ack-log", "nas-id");
                 case "resync" -> need(o, "members", "sink", "position");
                 case "activate-version" -> need(o, "members", "version");
-                case "verify-export" -> need(o, "jdbc-url", "ack-log", "nas-id");
+                case "verify-export" -> {
+                    need(o, "ack-log", "nas-id");
+                    if (!o.containsKey("jdbc-url")) {
+                        need(o, "config", "sink");
+                    }
+                }
                 case "export-schema" -> {}
                 case "disconnect", "coa" -> {
                     need(o, "server");
@@ -221,6 +234,9 @@ public final class AdminMain {
     }
 
     private static int verifyExport(Map<String, String> o, PrintStream out) throws Exception {
+        if (!o.containsKey("jdbc-url")) {
+            return verifySink(o, out);
+        }
         try (Connection db = DriverManager.getConnection(
                 o.get("jdbc-url"), o.getOrDefault("jdbc-user", null), o.getOrDefault("jdbc-password", null))) {
             AckVerifier.Report report;
@@ -258,6 +274,67 @@ public final class AdminMain {
         };
     }
 
+    /**
+     * {@code verify-export --config <the members' file> --sink <name>}: the sink's type, settings and plug-in directory
+     * from the members' configuration, the sink read back through its plug-in ({@code SinkProvider.exportedSessions}),
+     * so its client libraries stay in the plug-in and out of radiusward.jar.
+     */
+    private static int verifySink(Map<String, String> o, PrintStream out) throws Exception {
+        String name = o.get("sink");
+        ExportConfig export = ExportConfig.from(Config.load(Path.of(o.get("config"))));
+        SinkConfig sink = export.sinks().stream()
+                .filter(s -> s.name().equals(name))
+                .findFirst()
+                .orElseThrow(() ->
+                        new IllegalArgumentException("--sink " + name + ": not in export.sinks of " + o.get("config")));
+        SinkProvider provider = Exporter.providers(export.pluginsDir()).get(sink.type());
+        if (provider == null) {
+            throw new IllegalArgumentException("sink." + name + ".type: unknown sink type \"" + sink.type()
+                    + "\" (plug-ins from " + export.pluginsDir() + ")");
+        }
+        // as on a member's sink thread: the plug-in's libraries find their classes through the context loader
+        Thread thread = Thread.currentThread();
+        ClassLoader previous = thread.getContextClassLoader();
+        thread.setContextClassLoader(provider.getClass().getClassLoader());
+        ExportedSessions opened;
+        try {
+            opened = provider.exportedSessions(new SinkContext(name, -1, sink.settings(), null));
+        } catch (UnsupportedOperationException e) {
+            thread.setContextClassLoader(previous);
+            throw new UnsupportedOperationException(
+                    e.getMessage() + (sink.type().equals("postgres") ? "; for the PostgreSQL sink use --jdbc-url" : ""),
+                    e);
+        }
+        try (ExportedSessions exported = opened) {
+            String where = sink.type() + " sink " + name;
+            AckVerifier.Report report;
+            if (o.containsKey("members")) {
+                try (AdminClient admin = cluster(o)) {
+                    report = ExportVerifier.verify(
+                            Path.of(o.get("ack-log")),
+                            Integer.parseInt(o.get("nas-id")),
+                            byDevice(o),
+                            exported,
+                            where,
+                            where,
+                            admin::session);
+                }
+            } else {
+                report = ExportVerifier.verify(
+                        Path.of(o.get("ack-log")),
+                        Integer.parseInt(o.get("nas-id")),
+                        byDevice(o),
+                        exported,
+                        where,
+                        where,
+                        null);
+            }
+            return report(report, out);
+        } finally {
+            thread.setContextClassLoader(previous);
+        }
+    }
+
     private static void need(Map<String, String> o, String... keys) {
         for (String k : keys) {
             if (!o.containsKey(k)) {
@@ -287,6 +364,8 @@ public final class AdminMain {
                        admin export-schema  [--type postgres]          (full SQL for DBAs, schema.manage=none)
                        admin verify-export  --jdbc-url <url> [--jdbc-user u --jdbc-password p] --ack-log <acks.csv>
                                             --nas-id <id> [--members ...]   (sessions in the database vs. acks/cluster)
+                                            | --config <members' file> --sink <name> --ack-log ... --nas-id ...
+                                            (a sink read back through its plug-in, e.g. Kafka)
                        verify-acks/verify-export: [--identity nas-identifier] when the NAS entry identifies devices
                        admin disconnect     --server http://<server>:<management port> [--token t] --user <name>
                                             | --nas <entry> --session <Acct-Session-Id>   (Disconnect-Request, RFC 5176)

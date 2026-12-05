@@ -28,7 +28,7 @@ docker run --rm radiusward:dev admin state --members h0,h1,h2     # the image
 | `sinks` | per sink: checkpoint, lag in bytes, lease owner and epoch, required, detached, resync pending |
 | `resync` | moves a sink's checkpoint (also backwards), fences its exporter with a new epoch and re-attaches it; the next exporter re-exports from there. Sinks are idempotent, so exporting again changes nothing; the log must still hold the position (`radiusward_log_start_bytes`) |
 | `export-schema` | the full SQL of a built-in sink (`postgres`), with its `schema_version` rows, for DBAs (`schema.manage=none`) |
-| `verify-export` | every session of an ack log is in `accounting_session` with at least the acknowledged progress; with `--members` it must equal the replicated session |
+| `verify-export` | every session of an ack log is in the export with at least the acknowledged progress; with `--members` it must equal the replicated session. The export: the PostgreSQL sink's `accounting_session` (`--jdbc-url`), or a sink read back through its plug-in (`--config` with the members' file, `--sink <name>`; the Kafka sink) |
 | `activate-version` | switches the cluster to a newer state-machine version at this log position; refused unless every member runs a release that knows it (normally automatic, see [release.md](../../docs/operations/release.md#upgrading-a-cluster)) |
 | `disconnect`, `coa` | Disconnect-Request or CoA-Request to every session of `--user`, or to `--nas` + `--session`, through a RADIUS server's CoA API (`--server`, token from `--token` or `RADIUSWARD_COA_API_TOKEN`); exit 1 unless every session acknowledged ([ADR 0036](../../docs/adr/0036-coa-and-session-identity.md)) |
 
@@ -45,11 +45,16 @@ radiusward admin resync         --members h0,h1,h2 --sink pg --position 0
 radiusward admin export-schema  [--type postgres]
 radiusward admin verify-export  --jdbc-url jdbc:postgresql://db/radius --jdbc-user u --jdbc-password p \
                                 --ack-log acks.csv --nas-id 1001 [--members h0,h1,h2]
+radiusward admin verify-export  --config /etc/radiusward/cluster.properties --sink kafka \
+                                --ack-log acks.csv --nas-id 1001 [--members h0,h1,h2]
 radiusward admin activate-version --members h0,h1,h2 --version 7
 radiusward admin disconnect     --server http://server-a:9190 --user alice          # or --nas <entry> --session <id>
 radiusward admin coa            --server http://server-a:9190 --user alice --attributes 'Session-Timeout = 600'
 ```
 
+- `verify-export --config … --sink …` reads the sink's type, settings and `export.plugins.dir` from the members'
+  configuration and loads the sink's plug-in as a member does, so a Kafka check needs the plug-in there, not in
+  radiusward.jar. Sinks without a read-back (the file sink) say so.
 - `verify-acks` and `verify-export` take `--identity nas-identifier` when the NAS entry identifies the devices behind
   it by NAS-Identifier ([ADR 0019](../../docs/adr/0019-nas-device-identity.md)): the session keys then include the ack
   log's `nas_identifier`.

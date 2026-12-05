@@ -68,7 +68,8 @@ a Helm chart and the libraries for developers. Documentation for operators and d
   state of authentication (reservations, sequence numbers).
 - **Exporter** (inside every member): tails the committed log into pluggable sinks — PostgreSQL, JSON files and RADIUS
   forwarding built in, Kafka as a plug-in ([docs/sinks/kafka.md](docs/sinks/kafka.md)), more on the
-  [roadmap](docs/plans/roadmap.md#sinks).
+  [roadmap](docs/plans/roadmap.md#sinks). `radiusward admin verify-export` checks any of them that can be read back
+  against the acknowledged sessions.
 
 Test reports of the integration, end-to-end, fault-injection and Kubernetes suites, and the benchmarks:
 [radiusward.github.io/radiusward-server](https://radiusward.github.io/radiusward-server/).
@@ -241,7 +242,7 @@ class NasTest {
 | [`radius-codegen`](radius-codegen/README.md) | Generates constants and the hot-attribute extractor |
 | [`radius-codec`](radius-codec/README.md) | Zero-allocation RADIUS packet codec |
 | [`tools/radclient`](tools/radclient/README.md) | Command-line test client: accounting and Access-Requests (PAP, CHAP, MS-CHAPv2), replays, decoding, load |
-| [`tools/admin-cli`](tools/admin-cli/README.md) | replicated state, sinks and export checks, resync, CoA/Disconnect, state versions |
+| [`tools/admin-cli`](tools/admin-cli/README.md) | replicated state, sinks, export checks against PostgreSQL or a sink's plug-in (Kafka), resync, CoA/Disconnect, state versions |
 | [`testing/test-harness`](testing/test-harness/README.md) | in-JVM local cluster, dev mode |
 | [`testing/test-support`](testing/test-support) | `Await`, `Ports` and report steps for every module's tests |
 | [`testing/embedded-consumer`](testing/embedded-consumer) | a developer's project outside the build that uses the published libraries |
