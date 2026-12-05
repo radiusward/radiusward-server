@@ -24,9 +24,6 @@
       .member { fill: #ffffff; stroke: #2b8a94; stroke-width: 1.5; }
       .leader { fill: #fff6ee; stroke: #c4621a; stroke-width: 2; }
       .sink { fill: #ffffff; stroke: #3d6ea8; stroke-width: 1.5; }
-      .planned { fill: #fafbfc; stroke: #8a97ab; stroke-dasharray: 5 4; }
-      .planned-text { fill: #5b6578; }
-      .planned-icon { stroke: #8a97ab; }
       .flow { stroke: #4a6fa5; stroke-width: 2; fill: none; }
       .repl { stroke: #2b8a94; stroke-width: 2; fill: none; }
       .icon { fill: none; stroke: #3d6ea8; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
@@ -156,7 +153,7 @@
   <path d="M1268,350 H1273 Q1280,350 1280,342 V232 Q1280,224 1288,224 H1312" class="flow" marker-end="url(#arrow)"/>
   <path d="M1268,350 H1273 Q1280,350 1280,342 V318 Q1280,310 1288,310 H1312" class="flow" marker-end="url(#arrow)"/>
   <path d="M1268,350 H1273 Q1280,350 1280,358 V388 Q1280,396 1288,396 H1312" class="flow" marker-end="url(#arrow)"/>
-  <path d="M1268,350 H1273 Q1280,350 1280,358 V474 Q1280,482 1288,482 H1312" class="flow" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+  <path d="M1268,350 H1273 Q1280,350 1280,358 V474 Q1280,482 1288,482 H1312" class="flow" marker-end="url(#arrow)"/>
 
   <rect x="1314" y="188" width="160" height="72" rx="6" class="sink"/>
   <ellipse cx="1394" cy="199" rx="11" ry="4" class="icon"/>
@@ -175,10 +172,10 @@
   <text x="1394" y="406" text-anchor="middle" class="label strong">RADIUS forwarding</text>
   <text x="1394" y="422" text-anchor="middle" class="small">proxied realms</text>
 
-  <rect x="1314" y="446" width="160" height="72" rx="6" class="sink planned"/>
-  <path d="M1383,458 h22 M1401,454 l4,4 l-4,4 M1383,466 h22 M1401,462 l4,4 l-4,4 M1383,474 h22 M1401,470 l4,4 l-4,4" class="icon planned-icon"/>
-  <text x="1394" y="492" text-anchor="middle" class="label strong planned-text">Kafka</text>
-  <text x="1394" y="508" text-anchor="middle" class="small planned-text">planned · roadmap 3b</text>
+  <rect x="1314" y="446" width="160" height="72" rx="6" class="sink"/>
+  <path d="M1383,458 h22 M1401,454 l4,4 l-4,4 M1383,466 h22 M1401,462 l4,4 l-4,4 M1383,474 h22 M1401,470 l4,4 l-4,4" class="icon"/>
+  <text x="1394" y="492" text-anchor="middle" class="label strong">Kafka</text>
+  <text x="1394" y="508" text-anchor="middle" class="small">plug-in · transactions</text>
 
   <text x="1310" y="562" text-anchor="middle" class="small">more through the sink plug-in API</text>
 
