@@ -6,8 +6,8 @@ the hub when several systems need the data: export once, consume many times. `ra
 `sink.<name>.type = kafka`; operators set it up in a cluster's settings, no code needed. Design:
 [ADR 0069](../../docs/adr/0069-kafka-sink.md); for operators and consumers: [the sink's page](../../docs/sinks/kafka.md).
 
-**Stability:** Internal: built and tested with radiusward, not in the image yet ([plan](../../docs/plans/kafka-sink.md),
-K4); it may change in any release.
+**Stability:** Internal: built and tested with radiusward, shipped as a plug-in outside the image
+([ADR 0069](../../docs/adr/0069-kafka-sink.md), [plan](../../docs/plans/kafka-sink.md), K4); it may change in any release.
 
 ## What's inside
 

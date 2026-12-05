@@ -1,6 +1,6 @@
 # ADR 0069: A Kafka sink with Kafka transactions as its checkpoint
 
-Status: Accepted (2026-12-04). Phase 3b. Plan: [plans/kafka-sink.md](../plans/kafka-sink.md). Refines ADR 0007 and
+Status: Accepted (2026-12-04), amended 2026-12-05: the sink ships as a plug-in, not in the image. Phase 3b. Plan: [plans/kafka-sink.md](../plans/kafka-sink.md). Refines ADR 0007 and
 ADR 0017.
 
 ## Context
@@ -50,8 +50,13 @@ checked by the broker; it does have transactions across partitions and topics, p
   producer unchanged (TLS, SASL, MSK IAM, Event Hubs) so that no authentication scheme needs code of its own.
   `buffer.memory` defaults to 8 MiB instead of the client's 32 MiB, for the 1 GiB member (ADR 0004).
 - **Packaging:** a module `sinks/kafka` with `org.apache.kafka:kafka-clients` (Apache-2.0) as its only new runtime
-  dependency, never in the server, the cluster service or the hot path. The image bundles it in `plugins/`, like the
-  PostgreSQL sink.
+  dependency, never in the server, the cluster service or the hot path. *Amended 2026-12-05:* it is **a plug-in, not
+  part of the image or `radiusward.jar`**, so operators who do not use Kafka carry none of it. Each release attaches
+  `radiusward-sink-kafka-<version>-plugin.zip`: the sink's jar and the libraries the member does not have
+  (`kafka-clients`, its compression libraries, `slf4j-api` and Log4j's slf4j bridge, so the client logs into the
+  member's Log4j2). It is unpacked into `export.plugins.dir`; for Kubernetes a small image
+  `ghcr.io/radiusward/radiusward-sink-kafka:<version>` holds the same jars, which the Helm chart copies into the
+  plug-in directory before the member starts. Embedded radiusward and tests take `radiusward-sink-kafka` from Maven.
 - **Tests** against the official `apache/kafka` image (KRaft) through Testcontainers, skipped locally without Docker
   and required in CI: the guide's four (every batch twice, an older epoch after a newer one, sessions out of order, a
   connection killed mid-batch), a second producer with the same `transactional.id`, the mode without transactions,
@@ -65,11 +70,16 @@ checked by the broker; it does have transactions across partitions and topics, p
 - **Kafka Connect from the PostgreSQL sink or the files:** works today without new code, but needs a database or a
   shared directory and a Connect cluster between radiusward and Kafka; the direct sink needs neither.
 - **Avro or Protobuf with a schema registry:** later, if asked for; JSON matches the file sink and needs no registry.
+- **In the image** (the first decision): simpler to enable, but every image would carry about 20 MB and every
+  vulnerability report against `kafka-clients`, also where Kafka is not used. Memory was never the concern: unused
+  classes are not loaded.
 
 ## Consequences
-- One new runtime dependency in one plug-in module: about 20 MB (`kafka-clients` 10.7 MB, and its compression
+- One new runtime dependency in one plug-in, outside the image: about 20 MB (`kafka-clients` 10.7 MB, and its compression
   libraries zstd-jni 6.2 MB, snappy-java 2.3 MB, lz4-java 0.9 MB, the first two with native code for amd64 and arm64).
 - Consumers carry the two rules; the page states them, and `ExportJson` defines the record once for files and Kafka.
 - Operators size the brokers' transaction log (`transaction.state.log.replication.factor`,
   `transaction.state.log.min.isr`) like any transactional producer's.
+- Optional integrations with heavy dependencies follow the same rule: plug-ins outside the image
+  ([CONTRIBUTING.md](../../CONTRIBUTING.md#project-rules)).
 - The roadmap's Kafka row changes from `key = event_id` to the session key with `event_id` in a header.
