@@ -186,6 +186,24 @@ class LadderTest(unittest.TestCase):
         self.assertEqual(len(calls), bench.MAX_PROBES)
 
 
+class FsyncTest(unittest.TestCase):
+    """The disk's fsync time from dd: the cluster waits for it before every Accounting-Response."""
+
+    def test_milliseconds_per_synchronous_write(self):
+        out = "500+0 records in\n500+0 records out\n2048000 bytes (2.0 MB, 2.0 MiB) copied, 0.210516 s, 9.7 MB/s\n"
+        self.assertEqual(bench.fsync_ms(out), 0.421)
+        self.assertEqual(bench.fsync_ms("2048000 bytes (2.0 MB, 2.0 MiB) copied, 2.5 s, 819 kB/s"), 5.0)
+
+    def test_no_summary_is_no_number(self):
+        self.assertIsNone(bench.fsync_ms("dd: failed to open '/probe/f': Permission denied"))
+        self.assertIsNone(bench.fsync_ms(""))
+
+    def test_a_remote_stack_is_not_probed(self):
+        with mock.patch.object(bench, "STACK", types.SimpleNamespace(remote=True)), \
+                mock.patch.object(bench, "run", side_effect=AssertionError("no docker for a remote stack")):
+            self.assertIsNone(bench.probe_fsync("image"))
+
+
 class OverloadTest(unittest.TestCase):
     """An overloaded step must not decide the next one: a fresh stack after it, and low disk or restarts named."""
 

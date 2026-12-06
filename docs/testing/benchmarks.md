@@ -69,9 +69,12 @@ and the harness waits until every member is ready again.
 - Per step the **free disk** where Docker keeps the volumes and the **restarts** of each member and RADIUS server; less
   than 2 GiB free or a restart fails the step and says so. The weekly job first deletes the runner's unused toolchains
   for more room.
-- The **CPU model** in the result's environment: GitHub's shared runners differ from run to run (on 2026-12-06 the same
-  server code reached 60,601 and 15,187 Access-Requests/s in two runs), so compare runs on the same CPU, and judge a
-  change by the trend, not by one run.
+- The **CPU model** and the disk's **fsync time** (milliseconds per synchronous 4 KiB write, `dd oflag=dsync` on a
+  volume on the disk Docker keeps the stack's volumes on) in the result's environment and in each run's header on the
+  pages. GitHub's shared runners differ in both from run to run (on 2026-12-06 the same server code reached 60,601 and
+  15,187 Access-Requests/s in two runs, and accounting p99 at 500/s was 25 ms in one and 237 ms in another while
+  authentication stayed fast): the cluster waits for the fsync before every Accounting-Response, so a slow disk shows
+  in accounting latency only. Compare runs on similar machines, and judge a change by the trend, not by one run.
 - `radclient load` catches up after a stall of up to 100 ms (a GC pause, a busy host) by sending faster for a moment,
   so short stalls do not lower the delivered rate.
 - Per step: throughput, p50/p99/max latency, retransmissions, every container's average and peak CPU and peak memory
