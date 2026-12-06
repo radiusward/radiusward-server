@@ -3,7 +3,7 @@
 Design: [ADR 0070](../adr/0070-tacacs-plus.md). Protocol: [RFC 8907](https://www.rfc-editor.org/rfc/rfc8907); over TLS 1.3:
 [RFC 9887](https://www.rfc-editor.org/rfc/rfc9887).
 
-Status: designed and decided (2026-12-06); T2 next. Decisions: all three services (D1), a users-file-style rules file
+Status: designed and decided (2026-12-06); the preparation P1 and P2 first, then T2. Decisions: all three services (D1), a users-file-style rules file
 (D2), TLS 1.3 from the start with plain TACACS+ opt-in per device (D3), before the generic JDBC sink (D4), accounting
 as events (D5), devices in the NAS registry (D6).
 
@@ -11,6 +11,9 @@ Each package is its own branch and pull request, with its tests and docs, merged
 
 | | What | Status |
 |---|---|---|
+| P1 | RadSec benchmark: `radclient load --transport radsec\|tcp` (P1a), the RadSec ladders and a reconnect storm in the benchmark harness (P1b) | |
+| P2 | TLS handshake tasks (certificate checks, OCSP) off the RadSec agent's selector thread | |
+| P3 | several selector threads in the RadSec agent, if P1's numbers call for it (decided after P1 and P2) | |
 | T1 | ADR 0070 and this plan | ✅ |
 | T2 | the TACACS+ codec | |
 | T3 | the TACACS+ agent: TLS 1.3, plain opt-in, devices, connections | |
@@ -21,6 +24,23 @@ Each package is its own branch and pull request, with its tests and docs, merged
 | T8 | embedded radiusward and the JUnit extension | |
 | T9 | interop, fault injection, dashboards | |
 | T10 | deployment and documentation | |
+
+## Preparation: RadSec performance (P1–P3)
+
+The TACACS+ agent is built like the RadSec agent, which does all its work on one thread: the selector, TLS record
+encryption, and the TLS handshake tasks, certificate checks and OCSP included. No benchmark measures RadSec yet, and a
+slow OCSP responder stalls every RadSec, TCP and DTLS connection of a RADIUS server for its timeout. Both are settled
+before T3, so the TACACS+ agent starts from a measured, non-blocking base.
+
+- **P1 RadSec benchmark.** P1a: the load generator over long-lived TLS (RadSec) and plain TCP connections, with client
+  certificates, and a step that reconnects every connection at once. P1b: RadSec in the benchmark harness and its
+  Compose stack, ladders for accounting and access over RadSec, the reconnect storm (time until every connection
+  carries requests again), the results on the published pages.
+- **P2 Handshake tasks off the selector.** The `SSLEngine`'s delegated tasks run on a small pool; the selector carries
+  on with every other connection and resumes the handshake when its task is done. A test with a deliberately slow OCSP
+  responder shows the other connections unaffected.
+- **P3 More selector threads,** spreading connections over several, if P1 shows one thread saturating below the
+  cluster's ceiling or handshakes still piling up after P2.
 
 ## T2 The codec
 
