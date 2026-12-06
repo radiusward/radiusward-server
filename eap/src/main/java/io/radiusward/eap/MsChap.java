@@ -11,7 +11,6 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HexFormat;
-import java.util.Locale;
 import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
 
@@ -91,7 +90,7 @@ public final class MsChap {
         sha.update(digest);
         sha.update(challengeHash);
         sha.update(MAGIC_PAD);
-        return "S=" + HexFormat.of().formatHex(sha.digest()).toUpperCase(Locale.ROOT);
+        return "S=" + HEX_UPPER.formatHex(sha.digest());
     }
 
     /** RFC 3079 MasterKey of an MS-CHAPv2 exchange. */
@@ -207,7 +206,7 @@ public final class MsChap {
         key[6] = (byte) ((key7[5] << 2 | (key7[6] & 0xFF) >>> 6) & 0xFE);
         key[7] = (byte) (key7[6] << 1 & 0xFE);
         try {
-            Cipher cipher = Cipher.getInstance("DES/ECB/NoPadding");
+            Cipher cipher = DES.get();
             cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "DES"));
             return cipher.doFinal(block);
         } catch (GeneralSecurityException e) {
@@ -215,20 +214,39 @@ public final class MsChap {
         }
     }
 
-    private static MessageDigest sha1() {
+    // One instance of each per thread: getInstance parses the transformation and searches the providers on every
+    // call, which made up most of an MS-CHAPv2 decision's CPU (three DES blocks, several digests per request).
+    // Each method below takes its instance, uses it to the end and calls nothing that takes the same one.
+    private static final ThreadLocal<Cipher> DES =
+            ThreadLocal.withInitial(() -> instance(() -> Cipher.getInstance("DES/ECB/NoPadding")));
+    private static final ThreadLocal<MessageDigest> SHA1 =
+            ThreadLocal.withInitial(() -> instance(() -> MessageDigest.getInstance("SHA-1")));
+    private static final ThreadLocal<MessageDigest> MD5 =
+            ThreadLocal.withInitial(() -> instance(() -> MessageDigest.getInstance("MD5")));
+    private static final HexFormat HEX_UPPER = HexFormat.of().withUpperCase();
+
+    private interface Factory<T> {
+        T create() throws GeneralSecurityException;
+    }
+
+    private static <T> T instance(Factory<T> factory) {
         try {
-            return MessageDigest.getInstance("SHA-1");
+            return factory.create();
         } catch (GeneralSecurityException e) {
-            throw new IllegalStateException(e);
+            throw new IllegalStateException("part of every JDK", e);
         }
     }
 
+    private static MessageDigest sha1() {
+        MessageDigest sha = SHA1.get();
+        sha.reset(); // left half-way by an exception in an earlier call
+        return sha;
+    }
+
     private static MessageDigest md5() {
-        try {
-            return MessageDigest.getInstance("MD5");
-        } catch (GeneralSecurityException e) {
-            throw new IllegalStateException(e);
-        }
+        MessageDigest md5 = MD5.get();
+        md5.reset();
+        return md5;
     }
 
     private static byte[] ascii(String s) {
