@@ -143,8 +143,9 @@ Dependabot (`.github/dependabot.yml`) proposes updates of the pinned GitHub Acti
   compose and `-Plinux` do. Container and durability changes come with a `linux-tests` scenario.
 - **Configuration** goes through `Config` (properties + `RADIUSWARD_*` env); document new keys in
   `docs/configuration.md`. `debug.*` keys only work with `debug.enabled=true`.
-- **RADIUS servers never block:** full rings or tables drop the packet (the NAS retransmits); never answer
-  without a commit.
+- **RADIUS servers never block:** full rings or tables drop a datagram (the NAS retransmits); a stream connection
+  (RadSec, TCP) whose packet finds them full stops being read until there is room, since its NAS does not resend on
+  the connection (RFC 6613 §2.6.1) — the thread goes on with every other connection. Never answer without a commit.
 - **Dictionaries:** only FreeRADIUS files carrying the CC BY 4.0 header; never edit them by hand —
   use `scripts/update-dictionaries.sh`. Keep `NOTICE` / `THIRD-PARTY-LICENSES.md` in sync.
 - **Generated code** lives in `target/generated-sources`, is never committed, and is driven by

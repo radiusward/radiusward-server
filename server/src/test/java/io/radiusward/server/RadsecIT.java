@@ -13,6 +13,7 @@ import io.qameta.allure.Link;
 import io.radiusward.client.PacketBuilder;
 import io.radiusward.common.config.Config;
 import io.radiusward.radius.codec.RadiusCode;
+import io.radiusward.testing.Await;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -95,6 +96,70 @@ class RadsecIT {
                 .radsec(RadsecConfig.from(config, "127.0.0.1"))
                 .start();
         return radiusServer.radsecPort();
+    }
+
+    /**
+     * The deciding agent full is not a drop on a stream: the one worker blocked with 4 slots, 12,000 Access-Requests on
+     * one connection fill the ring; the RadSec agent stops reading that connection (TCP holds the sender back once the
+     * socket buffers are full) and
+     * every request is answered once the worker goes on (RFC 6613 §2.6.1: the NAS does not resend on the connection).
+     */
+    @Test
+    void aFullDecidingAgentHoldsTheConnectionBackInsteadOfDropping() throws Exception {
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        AccessHandler slow = context -> {
+            try {
+                release.await(30, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return AccessHandler.ACCEPT;
+        };
+        Config config = Config.of(Map.of(
+                "radsec.enabled",
+                "true",
+                "radsec.port",
+                "0",
+                "radsec.certificate",
+                pki.serverPem.toString(),
+                "radsec.key",
+                pki.serverKey.toString(),
+                "radsec.ca",
+                pki.caPem.toString(),
+                "nas.local.radsec",
+                "true"));
+        radiusServer = RadiusServer.builder(
+                        serverConfig(), AuthAgentTest.registry(NasClient.MessageAuthenticatorPolicy.REQUIRED))
+                .auth(new AuthConfig(true, 0, 1, 4, 4096, Duration.ofSeconds(10)))
+                .handler(slow)
+                .radsec(RadsecConfig.from(config, "127.0.0.1"))
+                .start();
+        int requests = 12_000;
+        try (RadsecClient client = connect(radiusServer.radsecPort(), "nas-1", "TLSv1.3")) {
+            java.util.concurrent.CompletableFuture<Void> sender =
+                    java.util.concurrent.CompletableFuture.runAsync(() -> {
+                        try {
+                            for (int i = 0; i < requests; i++) {
+                                client.send(AuthAgentTest.accessRequest(i & 0xFF, "any", true, false, RADSEC));
+                            }
+                        } catch (IOException e) {
+                            throw new java.io.UncheckedIOException(e);
+                        }
+                    });
+            RadsecAgent agent = radiusServer.radsecAgent();
+            Await.until(
+                    Duration.ofSeconds(20), "the connection paused", () -> agent.get(RadsecAgent.Counter.PAUSED) > 0);
+
+            release.countDown();
+            for (int i = 0; i < requests; i++) {
+                assertThat(client.receive()[0]).isEqualTo((byte) RadiusCode.ACCESS_ACCEPT);
+            }
+            sender.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(agent.get(RadsecAgent.Counter.REPLIES)).isEqualTo(requests);
+            assertThat(agent.get(RadsecAgent.Counter.DROPPED)).isZero();
+            assertThat(radiusServer.metrics())
+                    .contains("radiusward_server_access_requests_total{server=\"1\",result=\"busy\"} 0");
+        }
     }
 
     private RadsecClient connect(int port, String cn, String protocol) throws Exception {

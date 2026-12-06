@@ -52,6 +52,15 @@ final class StreamConnection {
     /** Its TLS handshake tasks run on {@link #tasks}: neither read nor driven until {@link #resume}. */
     boolean tasksPending;
 
+    /**
+     * The agent that decides its next packet was full: the packet stays in the plaintext buffer and the socket is not
+     * read until {@link #resumeDispatch} hands it over, so TCP holds the NAS back and nothing is dropped.
+     */
+    boolean paused;
+
+    /** In the agent's list of paused connections. */
+    boolean listed;
+
     private final RadsecPeers peers;
     private final Handshakes handshakes;
     private final HandshakeTasks tasks;
@@ -107,6 +116,9 @@ final class StreamConnection {
      * @throws IOException on a broken connection, a failed handshake or a malformed packet (RFC 6613 §2.6.4: close)
      */
     boolean read(long now) throws IOException {
+        if (paused) {
+            return true; // not asked for reads meanwhile
+        }
         if (engine == null) {
             if (channel.read(appIn) < 0) {
                 return false;
@@ -166,6 +178,9 @@ final class StreamConnection {
                 }
                 case BUFFER_OVERFLOW -> {
                     dispatch();
+                    if (paused) {
+                        return true; // the rest stays encrypted in netIn until the agent has room
+                    }
                     if (appIn.remaining() < engine.getSession().getApplicationBufferSize()) {
                         throw new SSLException("plaintext buffer full");
                     }
@@ -179,8 +194,39 @@ final class StreamConnection {
                 established();
             }
             dispatch();
+            if (paused) {
+                return true;
+            }
         }
         return true;
+    }
+
+    /**
+     * Offers the packet that waited, and what follows it, to the deciding agents again; then reads on if they took
+     * everything. On the agent's thread.
+     *
+     * @return {@code false} if the peer closed TLS
+     */
+    boolean resumeDispatch(long now) throws IOException {
+        paused = false;
+        dispatch();
+        if (paused) {
+            return true; // still full
+        }
+        lastActivity = now;
+        boolean open = true;
+        if (engine != null && !tasksPending) {
+            netIn.flip();
+            try {
+                open = progress();
+            } finally {
+                netIn.compact();
+            }
+        }
+        if (open) {
+            flush(); // asks for reads again
+        }
+        return open;
     }
 
     /**
@@ -259,9 +305,11 @@ final class StreamConnection {
                 if ((port == RadsecAgent.AUTH_PORT && code == RadiusCode.ACCOUNTING_REQUEST)
                         || (port == RadsecAgent.ACCOUNTING_PORT && code == RadiusCode.ACCESS_REQUEST)) {
                     counters.incrementAndGet(RadsecAgent.Counter.NOT_HANDLED.ordinal()); // the other port's kind
-                } else {
-                    peers.forward(
-                            route(), nas, appView, code, at, length, counters, port == RadsecAgent.ACCOUNTING_PORT);
+                } else if (!peers.forward(
+                        route(), nas, appView, code, at, length, counters, port == RadsecAgent.ACCOUNTING_PORT)) {
+                    paused = true; // keep it: offered again by resumeDispatch, the socket unread meanwhile
+                    counters.incrementAndGet(RadsecAgent.Counter.PAUSED.ordinal());
+                    break;
                 }
                 in.position(at + length);
             }
@@ -279,7 +327,7 @@ final class StreamConnection {
             netOut.compact();
         }
         if (key.isValid()) {
-            int ops = tasksPending ? 0 : SelectionKey.OP_READ;
+            int ops = tasksPending || paused ? 0 : SelectionKey.OP_READ;
             key.interestOps(netOut.position() > 0 ? ops | SelectionKey.OP_WRITE : ops);
         }
     }

@@ -172,7 +172,12 @@ final class AuthAgent implements Agent, Proxy.Replies {
         now = clock.nanoTime();
         int work = socket.receive(RECEIVE_BATCH, datagramHandler);
         if (radsec != null) {
-            work += radsec.toAuth.read(radsecHandler, RECEIVE_BATCH);
+            // a stream's request waits in the ring while every slot is taken: the RadSec agent then stops reading that
+            // connection and TCP holds the NAS back, so nothing is dropped as busy (a datagram is: the NAS resends it)
+            int room = Math.min(RECEIVE_BATCH, slots.capacity - slots.inUse());
+            if (room > 0) {
+                work += radsec.toAuth.read(radsecHandler, room);
+            }
         }
         if (proxy != null) {
             work += proxy.poll(now);
