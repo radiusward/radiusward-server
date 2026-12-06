@@ -198,6 +198,33 @@ class LocalStack:
     def recover(self):
         compose("up", "-d", "--wait", profiles=["monitoring"] if self.args.monitoring else ())
 
+    def reset(self):
+        """A fresh stack: new volumes, so neither a backlog nor the disk a previous step filled carries over."""
+        log("  fresh stack")
+        profiles = ["monitoring"] if self.args.monitoring else ()
+        compose("down", "-v", profiles=profiles)
+        r = compose("up", "-d", "--wait", profiles=profiles)
+        if r.returncode != 0:
+            sys.exit("compose up failed:\n" + r.stdout + r.stderr)
+
+    def disk_free(self):
+        """Free bytes where Docker keeps the volumes (inside the VM on macOS), None if unknown."""
+        r = run(["docker", "run", "--rm", "--entrypoint", "df", self.args.image, "-Pk", "/"])
+        rows = r.stdout.split("\n")[1:2] if r.returncode == 0 else []
+        fields = rows[0].split() if rows else []
+        return int(fields[3]) * 1024 if len(fields) > 3 and fields[3].isdigit() else None
+
+    def restarts(self):
+        """Restarts of each member and RADIUS server since the stack started (killed for memory, crashed)."""
+        names = [f"radiusward-node-{n}-1" for n in range(3)] + ["radiusward-server-a-1", "radiusward-server-b-1"]
+        r = run(["docker", "inspect", "-f", "{{.Name}} {{.RestartCount}}"] + names)
+        counts = {}
+        for line in r.stdout.splitlines():
+            name, _, count = line.strip().lstrip("/").partition(" ")
+            if count.isdigit():
+                counts[name.replace("radiusward-", "").removesuffix("-1")] = int(count)
+        return counts
+
 
 class EcsStack:
     """A stack on Amazon ECS (deploy/aws): the servers' load balancers from --target, the tasks' addresses from the
@@ -253,6 +280,16 @@ class EcsStack:
                 return
             time.sleep(10)
         log("  not every member is ready again after 10 min")
+
+    def reset(self):
+        """A remote stack is not recreated: wait until every member is ready instead."""
+        self.recover()
+
+    def disk_free(self):
+        return None
+
+    def restarts(self):
+        return {}
 
 
 def ready(url):
@@ -425,12 +462,23 @@ def combine(outputs, target, workload, seconds):
     return step
 
 
+LOW_DISK = 2 << 30  # below this, members and PostgreSQL may soon be unable to write: a step's result says so
+
+
 def verdict(step, limit_ms):
     """Why a step failed: (reasons, load_limited). A step that is short of its target rate while every request was answered and
     p99 stayed within the limit was limited by the load generators or the host, not by radiusward."""
     reasons, server = [], False
     if "error" in step:
         reasons.append(step["error"])
+        server = True
+    if step.get("disk_free_bytes") is not None and step["disk_free_bytes"] < LOW_DISK:
+        reasons.append(f"disk nearly full ({step['disk_free_bytes'] / (1 << 30):.1f} GiB free): the cluster cannot "
+                       f"make records durable, so it stops answering")
+        server = True
+    restarted = {n: c for n, c in step.get("restarts", {}).items() if c}
+    if restarted:
+        reasons.append("restarted during the step: " + ", ".join(f"{n} ×{c}" for n, c in sorted(restarted.items())))
         server = True
     a, x = step.get("accounting", {}), step.get("access", {})
     if a.get("failed"):
@@ -455,9 +503,13 @@ def ladder(workload, steps, args, image, first):
     log(f"{workload}: ladder {steps}")
     results = []
     probes = 0
+    dirty = False  # the last step overloaded the stack: what it left behind would decide the next one
 
     def probe(rate, count):
-        nonlocal probes
+        nonlocal probes, dirty
+        if dirty and args.reset:
+            STACK.reset()
+        restarts_before = STACK.restarts()
         # session ids are 32-bit: workloads 400M apart, probes 20M, generators 2M
         urls = {f"node-{n}": u for n, u in enumerate(STACK.member_urls())}
         urls.update({f"server-{n}": u for n, u in enumerate(STACK.server_urls())})
@@ -479,7 +531,10 @@ def ladder(workload, steps, args, image, first):
             for name, v in after.items() if "cpu_cores" in v}
         step["members"] = {n: v for n, v in after.items() if n.startswith("node-")}
         step["servers"] = {n: v for n, v in after.items() if n.startswith("server-")}
+        step["disk_free_bytes"] = STACK.disk_free()
+        step["restarts"] = {n: c - restarts_before.get(n, 0) for n, c in STACK.restarts().items()}
         step["problems"], step["load_limited"] = verdict(step, args.p99_limit)
+        dirty = bool(step["problems"]) and not step["load_limited"]
         results.append(step)
         log(f"  {rate:>6}/s ×{count} → {step['rps']:>8}/s, p99 {step['p99_ms']} ms"
             + ((f"  ✗ {'; '.join(step['problems'])}" + (" (load-limited)" if step["load_limited"] else ""))
@@ -645,6 +700,8 @@ def main():
     p.add_argument("--external-generators", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--monitoring", action="store_true", help="also start Prometheus and Grafana")
     p.add_argument("--no-failover", action="store_true")
+    p.add_argument("--no-reset", action="store_true",
+                   help="keep one stack for the whole run instead of a fresh one per workload and after a failed step")
     p.add_argument("--jmh", action="store_true", help="also run the JMH micro-benchmarks")
     p.add_argument("--quick", action="store_true", help="20 s steps, 250 → 4000/s, no failover")
     p.add_argument("--secret", default="testing123", help="the NAS entry's shared secret")
@@ -675,6 +732,8 @@ def main():
         workloads = [w for w in workloads if w not in RADSEC_WORKLOADS]
     os.makedirs(args.out, exist_ok=True)
     os.environ["RADIUSWARD_IMAGE"] = args.image
+    # a stack this harness started is recreated between workloads; one it was given (--external, ECS) is not
+    args.reset = not args.external and not args.no_reset
     args.radsec_certs = None
     if any(w in RADSEC_WORKLOADS for w in workloads):
         args.radsec_certs = os.environ.get("RADSEC_CERTS") or certificates(os.path.join(args.out, "radsec"))
@@ -691,14 +750,21 @@ def main():
               "settings": {"steps": steps, "duration_s": args.duration, "generators": args.generators,
                            "max_generators": args.max_generators, "resolution": args.resolution,
                            "p99_limit_ms": args.p99_limit, "interim_s": args.interim,
-                           "radsec_connections": args.radsec_connections}, "workloads": {}}
+                           "radsec_connections": args.radsec_connections, "fresh_stack_per_workload": args.reset},
+              "workloads": {}}
     try:
-        for w in workloads:
+        for i, w in enumerate(workloads):
+            if i > 0 and args.reset:  # a ladder ends by overloading the stack: the next one starts on a fresh one
+                STACK.reset()
             result["workloads"][w] = ladder(w, steps, args, args.image, FIRST_SESSION[w])
         ceiling = result["workloads"].get("accounting", {}).get("ceiling_rps", 0)
         if not args.no_failover:
+            if args.reset:
+                STACK.reset()
             result["failover"] = failover(ceiling, args, args.image)
         if "radsec" in result["workloads"] and not args.no_storm:
+            if args.reset:
+                STACK.reset()
             result["storm"] = storm(result["workloads"]["radsec"]["ceiling_rps"], args, args.image)
         if args.jmh:
             result["jmh"] = jmh(args)
