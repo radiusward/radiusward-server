@@ -10,6 +10,7 @@
 | **4** | Helm chart (StatefulSet, PDB, anti-affinity, UDP LB with source IP preservation), systemd units, observability dashboards, chaos and load tests, ClusterBackup / DR runbooks | Kubernetes, bare metal | ✅ done ([plan + report](phase-4.md#phase-4-report)) |
 | **5** | Authentication and authorization (identity stores, Active Directory, EAP-TLS/PEAP/TTLS/TEAP/pwd), Simultaneous-Use through the cluster, RadSec, DTLS, CoA/Disconnect, proxying with accounting forwarded to home servers (`radius` sink); EAP-SIM/AKA/AKA′ with local SIM keys | local, Docker | ✅ done: 5.1–5.36 ([plan](phase-5-auth.md)), 5.37–5.41 ([SIM/AKA plan](eap-sim-aka.md)) |
 | **E** | radiusward as a library for development and tests: `radiusward-embedded` (one member, one RADIUS server in the developer's JVM), JUnit 5 extension, test client, BOM; every module on Maven Central under `io.radiusward` | GitHub Packages, then Maven Central | ✅ E1–E6 done: `0.1.0` published 2026-11-30 ([plan](embedded.md), [ADR 0068](../adr/0068-embedded-radiusward-and-maven-central.md)); E7, Maven Central, waits for the domain, a Central Portal account and a signing key |
+| **T** | TACACS+ for device administration: authentication, command authorization, accounting through the cluster; over TLS 1.3 | local, Docker, Kubernetes | designed, decisions open ([plan](tacacs-plus.md), [ADR 0070](../adr/0070-tacacs-plus.md)) |
 
 **Releases:** `0.1.0-rc.1` (2026-11-11), `0.1.0-rc.2` (2026-11-20), `0.1.0` (2026-11-30): the container image, the
 Helm chart, `radiusward.jar` and the libraries for developers
