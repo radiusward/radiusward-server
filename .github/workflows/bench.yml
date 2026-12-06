@@ -19,7 +19,7 @@ permissions:
 jobs:
   bench:
     runs-on: ubuntu-24.04
-    timeout-minutes: 180   # up to 19 probes per workload, failover and JMH
+    timeout-minutes: 300   # five workloads of up to 19 probes, failover, the RadSec reconnect storm and JMH
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-maven

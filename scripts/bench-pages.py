@@ -20,7 +20,9 @@ import sys
 
 WORKLOADS = [("accounting", "Accounting", "Start and Interim records of fresh sessions through both RADIUS servers"),
              ("access", "Authentication", "Access-Requests with PAP, CHAP and MS-CHAPv2"),
-             ("mix", "Mix", "70 % accounting, 30 % authentication")]
+             ("mix", "Mix", "70 % accounting, 30 % authentication"),
+             ("radsec", "RadSec accounting", "the accounting load over long-lived TLS connections (RFC 6614)"),
+             ("radsec-access", "RadSec authentication", "Access-Requests over long-lived TLS connections (RFC 6614)")]
 COLORS = ["#2f6fdb", "#d9822b", "#1a7f37", "#8250df", "#cf222e", "#0a7ea4", "#9a6700"]
 
 
@@ -188,7 +190,9 @@ def kpis(run):
     cards = []
     texts = {"accounting": ("Accounting", "committed on two of three members with fsync before each Accounting-Response"),
              "access": ("Authentication", "Access-Requests with PAP, CHAP and MS-CHAPv2, decided by the RADIUS servers"),
-             "mix": ("Mixed load", "70 % accounting, 30 % authentication")}
+             "mix": ("Mixed load", "70 % accounting, 30 % authentication"),
+             "radsec": ("RadSec accounting", "accounting over TLS (RFC 6614), committed before each Accounting-Response"),
+             "radsec-access": ("RadSec authentication", "Access-Requests over TLS (RFC 6614)")}
     for key, (title, what) in texts.items():
         w = run.get("workloads", {}).get(key)
         if not w or not w.get("ceiling_rps"):
@@ -214,6 +218,17 @@ def kpis(run):
                           else esc("; ".join(pretty(p) for p in f["problems"])),
                           "unanswered: no Accounting-Response after 4 attempts, which radiusward allows; that "
                           "acknowledged records survive is checked by the fault-injection tests"],
+                         "good" if ok else "bad"))
+    st = run.get("storm")
+    if st and "reconnect_ms" in st:
+        r, a = st["reconnect_ms"], st.get("accounting", {})
+        ok = not st.get("problems")
+        cards.append(kpi(f"{fmt(r['max'])}<small> ms</small>", "RadSec reconnect storm",
+                         [f"{fmt(st['connections'])} TLS connections closed and opened again at once, at "
+                          f"{fmt(st['target_rps'])} accounting requests/s",
+                          f"until every connection of a generator was open again: median {fmt(r['median'])} ms",
+                          f"longest wait for an answer {fmt(a.get('max_ms'))} ms",
+                          "every request answered" if ok else esc("; ".join(pretty(p) for p in st["problems"]))],
                          "good" if ok else "bad"))
     return '<div class="kpis">' + "".join(cards) + "</div>"
 
@@ -471,9 +486,12 @@ def main():
     open(os.path.join(bench_dir, "index.html"), "w").write(page)
     summary = {"where": newest["environment"].get("where"), "date": newest["environment"].get("date"),
                "commit": newest["environment"].get("commit"), "environment": env_label(newest["environment"]),
-               "ceilings": {k: newest.get("workloads", {}).get(k, {}).get("ceiling_rps") for k, _, _ in WORKLOADS},
+               "ceilings": {k: newest["workloads"][k].get("ceiling_rps") for k, _, _ in WORKLOADS
+                            if k in newest.get("workloads", {})},
                # "≥" on the landing page and the badge: a lower bound, for whichever reason
-               "load_limited": {k: lower_bound(newest.get("workloads", {}).get(k, {})) for k, _, _ in WORKLOADS},
+               "load_limited": {k: lower_bound(newest["workloads"][k]) for k, _, _ in WORKLOADS
+                                if k in newest.get("workloads", {})},
+               "storm_reconnect_ms": (newest.get("storm") or {}).get("reconnect_ms", {}).get("max"),
                "failover_lost": bool(newest["failover"].get("problems")) if newest.get("failover") else None,
                "runs": len(runs)}
     json.dump(summary, open(os.path.join(bench_dir, "latest.json"), "w"))

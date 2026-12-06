@@ -6,7 +6,9 @@
 Starts the compose stack (or uses a running one), climbs a ladder of request rates for accounting, authentication
 and a mix with radclient load generators in containers until p99 latency passes the limit, a request goes unanswered or the
 target rate no longer arrives, samples every container's CPU and memory, kills the leader at 70 % of the accounting
-ceiling, optionally runs the JMH suite, and writes one JSON result.
+ceiling, optionally runs the JMH suite, and writes one JSON result. The RadSec workloads (accounting and authentication
+over TLS, RFC 6614) run against compose.radsec.yaml with throwaway certificates, and are followed by a reconnect storm:
+every RadSec connection closed and opened again at once under load.
 
   scripts/bench.py                          # full ladder on this machine
   scripts/bench.py --quick                  # short steps, for a first look
@@ -31,6 +33,13 @@ from datetime import datetime, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COMPOSE_FILE = os.path.join(ROOT, "deploy/compose/compose.yaml")
+RADSEC_FILE = os.path.join(ROOT, "deploy/compose/compose.radsec.yaml")
+RADSEC_WORKLOADS = ("radsec", "radsec-access")
+# session ids are 32-bit: each workload its own 400M (probes 20M, generators 2M within); the failover 2000M
+FIRST_SESSION = {"accounting": 0, "access": 400_000_000, "mix": 800_000_000, "radsec": 1_200_000_000,
+                 "radsec-access": 1_600_000_000}
+STORM_FIRST_SESSION = 2_100_000_000
+EXTRA_FILES = []                           # compose.radsec.yaml once a RadSec workload runs
 # the compose plugin (GitHub runners, Docker Desktop) or the standalone docker-compose (e.g. Colima)
 COMPOSE = (["docker", "compose"] if subprocess.run(["docker", "compose", "version"], capture_output=True).returncode == 0
            else ["docker-compose"]) + ["-f", COMPOSE_FILE]
@@ -49,6 +58,7 @@ ATTEMPTS = RETRIES + 1
 
 LOAD = re.compile(r"^load: sent (\d+), acked (\d+), failed (\d+), retransmissions (\d+) in ([\d.]+)s \(([\d.]+) req/s\);"
                   r" latency p50 ([\d.]+) ms, p99 ([\d.]+) ms, max ([\d.]+) ms")
+STORM = re.compile(r"^load: every connection open again after ([\d.]+) ms")
 ACCESS = re.compile(r"^access: sent (\d+) \((\d+) with a wrong password\), accepted (\d+), rejected (\d+), challenged (\d+),"
                     r" timeouts (\d+), unexpected (\d+); latency p50 ([\d.]+) ms, p99 ([\d.]+) ms")
 
@@ -63,6 +73,8 @@ def run(cmd, **kw):
 
 def compose(*args, profiles=()):
     cmd = list(COMPOSE)
+    for f in EXTRA_FILES:
+        cmd += ["-f", f]
     for p in profiles:
         cmd += ["--profile", p]
     return run(cmd + list(args))
@@ -274,17 +286,63 @@ def ssm_run(instance, command, timeout):
     return "ssm: no result in time"
 
 
-def generators(workload, rate, seconds, count, image, first_session, interim):
-    """Starts `count` load containers sharing `rate` requests/s; returns their outputs."""
+def certificates(directory):
+    """A throwaway CA, the RADIUS servers' certificate and a NAS client certificate (P-256, two days), PEM, the keys
+    PKCS#8 and readable by the containers' user. Returns the directory."""
+    os.makedirs(directory, exist_ok=True)
+    conf = os.path.join(directory, "openssl.cnf")
+    with open(conf, "w") as f:
+        f.write("[req]\ndistinguished_name=dn\n[dn]\n"
+                "[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n"
+                f"[server]\nsubjectAltName={','.join('IP:' + s for s in SERVERS)}\nextendedKeyUsage=serverAuth\n"
+                "[client]\nextendedKeyUsage=clientAuth\n")
+
+    def openssl(*a):
+        r = run(["openssl", *a])
+        if r.returncode != 0:
+            sys.exit(f"openssl {' '.join(a)} failed:\n{r.stdout}{r.stderr}")
+
+    def key(name):
+        path = os.path.join(directory, name + ".key")
+        openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", path)
+        return path
+
+    ca_key, ca = key("ca"), os.path.join(directory, "ca.pem")
+    openssl("req", "-x509", "-new", "-key", ca_key, "-out", ca, "-days", "2", "-subj", "/CN=radiusward benchmark CA",
+            "-config", conf, "-extensions", "ca")
+    for name, cn in (("server", "radiusward benchmark server"), ("client", "nas.benchmark")):
+        csr = os.path.join(directory, name + ".csr")
+        openssl("req", "-new", "-key", key(name), "-out", csr, "-subj", f"/CN={cn}", "-config", conf)
+        openssl("x509", "-req", "-in", csr, "-CA", ca, "-CAkey", ca_key, "-CAcreateserial", "-days", "2",
+                "-out", os.path.join(directory, name + ".pem"), "-extfile", conf, "-extensions", name)
+    for f in os.listdir(directory):
+        os.chmod(os.path.join(directory, f), 0o644)
+    return directory
+
+
+def generators(workload, rate, seconds, count, image, first_session, interim, connections=None, reconnect_at=None):
+    """Starts `count` load containers sharing `rate` requests/s; returns their outputs. The RadSec workloads keep
+    `connections` (default --radsec-connections) TLS connections per generator and server; `reconnect_at` closes and
+    reopens them all at once that many seconds in."""
     per = max(1, rate // count)
     procs = []
+    radsec = workload in RADSEC_WORKLOADS
     for g in range(count):
-        args = ["radclient", "load", "--server", ",".join(f"{gw}:1813" for gw in STACK.servers()),
-                "--retry-other-server", "--secret", ARGS.secret, "--nas", "20", "--duration", f"{seconds}s", "--timeout", "3s",
-                "--retries", str(RETRIES), "--first-session", str(first_session + g * 2_000_000)]
-        if workload == "accounting":
+        if radsec:
+            args = ["radclient", "load", "--server", ",".join(f"{gw}:2083" for gw in STACK.servers()),
+                    "--transport", "radsec", "--connections", str(connections or ARGS.radsec_connections),
+                    "--tls-cert", "/radsec/client.pem", "--tls-key", "/radsec/client.key", "--tls-ca", "/radsec/ca.pem",
+                    "--secret", "radsec"]
+            if reconnect_at:
+                args += ["--reconnect-at", f"{reconnect_at}s"]
+        else:
+            args = ["radclient", "load", "--server", ",".join(f"{gw}:1813" for gw in STACK.servers()),
+                    "--retry-other-server", "--secret", ARGS.secret]
+        args += ["--nas", "20", "--duration", f"{seconds}s", "--timeout", "3s",
+                 "--retries", str(RETRIES), "--first-session", str(first_session + g * 2_000_000)]
+        if workload in ("accounting", "radsec"):
             args += ["--sessions", str(per * interim), "--rate", str(per), "--interim", f"{interim}s", "--no-stop"]
-        elif workload == "access":
+        elif workload in ("access", "radsec-access"):
             # no wrong passwords: rejects are held back auth.reject.delay (1 s) on purpose and would set the p99
             args += ["--sessions", "0", "--access-rate", str(per), "--auth-methods", "pap,chap,mschapv2",
                      "--reject-ratio", "0"]
@@ -295,7 +353,8 @@ def generators(workload, rate, seconds, count, image, first_session, interim):
         name = f"bench-gen-{g}"
         host = ARGS.generator_hosts[g % len(ARGS.generator_hosts)] if ARGS.generator_hosts else "local"
         network = "host" if STACK.remote else NETWORK
-        docker = ["docker", "run", "--rm", "--name", name, "--network", network, image] + args
+        mounts = ["-v", f"{ARGS.radsec_certs}:/radsec:ro"] if radsec else []
+        docker = ["docker", "run", "--rm", "--name", name, "--network", network] + mounts + [image] + args
         if host == "local":
             run(["docker", "rm", "-f", name])
             procs.append(subprocess.Popen(docker, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
@@ -323,9 +382,11 @@ class Remote(threading.Thread):
 
 def combine(outputs, target, workload, seconds):
     """The generators' summaries as one step; the achieved rate counts answered requests over the step's length."""
-    loads, accesses = [], []
+    loads, accesses, storms = [], [], []
     for out in outputs:
         for line in out.splitlines():
+            if (m := STORM.match(line)):
+                storms.append(float(m.group(1)))
             if (m := LOAD.match(line)):
                 loads.append([float(x) for x in m.groups()])
             if (m := ACCESS.match(line)):
@@ -356,6 +417,9 @@ def combine(outputs, target, workload, seconds):
         p99s.append(step["access"]["p99_ms"])
     step["rps"] = round(rps, 1)
     step["p99_ms"] = max(p99s) if p99s else None
+    if storms:  # each generator: from closing its connections until every one of them was open again
+        step["reconnect_ms"] = {"max": round(max(storms)), "median": round(statistics.median(storms)),
+                                "generators": len(storms)}
     if not loads and not accesses:
         step["error"] = "no generator summary: " + " | ".join(o.strip().splitlines()[-1] if o.strip() else "" for o in outputs)
     return step
@@ -510,6 +574,32 @@ def failover(ceiling, args, image):
     return step
 
 
+def storm(ceiling, args, image):
+    """A reconnect storm: RadSec accounting at half its ceiling over many connections, every one of them closed and
+    opened again at once halfway through, as when every NAS reconnects after a RADIUS server restart. Measures how long
+    until each generator's connections were all open again, and whether a request went unanswered."""
+    rate = int(ceiling * 0.5)
+    if rate < 50:
+        return {"skipped": "no RadSec accounting ceiling"}
+    seconds = 30 if args.quick else max(60, args.duration)
+    connections = args.storm_connections * args.generators * len(STACK.servers())
+    log(f"reconnect storm: {rate}/s of RadSec accounting over {connections} connections, all reconnected after "
+        f"{seconds // 2} s")
+    with Sampler(enabled=not STACK.remote):
+        outputs = generators("radsec", rate, seconds, args.generators, image, STORM_FIRST_SESSION, args.interim,
+                             connections=args.storm_connections, reconnect_at=seconds // 2)
+    step = combine(outputs, rate, "radsec", seconds)
+    step["connections"] = connections
+    step["problems"] = verdict(step, 10_000)[0]  # the storm is allowed its gap, not requests left unanswered
+    if "reconnect_ms" not in step:
+        step["problems"].append("no generator reported its connections open again")
+    r = step.get("reconnect_ms", {})
+    log(f"  every connection open again after {r.get('max')} ms (median {r.get('median')} ms), "
+        f"max latency {step.get('accounting', {}).get('max_ms')} ms"
+        + (f"  ✗ {'; '.join(step['problems'])}" if step["problems"] else "  ✓ every request answered"))
+    return step
+
+
 def jmh(args):
     jar = os.path.join(ROOT, "testing/benchmarks/target/benchmarks.jar")
     if not os.path.exists(jar):
@@ -539,7 +629,13 @@ def main():
                    help="a step short of its rate with latency fine is repeated with up to this many")
     p.add_argument("--resolution", type=float, default=0.1,
                    help="bisect between the last good and the failed step down to this share of the rate")
-    p.add_argument("--workloads", default="accounting,access,mix")
+    p.add_argument("--workloads", default="accounting,access,mix,radsec,radsec-access",
+                   help="of accounting, access, mix, radsec, radsec-access")
+    p.add_argument("--radsec-connections", type=int, default=4,
+                   help="RadSec workloads: TLS connections per generator and RADIUS server")
+    p.add_argument("--storm-connections", type=int, default=16,
+                   help="reconnect storm: TLS connections per generator and RADIUS server")
+    p.add_argument("--no-storm", action="store_true", help="skip the RadSec reconnect storm")
     p.add_argument("--p99-limit", type=float, default=500.0, help="ms; above it a step fails")
     p.add_argument("--pause", type=int, default=10, help="seconds between steps")
     p.add_argument("--image", default=os.environ.get("RADIUSWARD_IMAGE", "radiusward:dev"))
@@ -570,8 +666,20 @@ def main():
     if args.quick:
         args.steps, args.duration, args.pause, args.no_failover = "250,500,1000,2000,4000", 20, 5, True
     steps = [int(s) for s in args.steps.split(",")]
+    workloads = args.workloads.split(",")
+    unknown = [w for w in workloads if w not in FIRST_SESSION]
+    if unknown:
+        sys.exit(f"unknown workloads: {', '.join(unknown)}")
+    if STACK.remote and any(w in RADSEC_WORKLOADS for w in workloads):
+        log("the RadSec workloads need the compose stack: skipped")
+        workloads = [w for w in workloads if w not in RADSEC_WORKLOADS]
     os.makedirs(args.out, exist_ok=True)
     os.environ["RADIUSWARD_IMAGE"] = args.image
+    args.radsec_certs = None
+    if any(w in RADSEC_WORKLOADS for w in workloads):
+        args.radsec_certs = os.environ.get("RADSEC_CERTS") or certificates(os.path.join(args.out, "radsec"))
+        os.environ["RADSEC_CERTS"] = args.radsec_certs
+        EXTRA_FILES.append(RADSEC_FILE)
 
     if not args.external:
         log(f"starting the compose stack ({args.image})")
@@ -582,14 +690,16 @@ def main():
     result = {"schema": 2, "environment": environment(args, args.image),
               "settings": {"steps": steps, "duration_s": args.duration, "generators": args.generators,
                            "max_generators": args.max_generators, "resolution": args.resolution,
-                           "p99_limit_ms": args.p99_limit, "interim_s": args.interim}, "workloads": {}}
+                           "p99_limit_ms": args.p99_limit, "interim_s": args.interim,
+                           "radsec_connections": args.radsec_connections}, "workloads": {}}
     try:
-        for i, w in enumerate(args.workloads.split(",")):
-            # session ids are 32-bit: workloads 400M apart, probes 20M, generators 2M
-            result["workloads"][w] = ladder(w, steps, args, args.image, i * 400_000_000)
+        for w in workloads:
+            result["workloads"][w] = ladder(w, steps, args, args.image, FIRST_SESSION[w])
         ceiling = result["workloads"].get("accounting", {}).get("ceiling_rps", 0)
         if not args.no_failover:
             result["failover"] = failover(ceiling, args, args.image)
+        if "radsec" in result["workloads"] and not args.no_storm:
+            result["storm"] = storm(result["workloads"]["radsec"]["ceiling_rps"], args, args.image)
         if args.jmh:
             result["jmh"] = jmh(args)
     finally:

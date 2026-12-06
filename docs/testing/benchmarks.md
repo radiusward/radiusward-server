@@ -8,6 +8,7 @@ scripts/bench.py                      # the full ladder against a fresh compose 
 scripts/bench.py --quick              # 20 s steps up to 4000/s, no failover: a first look
 scripts/bench.py --jmh                # also the JMH micro-benchmarks (testing/benchmarks)
 scripts/bench.py --external --workloads accounting --steps 1000,2000   # against a stack that already runs
+scripts/bench.py --workloads radsec,radsec-access --no-failover        # RadSec only, with the reconnect storm
 ```
 
 The image is `radiusward:dev` (`--image` or `RADIUSWARD_IMAGE` for another). Results land in
@@ -20,7 +21,10 @@ The image is `radiusward:dev` (`--image` or `RADIUSWARD_IMAGE` for another). Res
 | `--generators` | `4` | radclient containers per step |
 | `--max-generators` | `8` | a step short of its rate with latency fine is repeated with up to this many |
 | `--resolution` | `0.1` | bisect between the last good and the failed step down to this share of the rate |
-| `--workloads` | `accounting,access,mix` | which ladders |
+| `--workloads` | `accounting,access,mix,radsec,radsec-access` | which ladders; the RadSec ones only against the compose stack |
+| `--radsec-connections` | `4` | RadSec workloads: TLS connections per generator and RADIUS server |
+| `--storm-connections` | `16` | reconnect storm: TLS connections per generator and RADIUS server (with 4 generators and 2 servers: 128) |
+| `--no-storm` | | skip the reconnect storm |
 | `--p99-limit` | `500` | ms; above it a step fails |
 | `--interim` | `10` | interim interval of the accounting sessions, seconds |
 | `--pause` | `10` | seconds between steps |
@@ -63,6 +67,17 @@ and the harness waits until every member is ready again.
   time, sessions and log position (`/metrics`).
 - **Failover**: accounting at 70 % of its ceiling for 90 s with the leader killed after 30 s; losses fail it, the
   gap shows as the maximum latency.
+- **RadSec** (`radsec`, `radsec-access`): the accounting and authentication ladders over long-lived TLS connections
+  (RFC 6614, `radclient load --transport radsec`), against the stack with
+  [`compose.radsec.yaml`](../../deploy/compose/compose.radsec.yaml) and throwaway certificates (a CA, the servers'
+  and a NAS certificate, made with `openssl` in `<out>/radsec`, or `RADSEC_CERTS`). A request is not resent on its
+  connection (RFC 6613 §2.6.1): one without an answer within the timeout fails the step. The RADIUS server's RadSec
+  agent does its record encryption on one thread, so its ceiling may lie below UDP's; these ladders say where.
+- **Reconnect storm**: RadSec accounting at half its ceiling over `--storm-connections` connections per generator and
+  server, every one closed and opened again at once halfway through (`--reconnect-at`), as when every NAS reconnects
+  after a RADIUS server restart. It records how long until each generator's connections were all open again (the
+  longest and the median, `reconnect_ms`), the gap as the maximum latency, and fails on requests left unanswered;
+  requests in flight on a closed connection are sent again on the new one.
 - **JMH** (`--jmh`): the codec and hot-path micro-benchmarks, as scores with their error.
 
 ## Where it runs

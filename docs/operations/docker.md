@@ -117,6 +117,21 @@ docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.kafka.ya
 
 With a locally built image, the zip is in `sinks/kafka/target/` after `./mvnw install`.
 
+## RadSec
+
+[`compose.radsec.yaml`](../../deploy/compose/compose.radsec.yaml) turns on RadSec (RFC 6614) on both RADIUS servers,
+TLS on ports 2083 (server-a) and 2084 (server-b) of this machine, with client certificates required
+([config/radsec.properties](../../deploy/compose/config/radsec.properties); every NAS on the compose network allowed,
+shared secret `radsec`). `RADSEC_CERTS` names a directory with `ca.pem`, `server.pem` and `server.key` (PEM, the key
+PKCS#8 and readable by the container's user, uid 10001); the benchmark harness makes throwaway ones. On Colima the
+directory must be under the home directory, which is what the VM shares.
+
+```bash
+RADSEC_CERTS=$PWD/certs docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.radsec.yaml up -d --wait
+radclient load --server 127.0.0.1:2083 --secret radsec --transport radsec \
+    --tls-cert certs/client.pem --tls-key certs/client.key --tls-ca certs/ca.pem --rate 500 --duration 30s
+```
+
 ## Backup
 
 `docker compose -f deploy/compose/compose.yaml --profile backup up -d` adds a continuous backup outside the cluster
