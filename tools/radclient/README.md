@@ -59,6 +59,10 @@ radclient load --server 127.0.0.1:1813,127.0.0.1:1814 --secret testing123 --nas 
                [--no-stop] [--ack-log acks.csv] [--first-session 0] [--shared-session-ids] \
                [--access-rate 100 [--auth-server 127.0.0.1:1812,...] [--auth-users alice,bob] [--auth-password p] \
                 [--auth-methods pap,chap,mschapv2] [--reject-ratio 0.05]]
+
+# load over long-lived streams: RadSec (port 2083 by default) or plain TCP, with a reconnect storm after 30 s
+radclient load --server 127.0.0.1:2083 --secret radsec --transport radsec --connections 4 \
+               --tls-cert nas.pem --tls-key nas.key --tls-ca ca.pem --rate 1000 --duration 60s [--reconnect-at 30s]
 ```
 
 Durations (`--timeout`, `--duration`, `--interim`) are written as in the settings: `250ms`, `3s`, `5m`, `1h`; a
@@ -83,6 +87,15 @@ With `--access-rate`, `load` also sends that many Access-Requests per second for
 default the accounting servers' hosts on port 1812. `--sessions 0` sends Access-Requests only. The summary line
 `access:` counts accepts, rejects, challenges, timeouts and unexpected answers (a wrong password accepted or a right
 one rejected); either of the last two makes the exit code non-zero.
+
+`--transport radsec` (RFC 6614) or `--transport tcp` (RFC 6613) sends both over long-lived streams instead of UDP:
+`--connections` per server (default 2), each with its own 256 identifiers; over RadSec authentication and accounting
+share the connections (port 2083, the shared secret `radsec` by RFC 6614), over TCP they go to ports 1812 and 1813.
+RadSec takes the client's certificate and key and the servers' CA as PEM files (`--tls-cert`, `--tls-key`,
+`--tls-ca`). A request is not sent again on its connection (RFC 6613 §2.6.1): a timeout counts it as failed. A
+connection the server drops is opened again and its requests in flight sent again. `--reconnect-at` closes and
+reopens every connection at once at that time, as after a RADIUS server restart, and prints how long until every
+connection was open again: the reconnect storm.
 
 **Attributes and options.**
 

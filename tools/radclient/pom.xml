@@ -40,6 +40,25 @@
             <groupId>io.radiusward</groupId>
             <artifactId>radiusward-client</artifactId>
         </dependency>
+        <dependency>
+            <!-- TestPki: certificates for the RadSec load tests -->
+            <groupId>io.radiusward</groupId>
+            <artifactId>radiusward-server</artifactId>
+            <type>test-jar</type>
+            <version>${project.version}</version>
+            <scope>test</scope>
+            <exclusions>
+                <exclusion>
+                    <groupId>*</groupId>
+                    <artifactId>*</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcpkix-jdk18on</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

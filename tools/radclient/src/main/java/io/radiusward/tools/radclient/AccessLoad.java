@@ -40,7 +40,8 @@ final class AccessLoad {
             double rejectRatio,
             Duration duration,
             Duration timeout,
-            int retries) {}
+            int retries,
+            Transport transport) {}
 
     record Result(
             long sent,
@@ -90,6 +91,7 @@ final class AccessLoad {
         int nextServer = 0;
         try (RequestPorts<Request> ports = new RequestPorts<>(
                 RequestPorts.portsFor(settings.rate(), settings.timeout(), 1),
+                settings.transport(),
                 settings.servers(),
                 settings.secret(),
                 settings.timeout(),
