@@ -86,6 +86,9 @@ def environment(args, image):
         return r.stdout.strip() if r.returncode == 0 else ""
     docker = cmd(["docker", "info", "--format", "{{.NCPU}} {{.MemTotal}} {{.Architecture}} {{.OperatingSystem}}"]).split(" ", 3)
     java = run(["docker", "run", "--rm", "--entrypoint", "java", image, "-version"])
+    # shared runners differ from run to run (2026-12-06: the same code 2-4x apart): the CPU explains a result
+    cpu = run(["docker", "run", "--rm", "--entrypoint", "sh", image, "-c",
+               "grep -m1 -E '^(model name|Model)' /proc/cpuinfo | cut -d: -f2-"])
     return {
         "where": args.where,
         "shared_host": not (args.external_generators or STACK.remote),
@@ -100,6 +103,7 @@ def environment(args, image):
         "commit": cmd(["git", "-C", ROOT, "rev-parse", "HEAD"]) or os.environ.get("GITHUB_SHA", ""),
         "profile": os.environ.get("RADIUSWARD_PROFILE", "small"),
         "java": next((l for l in java.stderr.splitlines() if "version" in l), ""),
+        "cpu_model": cpu.stdout.strip() if cpu.returncode == 0 else "",
         "date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
 
