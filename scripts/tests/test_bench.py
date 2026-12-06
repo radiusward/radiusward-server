@@ -106,18 +106,30 @@ class VerdictTest(unittest.TestCase):
 class FakeStack:
     remote = True
 
+    def __init__(self):
+        self.resets = 0
+
     def member_urls(self):
         return []
 
     def server_urls(self):
         return []
 
+    def reset(self):
+        self.resets += 1
+
+    def disk_free(self):
+        return None
+
+    def restarts(self):
+        return {}
+
 
 class LadderTest(unittest.TestCase):
     """The ladder against a fake system: radiusward carries `capacity` requests/s, each generator sends at most
     `per_generator` requests/s."""
 
-    def run_ladder(self, steps, capacity, per_generator, generators=1, max_generators=4, resolution=0.1):
+    def run_ladder(self, steps, capacity, per_generator, generators=1, max_generators=4, resolution=0.1, reset=False):
         calls = []
 
         def fake_generators(workload, rate, seconds, count, image, first_session, interim):
@@ -129,8 +141,9 @@ class LadderTest(unittest.TestCase):
                     for _ in range(count)]
 
         args = types.SimpleNamespace(duration=10, interim=60, generators=generators, max_generators=max_generators,
-                                     resolution=resolution, p99_limit=500.0, pause=0)
-        with mock.patch.object(bench, "STACK", FakeStack()), \
+                                     resolution=resolution, p99_limit=500.0, pause=0, reset=reset)
+        self.stack = FakeStack()
+        with mock.patch.object(bench, "STACK", self.stack), \
                 mock.patch.object(bench, "generators", fake_generators), \
                 mock.patch.object(bench, "scrape", lambda url: {}), \
                 mock.patch.object(bench, "log", lambda msg: None), \
@@ -171,6 +184,33 @@ class LadderTest(unittest.TestCase):
     def test_the_number_of_probes_is_capped(self):
         result, calls = self.run_ladder(list(range(100, 10_000, 100)), capacity=100_000, per_generator=100_000)
         self.assertEqual(len(calls), bench.MAX_PROBES)
+
+
+class OverloadTest(unittest.TestCase):
+    """An overloaded step must not decide the next one: a fresh stack after it, and low disk or restarts named."""
+
+    def test_a_failed_step_is_followed_by_a_fresh_stack(self):
+        t = LadderTest()
+        t.run_ladder([1000, 2000, 4000], capacity=2500, per_generator=10_000, reset=True)
+        self.assertGreaterEqual(t.stack.resets, 1, "after the failed 4000/s step, before bisecting")
+        t.run_ladder([1000, 2000], capacity=10_000, per_generator=10_000, reset=True)
+        self.assertEqual(t.stack.resets, 0, "every step passed: nothing to reset")
+
+    def test_no_reset_keeps_the_stack(self):
+        t = LadderTest()
+        t.run_ladder([1000, 2000, 4000], capacity=2500, per_generator=10_000, reset=False)
+        self.assertEqual(t.stack.resets, 0)
+
+    def test_a_nearly_full_disk_and_restarts_fail_a_step(self):
+        step = bench.combine([load_line(6000, 6000, 0, 60, 2.0, 9.0)], 100, "accounting", 60)
+        step["disk_free_bytes"] = 1 << 30
+        step["restarts"] = {"node-1": 1, "node-0": 0}
+        reasons, load_limited = bench.verdict(step, 500.0)
+        self.assertTrue(any("disk nearly full (1.0 GiB free)" in r for r in reasons), reasons)
+        self.assertIn("restarted during the step: node-1 ×1", reasons)
+        self.assertFalse(load_limited)
+        step["disk_free_bytes"], step["restarts"] = 20 << 30, {"node-1": 0}
+        self.assertEqual(bench.verdict(step, 500.0)[0], [])
 
 
 class RadsecTest(unittest.TestCase):

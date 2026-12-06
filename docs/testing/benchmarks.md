@@ -32,6 +32,7 @@ The image is `radiusward:dev` (`--image` or `RADIUSWARD_IMAGE` for another). Res
 | `--external` | | use the running compose stack and leave it running |
 | `--monitoring` | | also start Prometheus and Grafana, to watch a run |
 | `--no-failover` | | skip the leader kill |
+| `--no-reset` | | keep one stack for the whole run; by default a stack the harness started is recreated before each workload, before the failover and the storm, and after a step that left requests unanswered |
 | `--jmh` | | also run the JMH suite |
 | `--quick` | | 20 s steps, 250 → 4000/s, no failover |
 | `--secret` | `testing123` | the NAS entry's shared secret |
@@ -60,6 +61,17 @@ and the harness waits until every member is ready again.
 - A step that only misses its rate while every request was answered and p99 stayed within the limit was held back by the load
   generators or the host, not by radiusward: it runs again with twice the generators (up to `--max-generators`).
   If it still misses, the ladder stops and the ceiling is a **lower bound**, shown as "≥" and marked `load_limited`.
+- **A fresh stack** before each workload, the failover and the storm, and after a step that left requests unanswered
+  (a stack the harness started; not `--external` or ECS, and not with `--no-reset`). A ladder ends by overloading the
+  stack, and what an overload leaves behind would otherwise decide the steps after it: on 2026-12-06 the 64,000/s
+  accounting step filled the runner's 14 GB disk (every member keeps the log until the next snapshot, PostgreSQL its
+  copy of every record), the cluster rightly stopped answering, and every later workload and the failover failed.
+- Per step the **free disk** where Docker keeps the volumes and the **restarts** of each member and RADIUS server; less
+  than 2 GiB free or a restart fails the step and says so. The weekly job first deletes the runner's unused toolchains
+  for more room.
+- The **CPU model** in the result's environment: GitHub's shared runners differ from run to run (on 2026-12-06 the same
+  server code reached 60,601 and 15,187 Access-Requests/s in two runs), so compare runs on the same CPU, and judge a
+  change by the trend, not by one run.
 - `radclient load` catches up after a stall of up to 100 ms (a GC pause, a busy host) by sending faster for a moment,
   so short stalls do not lower the delivered rate.
 - Per step: throughput, p50/p99/max latency, retransmissions, every container's average and peak CPU and peak memory

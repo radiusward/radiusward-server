@@ -22,6 +22,12 @@ jobs:
     timeout-minutes: 300   # five workloads of up to 19 probes, failover, the RadSec reconnect storm and JMH
     steps:
       - uses: actions/checkout@v7
+      - name: Free disk space
+        # the runner has 14 GB; an overloaded ladder writes several GB of log on every member, kept until the next
+        # snapshot lets it be purged, plus PostgreSQL's copy (2026-12-06: the disk filled and the cluster stopped answering)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
       - uses: ./.github/actions/setup-maven
         with:
           cache-name: bench
