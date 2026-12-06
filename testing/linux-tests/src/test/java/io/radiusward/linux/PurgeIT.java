@@ -84,9 +84,13 @@ class PurgeIT {
                     "log written %d MiB, largest archive %d MiB in the first half, %d MiB in the second%n",
                     written >> 20, early >> 20, late >> 20);
             assertThat(written).as("more log written than kept: purged").isGreaterThan(2 * late);
+            // a snapshot that runs late keeps one interval of log longer until the next one, and the archive moves
+            // in whole segments: that much above the first half is normal; growing with the log is not (the second
+            // half alone writes about half of `written`)
+            long perInterval = written / minutes;
             assertThat(late)
-                    .as("does not grow with the log: at most two segments more")
-                    .isLessThanOrEqualTo(early + (8L << 20));
+                    .as("does not grow with the log: at most one snapshot interval of log and two segments more")
+                    .isLessThanOrEqualTo(early + perInterval + (8L << 20));
             assertThat(late).as("bounded: a few snapshot intervals").isLessThan(64L << 20);
             for (ContainerCluster.Member n : cluster.nodes()) {
                 assertThat(ContainerCluster.metric(cluster.metrics(n), "radiusward_log_start_bytes"))
