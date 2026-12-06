@@ -134,4 +134,44 @@ class MsChapTest {
                 .as("not whole blocks")
                 .isNull();
     }
+
+    /** The cipher and digests are kept per thread: many threads at once still get the RFC 2759 answers. */
+    @Test
+    void manyThreadsAtOnceGetTheSameAnswers() throws Exception {
+        byte[] user = "User".getBytes(StandardCharsets.US_ASCII);
+        byte[] authChallenge = hex("5B5D7C7D7B3F2F3E3C2C602132262628");
+        byte[] peerChallenge = hex("21402324255E262A28295F2B3A337C7E");
+        byte[] hash = MsChap.ntHash("clientPass");
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(8);
+        try {
+            java.util.List<java.util.concurrent.Future<String>> results = new java.util.ArrayList<>();
+            for (int i = 0; i < 400; i++) {
+                results.add(pool.submit(() -> {
+                    byte[] challenge = MsChap.challengeHash(peerChallenge, authChallenge, user);
+                    byte[] response = MsChap.challengeResponse(challenge, hash);
+                    return hex(response) + " " + MsChap.authenticatorResponse(hash, response, challenge);
+                }));
+            }
+            for (java.util.concurrent.Future<String> r : results) {
+                assertThat(r.get())
+                        .isEqualTo("82309ECD8D708B5EA08FAA3981CD83544233114A3D85D6DF"
+                                + " S=407A5589115FD0D6209F510FE9C04566932CDA56");
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    /** A digest left half-way (an exception between updates) does not leak into the next call on the thread. */
+    @Test
+    void aDigestLeftHalfWayDoesNotLeakIntoTheNextCall() {
+        byte[] user = "User".getBytes(StandardCharsets.US_ASCII);
+        byte[] authChallenge = hex("5B5D7C7D7B3F2F3E3C2C602132262628");
+        byte[] peerChallenge = hex("21402324255E262A28295F2B3A337C7E");
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> MsChap.challengeHash(peerChallenge, authChallenge, null))
+                .isInstanceOf(NullPointerException.class);
+        assertThat(hex(MsChap.challengeHash(peerChallenge, authChallenge, user)))
+                .isEqualTo("D02E4386BCE91226");
+    }
 }
