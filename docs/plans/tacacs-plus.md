@@ -12,7 +12,7 @@ Each package is its own branch and pull request, with its tests and docs, merged
 | | What | Status |
 |---|---|---|
 | P1 | RadSec benchmark: `radclient load --transport radsec\|tcp` (P1a ✅), the RadSec ladders and a reconnect storm in the benchmark harness (P1b) | |
-| P2 | TLS handshake tasks (certificate checks, OCSP) off the RadSec agent's selector thread | |
+| P2 | TLS handshake tasks (certificate checks, OCSP) off the RadSec agent's selector thread | ✅ |
 | P3 | several selector threads in the RadSec agent, if P1's numbers call for it (decided after P1 and P2) | |
 | T1 | ADR 0070 and this plan | ✅ |
 | T2 | the TACACS+ codec | |

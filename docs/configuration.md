@@ -134,6 +134,7 @@ client certificates required. A connection belongs to the NAS entry of its sourc
 | `radsec.revocation`, `radsec.crl`, `radsec.ocsp.url`, `radsec.ocsp.timeout`, `radsec.revocation.soft.fail`, `radsec.reload` | as `auth.eap.tls.*` | revocation of client certificates and reload of the files, as for EAP ([ADR 0033](adr/0033-client-certificates.md)) |
 | `radsec.connections` | `256` | connections at once; more are closed right after accepting |
 | `radsec.handshake.timeout` | `10s` | a connection that has not finished its TLS handshake by then is closed |
+| `radsec.handshake.threads` | `2` | threads that run the TLS and DTLS handshakes' certificate checks and OCSP queries, so a slow OCSP responder delays only the handshakes waiting for it, never the other connections; when all are busy and as many handshakes as `radsec.connections` plus `radsec.dtls.associations` wait, the next is dropped (`handshake_pool_full`) |
 | `radsec.idle.timeout` | `0s` (never) | close a connection without traffic for this long (TCP keep-alive is on regardless) |
 | `radsec.session.timeout` | `1h` | how long a TLS session may be resumed on reconnect; also how long a revoked certificate may keep resuming. Sessions are kept per server: the RADIUS server sets `-Djdk.tls.server.enableSessionTicketExtension=false` unless given, because the JDK does not check the age of stateless tickets |
 | `nas.<name>.radsec` | `false` | this NAS entry may connect over RadSec |

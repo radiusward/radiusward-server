@@ -70,10 +70,13 @@ final class RadsecAgent implements Agent {
         /** DTLS: a datagram from an address without an association that is no ClientHello. */
         NOT_ASSOCIATED,
         /** DTLS: an established association replaced by a new ClientHello from its address. */
-        RESTARTED
+        RESTARTED,
+        /** A handshake dropped because every handshake thread was busy and their queue full. */
+        HANDSHAKE_POOL_FULL
     }
 
     private final RadsecConfig config;
+    private final HandshakeTasks tasks;
     private final NasRegistry registry;
     private final RadsecLink link;
     private final Map<String, Integer> clientIndex;
@@ -132,8 +135,10 @@ final class RadsecAgent implements Agent {
         this.connections = new StreamConnection[config.connections()];
         this.generations = new int[config.connections()];
         this.peers = new RadsecPeers(registry, link, auth);
+        this.tasks = new HandshakeTasks(
+                config.handshakeThreads(), config.connections() + config.dtls().associations());
         this.dtls = config.dtls().enabled()
-                ? new DtlsServer(config, registry, peers, dtlsIndex, connectedNas, config.connections())
+                ? new DtlsServer(config, registry, peers, dtlsIndex, connectedNas, config.connections(), tasks)
                 : null;
     }
 
@@ -234,15 +239,12 @@ final class RadsecAgent implements Agent {
                             c.flush();
                         }
                     } catch (IOException e) {
-                        if (c.nas < 0 && !(e instanceof RadsecPeers.Refused)) {
-                            increment(Counter.HANDSHAKES_FAILED);
-                            LOG.debug("RadSec handshake with {} failed: {}", c.remote, e.getMessage());
-                        }
-                        close(c);
+                        failed(c, e);
                     }
                 }
             }
         }
+        work += resumeHandshakes();
         if (auth) {
             work += link.fromAuth.read(replyHandler, 64);
         }
@@ -253,6 +255,43 @@ final class RadsecAgent implements Agent {
             nextHousekeeping = now + HOUSEKEEPING_INTERVAL_NS;
         }
         return work;
+    }
+
+    private void failed(StreamConnection c, IOException e) {
+        if (c.nas < 0 && !(e instanceof RadsecPeers.Refused)) {
+            increment(Counter.HANDSHAKES_FAILED);
+            LOG.debug("RadSec handshake with {} failed: {}", c.remote, e.getMessage());
+        }
+        close(c);
+    }
+
+    /** Connections and DTLS associations whose handshake tasks are done, driven on from where they waited. */
+    private int resumeHandshakes() {
+        int work = 0;
+        Object waiting;
+        while ((waiting = tasks.poll()) != null) {
+            work++;
+            if (waiting instanceof StreamConnection c) {
+                if (connections[c.index] != c) {
+                    continue; // closed meanwhile: timed out, or the agent closing
+                }
+                try {
+                    if (!c.resume(now)) {
+                        close(c);
+                    }
+                } catch (IOException e) {
+                    failed(c, e);
+                }
+            } else if (dtls != null) {
+                dtls.resume(waiting, now);
+            }
+        }
+        return work;
+    }
+
+    /** Handshakes whose tasks are queued or running on the handshake threads. */
+    int handshakesWaiting() {
+        return tasks.running();
     }
 
     private void accept() throws IOException {
@@ -271,8 +310,8 @@ final class RadsecAgent implements Agent {
             engine.setUseClientMode(false);
             engine.setNeedClientAuth(true);
             engine.setEnabledProtocols(config.versions().toArray(String[]::new));
-            StreamConnection c =
-                    new StreamConnection(index, generations[index], channel, engine, now, 0, counts, peers, handshakes);
+            StreamConnection c = new StreamConnection(
+                    index, generations[index], channel, engine, now, 0, counts, peers, handshakes, tasks);
             engine.beginHandshake();
             c.key = channel.register(selector, SelectionKey.OP_READ, c);
             connections[index] = c;
@@ -299,7 +338,7 @@ final class RadsecAgent implements Agent {
             channel.setOption(StandardSocketOptions.TCP_NODELAY, true);
             channel.setOption(StandardSocketOptions.SO_KEEPALIVE, true);
             StreamConnection c = new StreamConnection(
-                    index, generations[index], channel, null, now, port, tcpCounts, peers, handshakes);
+                    index, generations[index], channel, null, now, port, tcpCounts, peers, handshakes, tasks);
             c.nas = nasIndex;
             c.key = channel.register(selector, SelectionKey.OP_READ, c);
             connections[index] = c;
@@ -484,6 +523,7 @@ final class RadsecAgent implements Agent {
 
     @Override
     public void onClose() {
+        tasks.close();
         for (StreamConnection c : connections) {
             if (c != null) {
                 close(c);

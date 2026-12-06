@@ -17,6 +17,11 @@ already decide every packet without blocking. What RadSec adds is a TLS transpor
   and the JDK's `SSLEngine` per connection. There is no Netty: TLS records and RADIUS framing (the packet's length
   field) are simple enough over `SSLEngine`.
   - TLS 1.2 and 1.3 (`radsec.versions`), client certificates required.
+  - The engines' delegated tasks, the client certificate's checks and OCSP queries, run on a small pool
+    (`radsec.handshake.threads`, default 2), not on the agent's thread: the connection or DTLS association waits, the
+    agent goes on with every other one and resumes it when its tasks are done. A full pool drops the handshake
+    (`handshake_pool_full`) rather than block. (Added 2026-12-06; before, a slow OCSP responder stalled every RadSec,
+    TCP and DTLS connection of the RADIUS server for its timeout.)
   - The server's certificate, key, client CAs, CRL/OCSP revocation and reload work as for EAP (ADR 0033), under
     `radsec.*`.
 - **Which NAS**: after the handshake the connection belongs to the NAS entry of its source address, like a
