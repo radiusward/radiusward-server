@@ -217,12 +217,21 @@ public final class MsChap {
     // One instance of each per thread: getInstance parses the transformation and searches the providers on every
     // call, which made up most of an MS-CHAPv2 decision's CPU (three DES blocks, several digests per request).
     // Each method below takes its instance, uses it to the end and calls nothing that takes the same one.
+    // They live as long as their thread (the RADIUS server's fixed workers), hold no request's or user's data between
+    // calls, and are a few hundred bytes each: nothing to remove (S5164). DES in ECB mode, MD5 and SHA-1 are what
+    // MS-CHAP is defined with (RFC 2433, RFC 2759, RFC 3079, RFC 2548), not a choice (S5542, S5547, S4790).
+    @SuppressWarnings({"java:S5164", "java:S5542", "java:S5547"})
     private static final ThreadLocal<Cipher> DES =
             ThreadLocal.withInitial(() -> instance(() -> Cipher.getInstance("DES/ECB/NoPadding")));
+
+    @SuppressWarnings({"java:S5164", "java:S4790"})
     private static final ThreadLocal<MessageDigest> SHA1 =
             ThreadLocal.withInitial(() -> instance(() -> MessageDigest.getInstance("SHA-1")));
+
+    @SuppressWarnings({"java:S5164", "java:S4790"})
     private static final ThreadLocal<MessageDigest> MD5 =
             ThreadLocal.withInitial(() -> instance(() -> MessageDigest.getInstance("MD5")));
+
     private static final HexFormat HEX_UPPER = HexFormat.of().withUpperCase();
 
     private interface Factory<T> {
