@@ -173,5 +173,94 @@ class LadderTest(unittest.TestCase):
         self.assertEqual(len(calls), bench.MAX_PROBES)
 
 
+class RadsecTest(unittest.TestCase):
+    """The RadSec workloads: the generators' command lines, the certificates and the reconnect storm."""
+
+    def generator_commands(self, workload, **kw):
+        started = []
+
+        class Proc:
+            def __init__(self, cmd, **_):
+                started.append(cmd)
+
+            def communicate(self):
+                return "", None
+
+        args = types.SimpleNamespace(secret="testing123", generator_hosts=None, radsec_connections=4,
+                                     radsec_certs="/tmp/certs")
+        stack = types.SimpleNamespace(remote=False, servers=lambda: ["172.28.0.20", "172.28.0.21"])
+        with mock.patch.object(bench, "ARGS", args), mock.patch.object(bench, "STACK", stack), \
+                mock.patch.object(bench, "run", lambda c, **k: None), \
+                mock.patch.object(bench.subprocess, "Popen", Proc):
+            bench.generators(workload, 1000, 30, 2, "image", 1_200_000_000, 10, **kw)
+        return started
+
+    def test_radsec_generators_speak_tls_to_port_2083_with_the_certificates(self):
+        cmd = self.generator_commands("radsec")
+        self.assertEqual(len(cmd), 2)
+        line = " ".join(cmd[0])
+        self.assertIn("-v /tmp/certs:/radsec:ro", line)
+        self.assertIn("--server 172.28.0.20:2083,172.28.0.21:2083", line)
+        self.assertIn("--transport radsec --connections 4", line)
+        self.assertIn("--tls-cert /radsec/client.pem --tls-key /radsec/client.key --tls-ca /radsec/ca.pem", line)
+        self.assertIn("--secret radsec", line, "RFC 6614 section 2.3")
+        self.assertIn("--interim 10s", line)
+        self.assertNotIn("--retry-other-server", line)
+        self.assertNotIn("--reconnect-at", line)
+
+    def test_radsec_access_and_the_storm(self):
+        line = " ".join(self.generator_commands("radsec-access")[0])
+        self.assertIn("--sessions 0 --access-rate 500", line)
+        line = " ".join(self.generator_commands("radsec", connections=16, reconnect_at=30)[0])
+        self.assertIn("--connections 16", line)
+        self.assertIn("--reconnect-at 30s", line)
+
+    def test_udp_generators_are_unchanged(self):
+        line = " ".join(self.generator_commands("accounting")[0])
+        self.assertIn("--server 172.28.0.20:1813,172.28.0.21:1813 --retry-other-server --secret testing123", line)
+        self.assertNotIn("/radsec", line)
+
+    def test_the_reconnect_times_are_combined(self):
+        outputs = ["load: every connection open again after 412 ms\n" + load_line(6000, 6000, 0, 60, 2.0, 900.0),
+                   "load: every connection open again after 1250 ms\n" + load_line(6000, 6000, 0, 60, 2.0, 1200.0)]
+        step = bench.combine(outputs, 200, "radsec", 60)
+        self.assertEqual(step["reconnect_ms"], {"max": 1250, "median": 831, "generators": 2})
+        self.assertNotIn("reconnect_ms", bench.combine([load_line(1, 1, 0, 1, 1.0, 1.0)], 1, "radsec", 1))
+
+    def test_the_storm_runs_at_half_the_ceiling_and_fails_without_reconnect_times(self):
+        calls = []
+
+        def fake(workload, rate, seconds, count, image, first, interim, connections=None, reconnect_at=None):
+            calls.append((workload, rate, seconds, connections, reconnect_at))
+            return [load_line(rate * seconds, rate * seconds, 0, seconds, 2.0, 50.0)]
+
+        args = types.SimpleNamespace(quick=False, duration=60, generators=1, storm_connections=16, interim=10)
+        stack = types.SimpleNamespace(remote=True, servers=lambda: ["a", "b"])
+        with mock.patch.object(bench, "STACK", stack), mock.patch.object(bench, "generators", fake), \
+                mock.patch.object(bench, "log", lambda m: None):
+            step = bench.storm(4000, args, "image")
+            self.assertEqual(calls, [("radsec", 2000, 60, 16, 30)])
+            self.assertEqual(step["connections"], 32)
+            self.assertIn("no generator reported its connections open again", step["problems"])
+            self.assertEqual(bench.storm(0, args, "image"), {"skipped": "no RadSec accounting ceiling"})
+
+    @unittest.skipUnless(subprocess.run(["openssl", "version"], capture_output=True).returncode == 0, "no openssl")
+    def test_throwaway_certificates_chain_to_their_ca(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            bench.certificates(d)
+            for name in ("ca.pem", "server.pem", "server.key", "client.pem", "client.key"):
+                self.assertTrue(os.path.exists(os.path.join(d, name)), name)
+            for name in ("server", "client"):
+                r = subprocess.run(["openssl", "verify", "-CAfile", os.path.join(d, "ca.pem"),
+                                    os.path.join(d, name + ".pem")], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            with open(os.path.join(d, "server.key")) as f:
+                self.assertIn("BEGIN PRIVATE KEY", f.read(), "PKCS#8, as the RADIUS server reads it")
+            text = subprocess.run(["openssl", "x509", "-in", os.path.join(d, "server.pem"), "-noout", "-text"],
+                                  capture_output=True, text=True).stdout
+            self.assertIn("IP Address:172.28.0.20", text)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -102,6 +102,27 @@ class PageTest(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.site, "benchmarks", "runs", os.path.basename(FIXTURE))),
                         "the run is kept for the trend")
 
+    def test_radsec_workloads_and_the_reconnect_storm(self):
+        with open(FIXTURE) as f:
+            run = json.load(f)
+        run["workloads"]["radsec"] = dict(run["workloads"]["accounting"], ceiling_rps=2950.0)
+        run["storm"] = {"target_rps": 1475, "connections": 128, "rps": 1470.0, "problems": [],
+                        "reconnect_ms": {"max": 1830, "median": 940, "generators": 4},
+                        "accounting": {"sent": 88500, "acked": 88500, "failed": 0, "max_ms": 2210.0}}
+        with open(os.path.join(self.results, "bench-20261206T100000Z.json"), "w") as f:
+            json.dump(run, f)
+        page = self.build()
+        self.assertIn("RadSec accounting", page)
+        self.assertIn("2,950/s", page)
+        self.assertIn("RadSec reconnect storm", page)
+        self.assertIn("128 TLS connections closed and opened again at once", page)
+        self.assertIn("1,830<small> ms</small>", page)
+        with open(os.path.join(self.site, "benchmarks", "latest.json")) as f:
+            latest = json.load(f)
+        self.assertEqual(latest["ceilings"]["radsec"], 2950.0)
+        self.assertEqual(latest["storm_reconnect_ms"], 1830)
+        self.assertNotIn("radsec-access", latest["ceilings"], "only what ran")
+
     def test_runs_accumulate_and_the_newest_dedicated_one_is_featured(self):
         self.build()
         run = json.load(open(FIXTURE))

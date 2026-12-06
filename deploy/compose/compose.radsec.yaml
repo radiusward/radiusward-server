@@ -1,0 +1,23 @@
+# Copyright 2026 The radiusward Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# RadSec (RFC 6614) on both RADIUS servers, TLS on port 2083 (server-a) and 2084 (server-b) on this machine. Needs a
+# CA, the servers' certificate and key in $RADSEC_CERTS (ca.pem, server.pem, server.key; PEM, the key PKCS#8 and
+# readable by the container's user); scripts/bench.py creates throwaway ones for the benchmark.
+#   RADSEC_CERTS=/path/to/certs docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.radsec.yaml up -d --wait
+x-radsec-server: &radsec-server
+  command: ["server", "--config", "/etc/radiusward/server.properties",
+            "--config", "/etc/radiusward/nas-clients.properties", "--config", "/etc/radiusward/radsec.properties"]
+services:
+  server-a:
+    <<: *radsec-server
+    volumes:
+      - "./config/radsec.properties:/etc/radiusward/radsec.properties:ro"
+      - "${RADSEC_CERTS:?the directory with ca.pem, server.pem and server.key}:/etc/radiusward/radsec:ro"
+    ports: ["2083:2083"]
+  server-b:
+    <<: *radsec-server
+    volumes:
+      - "./config/radsec.properties:/etc/radiusward/radsec.properties:ro"
+      - "${RADSEC_CERTS:?the directory with ca.pem, server.pem and server.key}:/etc/radiusward/radsec:ro"
+    ports: ["2084:2083"]

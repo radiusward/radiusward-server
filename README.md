@@ -106,7 +106,7 @@ deploy/compose/demo-failover.sh                              # kill -9 the leade
 Released images (public, amd64 and arm64): `ghcr.io/radiusward/radiusward-server:0.1.0` (also `latest`; `edge` follows
 `main`)
 ([docs/operations/docker.md](docs/operations/docker.md)); a `backup` profile in compose runs the continuous backup, and
-`compose.kafka.yaml` adds a Kafka and the Kafka sink plug-in.
+`compose.kafka.yaml` adds a Kafka and the Kafka sink plug-in, `compose.radsec.yaml` RadSec on both RADIUS servers.
 
 ## Kubernetes
 
