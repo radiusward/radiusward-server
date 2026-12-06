@@ -3,7 +3,7 @@
 Design: [ADR 0070](../adr/0070-tacacs-plus.md). Protocol: [RFC 8907](https://www.rfc-editor.org/rfc/rfc8907); over TLS 1.3:
 [RFC 9887](https://www.rfc-editor.org/rfc/rfc9887).
 
-Status: designed and decided (2026-12-06); the preparation P1 and P2 first, then T2. Decisions: all three services (D1), a users-file-style rules file
+Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 next. Decisions: all three services (D1), a users-file-style rules file
 (D2), TLS 1.3 from the start with plain TACACS+ opt-in per device (D3), before the generic JDBC sink (D4), accounting
 as events (D5), devices in the NAS registry (D6).
 
@@ -11,9 +11,9 @@ Each package is its own branch and pull request, with its tests and docs, merged
 
 | | What | Status |
 |---|---|---|
-| P1 | RadSec benchmark: `radclient load --transport radsec\|tcp` (P1a ✅), the RadSec ladders and a reconnect storm in the benchmark harness (P1b) | |
+| P1 | RadSec benchmark: `radclient load --transport radsec\|tcp` (P1a ✅), the RadSec ladders and a reconnect storm in the benchmark harness (P1b ✅) | ✅ |
 | P2 | TLS handshake tasks (certificate checks, OCSP) off the RadSec agent's selector thread | ✅ |
-| P3 | several selector threads in the RadSec agent, if P1's numbers call for it (decided after P1 and P2) | |
+| P3 | several selector threads in the RadSec agent, if P1's numbers call for it | not now (below) |
 | T1 | ADR 0070 and this plan | ✅ |
 | T2 | the TACACS+ codec | |
 | T3 | the TACACS+ agent: TLS 1.3, plain opt-in, devices, connections | |
@@ -40,7 +40,11 @@ before T3, so the TACACS+ agent starts from a measured, non-blocking base.
   on with every other connection and resumes the handshake when its task is done. A test with a deliberately slow OCSP
   responder shows the other connections unaffected.
 - **P3 More selector threads,** spreading connections over several, if P1 shows one thread saturating below the
-  cluster's ceiling or handshakes still piling up after P2.
+  cluster's ceiling or handshakes still piling up after P2. Not now (2026-12-06): on one shared 8-vCPU machine, with
+  each RADIUS server limited to one CPU, RadSec accounting kept pace with UDP at every step up to 16,000/s
+  (15,842/s answered, p99 30 ms, against 16,000/s and 9 ms) at about the same CPU, some 60 % of the server's core;
+  neither reached its ceiling. The weekly benchmark's RadSec ladders and reconnect storm decide again: P3 returns if
+  RadSec falls clearly below UDP or the storm's time grows with the number of connections.
 
 ## T2 The codec
 
