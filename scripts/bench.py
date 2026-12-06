@@ -80,6 +80,35 @@ def compose(*args, profiles=()):
     return run(cmd + list(args))
 
 
+DD_LINE = re.compile(r"^(\d+) bytes .* copied, ([\d.]+) s")
+FSYNC_WRITES = 500
+
+
+def fsync_ms(dd_output):
+    """Milliseconds per synchronous 4 KiB write from dd's summary line, None if there is none."""
+    for line in dd_output.splitlines():
+        m = DD_LINE.match(line.strip())
+        if m and int(m.group(1)) > 0:
+            writes = int(m.group(1)) // 4096
+            return round(float(m.group(2)) * 1000 / writes, 3) if writes else None
+    return None
+
+
+def probe_fsync(image):
+    """How long the disk under Docker's volumes takes to make a small write durable: the cluster waits for this
+    before every Accounting-Response, and shared runners differ in it from run to run. None when it cannot run."""
+    if STACK.remote:
+        return None
+    volume = "radiusward-bench-fsync-probe"
+    run(["docker", "volume", "create", volume])
+    try:
+        r = run(["docker", "run", "--rm", "--user", "0", "-v", f"{volume}:/probe", "--entrypoint", "sh", image, "-c",
+                 f"dd if=/dev/zero of=/probe/f bs=4k count={FSYNC_WRITES} oflag=dsync 2>&1; rm -f /probe/f"])
+        return fsync_ms(r.stdout) if r.returncode == 0 else None
+    finally:
+        run(["docker", "volume", "rm", "-f", volume])
+
+
 def environment(args, image):
     def cmd(c):
         r = run(c)
@@ -104,6 +133,7 @@ def environment(args, image):
         "profile": os.environ.get("RADIUSWARD_PROFILE", "small"),
         "java": next((l for l in java.stderr.splitlines() if "version" in l), ""),
         "cpu_model": cpu.stdout.strip() if cpu.returncode == 0 else "",
+        "fsync_ms": probe_fsync(image),
         "date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
 

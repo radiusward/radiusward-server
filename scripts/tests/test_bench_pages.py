@@ -123,6 +123,25 @@ class PageTest(unittest.TestCase):
         self.assertEqual(latest["storm_reconnect_ms"], 1830)
         self.assertNotIn("radsec-access", latest["ceilings"], "only what ran")
 
+    def test_the_cpu_and_the_fsync_time_explain_a_run(self):
+        with open(FIXTURE) as f:
+            run = json.load(f)
+        run["environment"]["cpu_model"] = "AMD EPYC 9V74 80-Core Processor"
+        run["environment"]["fsync_ms"] = 2.346
+        with open(os.path.join(self.results, "bench-20261207T100000Z.json"), "w") as f:
+            json.dump(run, f)
+        page = self.build()
+        self.assertIn("CPU AMD EPYC 9V74 80-Core Processor · fsync 2.35 ms per 4 KiB write", page)
+        with open(os.path.join(self.site, "benchmarks", "latest.json")) as f:
+            latest = json.load(f)
+        self.assertEqual(latest["cpu_model"], "AMD EPYC 9V74 80-Core Processor")
+        self.assertEqual(latest["fsync_ms"], 2.346)
+
+    def test_a_run_without_them_shows_neither(self):
+        page = self.build()
+        self.assertNotIn("per 4 KiB write", page)
+        self.assertNotIn("· CPU ", page)
+
     def test_runs_accumulate_and_the_newest_dedicated_one_is_featured(self):
         self.build()
         run = json.load(open(FIXTURE))

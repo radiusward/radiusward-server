@@ -324,6 +324,17 @@ def jmh_table(jmh):
             "does</th><th class='num'>Per packet</th><th class='num'>Per second, one core</th><th class='num'>Error</th></tr>" + "".join(rows) + "</table>")
 
 
+def machine_facts(env):
+    """The CPU and the disk's fsync time: shared runners differ in both from run to run, and accounting waits for
+    the fsync before every answer, so they explain a ceiling or a latency that moved without a change."""
+    facts = []
+    if env.get("cpu_model"):
+        facts.append(f'CPU {esc(env["cpu_model"])}')
+    if env.get("fsync_ms") is not None:
+        facts.append(f'fsync {env["fsync_ms"]:.2f} ms per 4 KiB write')
+    return "".join(f"{f} · " for f in facts)
+
+
 def run_section(run):
     env = run["environment"]
     commit = env.get("commit", "")
@@ -332,6 +343,7 @@ def run_section(run):
              f'<p class="muted small">{esc(env.get("date", ""))} · commit '
              f'<a href="https://github.com/radiusward/radiusward-server/commit/{esc(commit)}">{esc(commit[:7])}</a> · '
              f'{esc(env.get("java", ""))} · profile {esc(env.get("profile", ""))} · '
+             + machine_facts(env) +
              f'<a href="{esc(run["_file"])}">raw JSON</a></p>', machine_note(run), kpis(run), memory_note(run)]
     for key, title, what in WORKLOADS:
         w = run.get("workloads", {}).get(key)
@@ -492,6 +504,8 @@ def main():
                "load_limited": {k: lower_bound(newest["workloads"][k]) for k, _, _ in WORKLOADS
                                 if k in newest.get("workloads", {})},
                "storm_reconnect_ms": (newest.get("storm") or {}).get("reconnect_ms", {}).get("max"),
+               "cpu_model": newest["environment"].get("cpu_model") or None,
+               "fsync_ms": newest["environment"].get("fsync_ms"),
                "failover_lost": bool(newest["failover"].get("problems")) if newest.get("failover") else None,
                "runs": len(runs)}
     json.dump(summary, open(os.path.join(bench_dir, "latest.json"), "w"))
