@@ -736,7 +736,8 @@ def main():
     args.reset = not args.external and not args.no_reset
     args.radsec_certs = None
     if any(w in RADSEC_WORKLOADS for w in workloads):
-        args.radsec_certs = os.environ.get("RADSEC_CERTS") or certificates(os.path.join(args.out, "radsec"))
+        # absolute: compose resolves a relative path from deploy/compose, not from here
+        args.radsec_certs = os.path.abspath(os.environ.get("RADSEC_CERTS") or certificates(os.path.join(args.out, "radsec")))
         os.environ["RADSEC_CERTS"] = args.radsec_certs
         EXTRA_FILES.append(RADSEC_FILE)
 
