@@ -49,8 +49,12 @@ final class StreamConnection {
     /** Index in {@link RadsecLink#clients} once the handshake is done and the NAS known; -1 before. */
     int nas = -1;
 
+    /** Its TLS handshake tasks run on {@link #tasks}: neither read nor driven until {@link #resume}. */
+    boolean tasksPending;
+
     private final RadsecPeers peers;
     private final Handshakes handshakes;
+    private final HandshakeTasks tasks;
     private final ByteBuffer appIn;
     private final UnsafeBuffer appView;
     private final ByteBuffer empty = ByteBuffer.allocate(0);
@@ -66,7 +70,8 @@ final class StreamConnection {
             int port,
             AtomicLongArray counters,
             RadsecPeers peers,
-            Handshakes handshakes)
+            Handshakes handshakes,
+            HandshakeTasks tasks)
             throws IOException {
         this.index = index;
         this.generation = generation;
@@ -76,6 +81,7 @@ final class StreamConnection {
         this.counters = counters;
         this.peers = peers;
         this.handshakes = handshakes;
+        this.tasks = tasks;
         this.remote = (InetSocketAddress) channel.getRemoteAddress();
         this.openedAt = now;
         this.lastActivity = now;
@@ -110,6 +116,9 @@ final class StreamConnection {
             flush();
             return true;
         }
+        if (tasksPending) {
+            return true; // not asked for reads meanwhile; what is unread stays on the socket
+        }
         if (!netIn.hasRemaining()) {
             netIn = SslEngines.grow(netIn, engine.getSession().getPacketBufferSize());
         }
@@ -135,8 +144,13 @@ final class StreamConnection {
         while (channel.isOpen()) {
             SSLEngineResult.HandshakeStatus hs = engine.getHandshakeStatus();
             if (hs == SSLEngineResult.HandshakeStatus.NEED_TASK) {
-                SslEngines.runTasks(engine); // certificate checks; OCSP may wait for its timeout (ADR 0033)
-                continue;
+                // certificate checks; OCSP may wait for its timeout (ADR 0033): never on the agent's thread
+                if (!tasks.submit(engine, this)) {
+                    counters.incrementAndGet(RadsecAgent.Counter.HANDSHAKE_POOL_FULL.ordinal());
+                    throw new SSLException("handshake pool full");
+                }
+                tasksPending = true;
+                return true;
             }
             if (hs == SSLEngineResult.HandshakeStatus.NEED_WRAP) {
                 send(empty);
@@ -167,6 +181,27 @@ final class StreamConnection {
             dispatch();
         }
         return true;
+    }
+
+    /**
+     * Its handshake tasks are done: drives the engine on over what was read before, then writes what that produced.
+     *
+     * @return {@code false} if the peer closed TLS
+     */
+    boolean resume(long now) throws IOException {
+        tasksPending = false;
+        lastActivity = now;
+        netIn.flip();
+        boolean open;
+        try {
+            open = progress();
+        } finally {
+            netIn.compact();
+        }
+        if (open) {
+            flush();
+        }
+        return open;
     }
 
     private void established() throws IOException {
@@ -244,8 +279,8 @@ final class StreamConnection {
             netOut.compact();
         }
         if (key.isValid()) {
-            key.interestOps(
-                    netOut.position() > 0 ? SelectionKey.OP_READ | SelectionKey.OP_WRITE : SelectionKey.OP_READ);
+            int ops = tasksPending ? 0 : SelectionKey.OP_READ;
+            key.interestOps(netOut.position() > 0 ? ops | SelectionKey.OP_WRITE : ops);
         }
     }
 

@@ -58,6 +58,7 @@ class RadsecConfigTest {
         assertThat(c.versions()).containsExactly("TLSv1.2", "TLSv1.3");
         assertThat(c.connections()).isEqualTo(256);
         assertThat(c.handshakeTimeout()).isEqualTo(Duration.ofSeconds(10));
+        assertThat(c.handshakeThreads()).isEqualTo(2);
         assertThat(c.idleTimeout()).isZero();
         assertThat(c.clients()).containsOnlyKeys("edge", "core");
         assertThat(new String(c.clients().get("edge").secret(), StandardCharsets.UTF_8))
@@ -76,6 +77,7 @@ class RadsecConfigTest {
             {"radsec.ca", "", "radsec.ca"},
             {"radsec.versions", "TLSv1.1", "radsec.versions"},
             {"radsec.connections", "0", "radsec.connections"},
+            {"radsec.handshake.threads", "0", "radsec.handshake.threads"},
             {"radsec.revocation", "crl", "radsec.crl"},
             {"radsec.key", pki.caPem.toString(), "radsec.key"}
         }) {

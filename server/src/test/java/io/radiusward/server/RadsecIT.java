@@ -125,6 +125,85 @@ class RadsecIT {
                 .contains("radiusward_server_radsec_total{server=\"1\",result=\"connections_accepted\"} 2");
     }
 
+    /**
+     * A slow OCSP responder holds up only the handshake that waits for it: its certificate check runs on a handshake
+     * thread, and the agent's thread goes on answering every other connection meanwhile.
+     */
+    @Test
+    void aSlowOcspResponderDelaysOnlyTheHandshakeWaitingForIt() throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean slow = new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch asked = new java.util.concurrent.CountDownLatch(1);
+        com.sun.net.httpserver.HttpServer ocsp =
+                com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        ocsp.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
+        ocsp.createContext("/", exchange -> {
+            if (slow.get()) {
+                asked.countDown();
+                try {
+                    release.await(20, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            exchange.sendResponseHeaders(500, -1); // no answer: soft fail lets the handshake through
+            exchange.close();
+        });
+        ocsp.start();
+        try {
+            int port = start(Map.of(
+                    "radsec.revocation", "ocsp",
+                    "radsec.ocsp.url", "http://127.0.0.1:" + ocsp.getAddress().getPort() + "/",
+                    "radsec.ocsp.timeout", "15s",
+                    "radsec.revocation.soft.fail", "true",
+                    "radsec.handshake.timeout", "30s"));
+            try (RadsecClient first = connect(port, "nas-1", "TLSv1.3")) {
+                // TLS 1.3: the client is done before the server has checked its certificate; an answer means it has
+                byte[] hello = AuthAgentTest.accessRequest(200, "arctangent", true, false, RADSEC);
+                first.send(hello);
+                AuthAgentTest.assertSignedReplyTo(first.receive(), hello, RadiusCode.ACCESS_ACCEPT, RADSEC);
+                slow.set(true);
+                java.util.concurrent.CompletableFuture<RadsecClient> second =
+                        java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                            try {
+                                return connect(port, "nas-2", "TLSv1.3");
+                            } catch (Exception e) {
+                                throw new java.util.concurrent.CompletionException(e);
+                            }
+                        });
+                assertThat(asked.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                        .as("the second handshake asks the responder")
+                        .isTrue();
+                RadsecAgent agent = radiusServer.radsecAgent();
+                assertThat(agent.handshakesWaiting()).isEqualTo(1);
+
+                for (int id = 0; id < 20; id++) {
+                    long sentAt = System.nanoTime();
+                    byte[] request = AuthAgentTest.accessRequest(id, "arctangent", true, false, RADSEC);
+                    first.send(request);
+                    AuthAgentTest.assertSignedReplyTo(first.receive(), request, RadiusCode.ACCESS_ACCEPT, RADSEC);
+                    assertThat(Duration.ofNanos(System.nanoTime() - sentAt))
+                            .as("answered while the other handshake waits for OCSP")
+                            .isLessThan(Duration.ofSeconds(2));
+                }
+                assertThat(agent.handshakesWaiting())
+                        .as("the second handshake still waits for OCSP")
+                        .isEqualTo(1);
+
+                release.countDown();
+                try (RadsecClient late = second.get(20, java.util.concurrent.TimeUnit.SECONDS)) {
+                    byte[] request = AuthAgentTest.accessRequest(99, "arctangent", true, false, RADSEC);
+                    late.send(request);
+                    AuthAgentTest.assertSignedReplyTo(late.receive(), request, RadiusCode.ACCESS_ACCEPT, RADSEC);
+                }
+                assertThat(agent.handshakesWaiting()).isZero();
+            }
+        } finally {
+            release.countDown();
+            ocsp.stop(0);
+        }
+    }
+
     @Test
     void manyRequestsInFlightOnOneConnection() throws Exception {
         int port = start(Map.of());

@@ -25,6 +25,8 @@ import java.util.TreeMap;
  * @param versions enabled TLS versions ({@code radsec.versions})
  * @param connections connections held at once ({@code radsec.connections}); more are closed right after accepting
  * @param handshakeTimeout a connection that has not completed its handshake by then is closed
+ * @param handshakeThreads threads running the TLS and DTLS handshake tasks, certificate checks and OCSP
+ *     ({@code radsec.handshake.threads}), off the agent's selector thread
  * @param idleTimeout a connection without traffic for this long is closed; zero = never
  * @param clients the NAS entries allowed over RadSec, by name
  * @param tcp whether the TCP listener runs ({@code radsec.enabled})
@@ -39,6 +41,7 @@ public record RadsecConfig(
         List<String> versions,
         int connections,
         Duration handshakeTimeout,
+        int handshakeThreads,
         Duration idleTimeout,
         Map<String, Client> clients,
         boolean tcp,
@@ -59,6 +62,7 @@ public record RadsecConfig(
             List.of(),
             0,
             Duration.ZERO,
+            1,
             Duration.ZERO,
             Map.of(),
             false,
@@ -139,6 +143,7 @@ public record RadsecConfig(
                             List.of(),
                             connections(config),
                             config.duration("radsec.handshake.timeout", Duration.ofSeconds(10)),
+                            handshakeThreads(config),
                             config.duration("radsec.idle.timeout", Duration.ZERO),
                             Map.of(),
                             false,
@@ -199,11 +204,20 @@ public record RadsecConfig(
                 List.copyOf(versions),
                 connections,
                 config.duration("radsec.handshake.timeout", Duration.ofSeconds(10)),
+                handshakeThreads(config),
                 config.duration("radsec.idle.timeout", Duration.ZERO),
                 clients,
                 tcp,
                 dtls,
                 plain);
+    }
+
+    private static int handshakeThreads(Config config) {
+        int threads = config.integer("radsec.handshake.threads", 2);
+        if (threads < 1) {
+            throw new ConfigException("radsec.handshake.threads: at least 1");
+        }
+        return threads;
     }
 
     private static int connections(Config config) {

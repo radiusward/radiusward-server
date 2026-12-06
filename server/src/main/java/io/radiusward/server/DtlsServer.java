@@ -49,6 +49,7 @@ final class DtlsServer {
     private final Association[] associations;
     private final int[] generations;
     private final Map<InetSocketAddress, Association> byAddress = new HashMap<>();
+    private final HandshakeTasks tasks;
     private final AtomicLongArray counts = new AtomicLongArray(Counter.values().length);
     private final ByteBuffer reply = ByteBuffer.allocate(RadiusPacket.MAX_LENGTH);
     private final ByteBuffer empty = ByteBuffer.allocate(0);
@@ -70,8 +71,10 @@ final class DtlsServer {
             RadsecPeers peers,
             Map<String, Integer> dtlsIndex,
             AtomicIntegerArray connectedNas,
-            int routeOffset) {
+            int routeOffset,
+            HandshakeTasks tasks) {
         this.config = config;
+        this.tasks = tasks;
         this.registry = registry;
         this.peers = peers;
         this.dtlsIndex = Map.copyOf(dtlsIndex);
@@ -100,6 +103,10 @@ final class DtlsServer {
         long nextRetransmit;
         long retransmitInterval;
         int nas = -1;
+        /** Its handshake tasks run on the handshake threads; datagrams meanwhile are dropped (the NAS retransmits). */
+        boolean tasksPending;
+        /** The rest of the datagram that was being read when the tasks started. */
+        ByteBuffer rest;
 
         Association(int index, int generation, SSLEngine engine, InetSocketAddress remote, long now, long retransmit) {
             this.index = index;
@@ -163,6 +170,9 @@ final class DtlsServer {
                         continue;
                     }
                 }
+                if (a.tasksPending) {
+                    continue;
+                }
                 a.lastActivity = now;
                 progress(a, datagramIn);
             } catch (IOException | RuntimeException e) {
@@ -170,13 +180,43 @@ final class DtlsServer {
                     LOG.debug("DTLS ClientHello from {} not taken: {}", from, e.toString());
                     continue;
                 }
-                if (a.nas < 0 && !(e instanceof RadsecPeers.Refused)) {
-                    counts.incrementAndGet(Counter.HANDSHAKES_FAILED.ordinal());
-                    LOG.debug("DTLS handshake with {} failed: {}", from, e.getMessage());
-                }
-                close(a);
+                failed(a, e);
             }
         }
+    }
+
+    private void failed(Association a, Exception e) {
+        if (a.nas < 0 && !(e instanceof RadsecPeers.Refused)) {
+            counts.incrementAndGet(Counter.HANDSHAKES_FAILED.ordinal());
+            LOG.debug("DTLS handshake with {} failed: {}", a.remote, e.getMessage());
+        }
+        close(a);
+    }
+
+    /** An association's handshake tasks are done ({@link HandshakeTasks#poll}): driven on over the rest of its datagram. */
+    void resume(Object waiting, long time) {
+        if (!(waiting instanceof Association a) || associations[a.index] != a) {
+            return; // closed meanwhile
+        }
+        now = time;
+        a.tasksPending = false;
+        ByteBuffer in = a.rest == null ? empty : a.rest;
+        a.rest = null;
+        try {
+            progress(a, in);
+        } catch (IOException | RuntimeException e) {
+            failed(a, e);
+        }
+    }
+
+    /** Hands the engine's tasks to the handshake threads, keeping what is left of the datagram. */
+    private void startTasks(Association a, ByteBuffer in) throws IOException {
+        if (!tasks.submit(a.engine, a)) {
+            counts.incrementAndGet(Counter.HANDSHAKE_POOL_FULL.ordinal());
+            throw new javax.net.ssl.SSLException("handshake pool full");
+        }
+        a.tasksPending = true;
+        a.rest = in.hasRemaining() ? ByteBuffer.allocate(in.remaining()).put(in).flip() : null;
     }
 
     /**
@@ -241,8 +281,8 @@ final class DtlsServer {
         while (true) {
             SSLEngineResult.HandshakeStatus hs = a.engine.getHandshakeStatus();
             if (hs == SSLEngineResult.HandshakeStatus.NEED_TASK) {
-                SslEngines.runTasks(a.engine);
-                continue;
+                startTasks(a, in); // certificate checks and OCSP: never on the agent's thread
+                return;
             }
             if (hs == SSLEngineResult.HandshakeStatus.NEED_WRAP) {
                 wrap(a, empty);
@@ -329,7 +369,8 @@ final class DtlsServer {
                 wrap(a, empty); // the JDK sends its last flight again when wrapping while it waits for the peer
                 SSLEngineResult.HandshakeStatus hs = a.engine.getHandshakeStatus();
                 if (hs == SSLEngineResult.HandshakeStatus.NEED_TASK) {
-                    SslEngines.runTasks(a.engine);
+                    startTasks(a, empty);
+                    return;
                 }
             } while (a.engine.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.NEED_WRAP);
         } catch (IOException | RuntimeException e) {
@@ -393,7 +434,9 @@ final class DtlsServer {
             if ((a.nas < 0 && now - a.openedAt > handshakeTimeout) || (idle > 0 && now - a.lastActivity > idle)) {
                 counts.incrementAndGet(Counter.TIMED_OUT.ordinal());
                 close(a);
-            } else if (now - a.nextRetransmit >= 0 && a.engine.getHandshakeStatus() != NOT_HANDSHAKING) {
+            } else if (!a.tasksPending
+                    && now - a.nextRetransmit >= 0
+                    && a.engine.getHandshakeStatus() != NOT_HANDSHAKING) {
                 retransmit(a);
             }
         }
