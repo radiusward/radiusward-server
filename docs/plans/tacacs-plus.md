@@ -1,22 +1,115 @@
 # Plan: TACACS+
 
-Design: [ADR 0070](../adr/0070-tacacs-plus.md) (proposed). Protocol: [RFC 8907](https://www.rfc-editor.org/rfc/rfc8907),
-over TLS 1.3: [RFC 9887](https://www.rfc-editor.org/rfc/rfc9887).
+Design: [ADR 0070](../adr/0070-tacacs-plus.md). Protocol: [RFC 8907](https://www.rfc-editor.org/rfc/rfc8907); over TLS 1.3:
+[RFC 9887](https://www.rfc-editor.org/rfc/rfc9887).
 
-Status: designed (2026-12-06); waiting for decisions D1–D6 of the ADR. No code before them.
+Status: designed and decided (2026-12-06); T2 next. Decisions: all three services (D1), a users-file-style rules file
+(D2), TLS 1.3 from the start with plain TACACS+ opt-in per device (D3), before the generic JDBC sink (D4), accounting
+as events (D5), devices in the NAS registry (D6).
 
-Each package is its own branch and pull request, merged when every test passes. The order assumes D1 (all three
-services) and D3 (TLS from the start); other answers change T5 and T3.
+Each package is its own branch and pull request, with its tests and docs, merged when every test passes.
 
 | | What | Status |
 |---|---|---|
 | T1 | ADR 0070 and this plan | ✅ |
-| T2 | the TACACS+ codec: header, obfuscation pad, the bodies of authentication, authorization and accounting; zero allocation, status codes for bad input, a fuzz test, `HotPathAllocationIT` | |
-| T3 | the TACACS+ agent in the RADIUS server: TLS 1.3 (RFC 9887, port 300) and, per device and opt-in, plain TACACS+ (port 49); device entries in the NAS registry; single-connection mode; metrics | |
-| T4 | authentication: PAP and the ASCII login (GETUSER, GETPASS), CHAP, MS-CHAPv1/v2, from the identity stores and verifiers; the reject delay; a TACACS+ client in `radiusward-client` and `radclient tacacs` | |
-| T5 | authorization: the rule model (device groups, command sets, privilege levels, permit/deny; D2) and its evaluation; reload on `SIGHUP` | |
-| T6 | accounting through the cluster: the log command, the state-machine rule behind a new state version, deduplication by device, `task_id` and record type, the REPLY after the commit | |
-| T7 | export: the new record type in `export-api` (D5), the PostgreSQL, file and Kafka sinks; `verify-export` for TACACS+ records | |
-| T8 | embedded radiusward and the JUnit extension: TACACS+ in tests, as for RADIUS | |
-| T9 | interop against an independent TACACS+ client in a test image; a fault-injection scenario (leader killed under TACACS+ accounting load); dashboards and alerts | |
-| T10 | the Helm chart, Compose and systemd; configuration and operations docs; the website's TACACS+ pages | |
+| T2 | the TACACS+ codec | |
+| T3 | the TACACS+ agent: TLS 1.3, plain opt-in, devices, connections | |
+| T4 | authentication, and the TACACS+ client for tests | |
+| T5 | command authorization: the rules file and its evaluation | |
+| T6 | accounting through the cluster | |
+| T7 | export of TACACS+ records to the sinks | |
+| T8 | embedded radiusward and the JUnit extension | |
+| T9 | interop, fault injection, dashboards | |
+| T10 | deployment and documentation | |
+
+## T2 The codec
+
+- Flyweights over `DirectBuffer` for the 12-byte header (version, type, sequence number, flags, session id, length)
+  and the bodies: authentication START, REPLY and CONTINUE; authorization REQUEST and RESPONSE; accounting REQUEST and
+  REPLY, with their argument lists (`name=value` mandatory, `name*value` optional).
+- The obfuscation pad of plain TACACS+ (MD5 over session id, key, version, sequence number and the previous block),
+  applied in place without allocating; skipped for TLS (RFC 9887).
+- Checks that return status codes, never throw: version, sequence numbers (odd from the client), lengths against the
+  buffer and a configured maximum, argument counts and lengths.
+- Encoders for the server's replies.
+- Tests: every packet type against RFC 8907's layouts, the pad against known vectors, a jqwik fuzz test, a JMH
+  benchmark, and `HotPathAllocationIT` extended to the decoder.
+
+## T3 The agent
+
+- `TacacsAgent` in the RADIUS server, built like `RadsecAgent`: one thread, a non-blocking selector, the JDK's
+  `SSLEngine`.
+- Listeners: TLS 1.3 on port 300 with client certificates required, the certificate matched to a NAS entry; plain
+  TACACS+ on port 49 only when a NAS entry has a TACACS+ key (D3, D6).
+- NAS entries gain `tacacs.key` or `tacacs.tls.identity`; the device is known from its address and certificate, as for
+  RadSec.
+- Connections: a table of sessions per connection, single-connection mode when both sides ask for it, sequence numbers
+  tracked per session, idle and session timeouts, limits per device and in total.
+- Never blocks: full rings drop the request, a peer that does not read its replies is disconnected, a malformed packet
+  closes the connection.
+- Configuration `tacacs.*` (documented in `docs/configuration.md`); metrics `radiusward_tacacs_*` (connections,
+  requests by service and result, drops).
+- Tests: the agent against a raw TLS and plain test client, connection limits, timeouts, malformed packets.
+
+## T4 Authentication
+
+- PAP, CHAP, MS-CHAPv1 and MS-CHAPv2, from the identity stores and credential verifiers RADIUS uses (Active Directory
+  over Netlogon included), with the MS-CHAP code of `radiusward-eap`.
+- The interactive ASCII login: GETUSER and GETPASS prompts, CONTINUE rounds, abort, kept per session on its connection.
+- `enable` (the privilege-raising login) against its own credential.
+- The check items that apply (expiry, login times), the reject delay of ADR 0057, entries in the authentication log
+  (ADR 0058).
+- `TacacsClient` in `radiusward-client`: every method, TLS and plain; `radclient tacacs login|author|acct`.
+- Tests: each method against the stores, wrong passwords and delays, the ASCII flow step by step.
+
+## T5 Command authorization
+
+- A rules file in the style of the users file (D2): device groups (by NAS entry or NAS group), user groups (from the
+  identity stores' groups), command sets with patterns over `cmd` and `cmd-arg`, privilege levels, permit or deny, and
+  the attributes a shell session gets (`priv-lvl`, `timeout`).
+- Evaluation per request: mandatory and optional arguments as RFC 8907 defines them, first match wins, deny by
+  default, the reason in the authorization log.
+- Reload on `SIGHUP`, like the other configuration; a dry run (`radiusward admin tacacs-check`) that says which rule
+  decides a given user, device and command.
+- Tests: the rule format, the evaluation, property tests over generated rules.
+
+## T6 Accounting through the cluster
+
+- A new command in the replicated log (SBE): the device, `task_id`, START/STOP/WATCHDOG, user, port, remote address,
+  time and the arguments.
+- Applied by a new state-machine rule behind state version 9 (`atLeast(9)`, ADR 0005), activated once every member runs
+  it: deduplicated by device, `task_id` and record type, kept as events (D5), the duplicate keys purged like the
+  RADIUS exact keys.
+- The REPLY goes out only after the commit; without a majority the request stays unanswered (the ACK boundary).
+- Tests: the state machine, determinism (`DeterminismRulesTest`), retransmissions after a reconnect, an e2e test
+  across a leader failover.
+
+## T7 Export
+
+- `export-api`: a TACACS+ record and its list in `Batch`, with the existing constructor kept so current sinks compile
+  unchanged; `ExportJson` gets its JSON record.
+- The PostgreSQL sink: a `tacacs_accounting` table (a new migration); the file sink: `{"type":"tacacs",…}` lines; the
+  Kafka sink: a `radiusward.tacacs` topic.
+- `verify-export` for TACACS+ records against an acknowledgement log (`radclient tacacs load --ack-log`).
+- Tests: each sink's insert-if-absent for the new records, as the sink guide asks.
+
+## T8 Embedded radiusward and JUnit
+
+- `EmbeddedRadiusward.builder().tacacs(...)`: the agent with a throwaway CA for TLS, users and rules in code.
+- `@Radiusward(tacacs = …)` and a `TacacsClient` as a test parameter.
+- Tests: a developer's login, command authorization and accounting from a JUnit test.
+
+## T9 Interop, fault injection, dashboards
+
+- An interop test against an independent TACACS+ client in a test image: authentication, authorization and accounting
+  over TLS and plain.
+- A fault-injection scenario: the leader killed under TACACS+ accounting load, every acknowledged record in the
+  replicated state and the export.
+- Dashboard panels and alert rules for the TACACS+ metrics, synced into the Helm chart.
+
+## T10 Deployment and documentation
+
+- The Helm chart (ports 300 and 49 per RADIUS server, `server.tacacs.*`), Compose (a TACACS+ example), the systemd
+  units.
+- `docs/tacacs.md` for operators: devices, TLS, the rules file, accounting, security of plain TACACS+.
+- The README, the roadmap and the website's TACACS+ pages.

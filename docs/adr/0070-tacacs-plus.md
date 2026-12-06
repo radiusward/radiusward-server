@@ -1,6 +1,6 @@
 # ADR 0070: TACACS+ for device administration
 
-Status: Proposed (2026-12-06); decisions D1–D6 below are open. Plan: [plans/tacacs-plus.md](../plans/tacacs-plus.md).
+Status: Accepted (2026-12-06), with decisions D1–D6 below. Plan: [plans/tacacs-plus.md](../plans/tacacs-plus.md).
 
 ## Context
 Network teams run two AAA protocols. RADIUS lets users and devices onto the network; TACACS+ ([RFC 8907](https://www.rfc-editor.org/rfc/rfc8907))
@@ -21,7 +21,7 @@ ADR 0045), identity stores and credential verifiers (ADR 0021, ADR 0025) with Ac
 policy model of check and reply items and groups, accounting acknowledged only after a majority commit, and export to
 sinks. The accounting part fits best: a command audit trail is exactly the data that must not be lost or altered.
 
-## Decision (proposed)
+## Decision
 - **Where:** a TACACS+ agent in the RADIUS server process, built like `RadsecAgent`: one thread, a non-blocking
   selector, the JDK's `SSLEngine` per TLS connection, never blocking, a peer that does not read its replies
   disconnected, a malformed packet closing the connection. Authentication and authorization are decided on the
@@ -57,13 +57,14 @@ sinks. The accounting part fits best: a command audit trail is exactly the data 
 - An addition to the public `export-api` and to the built-in sinks for the new record type.
 - Documentation and the website gain a TACACS+ section; the project's name stays.
 
-## Open decisions
-- **D1 Scope:** all three services in the first release (recommended), or authentication and accounting first.
-- **D2 Authorization rules:** a rules file in the style of the users file (recommended: one format operators already
-  know from radiusward), a format modelled on what network teams know from other TACACS+ servers, or SQL tables.
-- **D3 Transport:** TLS 1.3 from the start, plain TACACS+ only per device and opt-in (recommended), or plain first.
-- **D4 Priority:** before or after the generic JDBC sink (Phase 3b) and Maven Central (E7).
-- **D5 Accounting records:** command and session records as events only (recommended for the start), or also a
-  session view (who was logged in to which device when), like RADIUS sessions.
-- **D6 Devices:** the existing NAS entries with a TACACS+ key or TLS identity (recommended: many devices speak both),
-  or a separate device list.
+## Decisions (2026-12-06)
+- **D1 Scope:** all three services — authentication, command authorization and accounting — in the first release.
+- **D2 Authorization rules:** a rules file in the style of the users file, one format operators already know from
+  radiusward.
+- **D3 Transport:** TACACS+ over TLS 1.3 (RFC 9887) from the start; plain TACACS+ only for a device entry that has a
+  key, opt-in, documented as for a management network.
+- **D4 Priority:** TACACS+ next, before the generic JDBC sink; Maven Central (E7) whenever its prerequisites are in
+  place, independently.
+- **D5 Accounting records:** command and session records as events; a session view (who was logged in to which
+  device when) may follow.
+- **D6 Devices:** the existing NAS entries, extended with a TACACS+ key or a TLS identity.
