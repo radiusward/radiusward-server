@@ -21,9 +21,12 @@ import java.util.function.IntPredicate;
 import org.agrona.concurrent.UnsafeBuffer;
 
 /**
- * The UDP side of a load generator, as a NAS does it: requests over several ports (256 identifiers each), answers
- * matched by port and identifier and checked with the secret, the identical datagram sent again on a timeout and
- * given up after the retries. The generators decide what to send and what an answer counts as.
+ * The network side of a load generator, as a NAS does it. Over UDP: requests over several ports (256 identifiers each),
+ * answers matched by port and identifier and checked with the secret, the identical datagram sent again on a timeout
+ * and given up after the retries. Over a stream ({@link Transport}: plain TCP or RadSec): long-lived connections to each
+ * server (256 identifiers each); a request is not sent again on its connection (RFC 6613 §2.6.1), so a timeout gives it
+ * up, while requests in flight on a connection that closed go out again once it is open. The generators decide what to
+ * send and what an answer counts as.
  */
 final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoCloseable {
 
@@ -64,6 +67,7 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
 
     private final Selector selector;
     private final List<RequestPort<R>> ports = new ArrayList<>();
+    private final List<StreamLink<R>> links = new ArrayList<>();
     private final List<InetSocketAddress> servers;
     private final byte[] secret;
     private final long timeoutNanos;
@@ -80,6 +84,8 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
     private long unmatched;
     private long sendStalls;
     private long sendDropped;
+    private long reconnectedAt;
+    private long reconnectNanos = -1;
 
     /**
      * @param retryOtherServer a retransmission goes to the next server
@@ -87,6 +93,24 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
      */
     RequestPorts(
             int count,
+            List<InetSocketAddress> servers,
+            byte[] secret,
+            Duration timeout,
+            int retries,
+            boolean retryOtherServer,
+            IntPredicate answerCode,
+            Random random,
+            IntFunction<R[]> array)
+            throws IOException {
+        this(count, Transport.UDP, servers, secret, timeout, retries, retryOtherServer, answerCode, random, array);
+    }
+
+    /**
+     * @param count UDP ports (UDP only; a stream transport opens {@link Transport#connections} per server instead)
+     */
+    RequestPorts(
+            int count,
+            Transport transport,
             List<InetSocketAddress> servers,
             byte[] secret,
             Duration timeout,
@@ -105,8 +129,18 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
         this.random = random;
         this.selector = Selector.open();
         try {
-            for (int i = 0; i < count; i++) {
-                ports.add(new RequestPort<>(selector, RequestPort.localAddress(servers), array));
+            if (transport.stream()) {
+                for (int s = 0; s < servers.size(); s++) {
+                    for (int c = 0; c < transport.connections(); c++) {
+                        StreamLink<R> link = new StreamLink<>(s, servers.get(s), transport.tls(), array);
+                        link.connect(selector);
+                        links.add(link);
+                    }
+                }
+            } else {
+                for (int i = 0; i < count; i++) {
+                    ports.add(new RequestPort<>(selector, RequestPort.localAddress(servers), array));
+                }
             }
         } catch (IOException | RuntimeException e) {
             close();
@@ -121,6 +155,11 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
 
     /** Whether a request can be sent now: a port has an identifier free. */
     boolean hasFree() {
+        for (StreamLink<R> l : links) {
+            if (!l.freeIds.isEmpty()) {
+                return true;
+            }
+        }
         for (RequestPort<R> p : ports) {
             if (!p.freeIds.isEmpty()) {
                 return true;
@@ -135,6 +174,10 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
 
     /** Sends {@code r} to its server from a port with a free identifier ({@link #hasFree} first). */
     void send(R r, long now, Encoder<R> encoder) throws IOException {
+        if (!links.isEmpty()) {
+            sendOnLink(r, now, encoder);
+            return;
+        }
         RequestPort<R> port = null;
         int base = random.nextInt(ports.size());
         for (int i = 0; i < ports.size() && port == null; i++) {
@@ -157,17 +200,60 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
         inFlight++;
     }
 
+    /** On a link of the request's server with an identifier free, or else of any server. */
+    private void sendOnLink(R r, long now, Encoder<R> encoder) throws IOException {
+        StreamLink<R> link = null;
+        int base = random.nextInt(links.size());
+        for (int pass = 0; pass < 2 && link == null; pass++) {
+            for (int i = 0; i < links.size() && link == null; i++) {
+                StreamLink<R> candidate = links.get((base + i) % links.size());
+                if (!candidate.freeIds.isEmpty() && (pass == 1 || candidate.server == r.server)) {
+                    link = candidate;
+                }
+            }
+        }
+        if (link == null) {
+            throw new IllegalStateException("no identifier free: ask hasFree() first");
+        }
+        int id = link.freeIds.poll();
+        r.identifier = id;
+        r.server = link.server;
+        r.bytes = encoder.encode(r, id);
+        link.inFlight[id] = r;
+        r.firstSentNanos = now;
+        r.attempts = 1;
+        r.deadlineNanos = now + timeoutNanos;
+        link.write(r.bytes);
+        inFlight++;
+    }
+
     /** Waits up to a millisecond for answers; each authentic one is handed over with its latency. */
     void receive(Answered<R> answered) throws IOException {
         selector.select(1);
         for (SelectionKey key : selector.selectedKeys()) {
+            if (key.attachment() instanceof StreamLink<?> l) {
+                @SuppressWarnings("unchecked")
+                StreamLink<R> link = (StreamLink<R>) l;
+                try {
+                    link.ready((from, buffer, length) -> {
+                        R r = match(link.inFlight, link.freeIds, buffer.array(), buffer.position(), length);
+                        if (r != null) {
+                            inFlight--;
+                            answered.answered(r, answer, (System.nanoTime() - r.firstSentNanos) / 1000);
+                        }
+                    });
+                } catch (IOException e) {
+                    reopen(link); // the server dropped it: a NAS connects again and resends
+                }
+                continue;
+            }
             RequestPort<R> port = RequestPort.<R>of(key);
             while (true) {
                 receive.clear();
                 if (port.channel.receive(receive) == null) {
                     break;
                 }
-                R r = match(port, receive.position());
+                R r = match(port.inFlight, port.freeIds, receive.array(), 0, receive.position());
                 if (r != null) {
                     inFlight--;
                     answered.answered(r, answer, (System.nanoTime() - r.firstSentNanos) / 1000);
@@ -177,21 +263,66 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
         selector.selectedKeys().clear();
     }
 
-    private R match(RequestPort<R> port, int length) {
-        if (answer.wrap(new UnsafeBuffer(receive.array(), 0, length), 0, length) != DecodeStatus.OK
+    private R match(R[] inFlight, java.util.ArrayDeque<Integer> freeIds, byte[] bytes, int offset, int length) {
+        if (answer.wrap(new UnsafeBuffer(bytes, offset, length), 0, length) != DecodeStatus.OK
                 || !answerCode.test(answer.code())) {
             unmatched++;
             return null;
         }
         int id = answer.identifier();
-        R r = port.inFlight[id];
+        R r = inFlight[id];
         if (r == null || !authenticator.verifyResponse(answer, new UnsafeBuffer(r.bytes), 4, secret)) {
             unmatched++;
             return null;
         }
-        port.inFlight[id] = null;
-        port.freeIds.add(id);
+        inFlight[id] = null;
+        freeIds.add(id);
         return r;
+    }
+
+    /**
+     * Closes every stream and connects it again at once, as after a RADIUS server restart: the reconnect storm. Requests
+     * in flight go out again once their stream is open; {@link #reconnectNanos} tells how long until every stream was.
+     */
+    void reconnectAll() throws IOException {
+        reconnectedAt = System.nanoTime();
+        reconnectNanos = -1;
+        for (StreamLink<R> link : links) {
+            link.close();
+        }
+        for (StreamLink<R> link : links) {
+            reopen(link);
+        }
+    }
+
+    /** How long the last {@link #reconnectAll} took until every stream was open again, -1 while it lasts or before. */
+    long reconnectNanos() {
+        if (reconnectedAt != 0 && reconnectNanos < 0) {
+            long last = 0;
+            for (StreamLink<R> link : links) {
+                if (link.state() != StreamLink.State.OPEN || link.openedNanos() < reconnectedAt) {
+                    return -1;
+                }
+                last = Math.max(last, link.openedNanos());
+            }
+            reconnectNanos = last - reconnectedAt;
+        }
+        return reconnectNanos;
+    }
+
+    /** Connects a stream again and queues its requests in flight, to go out once it is open. */
+    private void reopen(StreamLink<R> link) throws IOException {
+        link.close();
+        link.connect(selector);
+        long now = System.nanoTime();
+        for (R r : link.inFlight) {
+            if (r != null) {
+                r.attempts++;
+                r.deadlineNanos = now + timeoutNanos;
+                link.write(r.bytes);
+                retransmissions++;
+            }
+        }
     }
 
     /**
@@ -203,6 +334,20 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
             return;
         }
         nextTimeoutScan = now + TIMEOUT_SCAN_NANOS;
+        for (StreamLink<R> link : links) {
+            if (link.state() != StreamLink.State.OPEN) {
+                continue; // its requests wait for it to open; a reconnect storm is measured, not counted as losses
+            }
+            for (int id = 0; id < RequestPort.IDS; id++) {
+                R r = link.inFlight[id];
+                if (r != null && now > r.deadlineNanos) {
+                    link.inFlight[id] = null; // not sent again on the same connection (RFC 6613 §2.6.1)
+                    link.freeIds.add(id);
+                    inFlight--;
+                    gaveUp.gaveUp(r);
+                }
+            }
+        }
         for (RequestPort<R> port : ports) {
             for (int id = 0; id < RequestPort.IDS; id++) {
                 R r = port.inFlight[id];
@@ -264,6 +409,9 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
 
     @Override
     public void close() throws IOException {
+        for (StreamLink<R> link : links) {
+            link.close();
+        }
         for (RequestPort<R> port : ports) {
             port.channel.close();
         }

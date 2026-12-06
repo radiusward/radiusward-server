@@ -56,7 +56,9 @@ public final class LoadGenerator {
             boolean stopAtEnd,
             Path ackLog,
             int firstSession,
-            boolean sharedSessionIds) {
+            boolean sharedSessionIds,
+            Transport transport,
+            Duration reconnectAt) {
 
         /** Settings for these servers and shared secret, every other value at its default. */
         public static Builder builder(List<InetSocketAddress> servers, byte[] secret) {
@@ -78,6 +80,8 @@ public final class LoadGenerator {
             private Path ackLog = null;
             private int firstSession = 0;
             private boolean sharedSessionIds = false;
+            private Transport transport = Transport.UDP;
+            private Duration reconnectAt = null;
 
             private Builder(List<InetSocketAddress> servers, byte[] secret) {
                 this.servers = servers;
@@ -156,6 +160,18 @@ public final class LoadGenerator {
                 return this;
             }
 
+            /** UDP, plain TCP or RadSec; default UDP. */
+            public Builder transport(Transport transport) {
+                this.transport = transport;
+                return this;
+            }
+
+            /** Streams only: close and reopen every connection this long after the start ({@code null}: never). */
+            public Builder reconnectAt(Duration reconnectAt) {
+                this.reconnectAt = reconnectAt;
+                return this;
+            }
+
             public Settings build() {
                 return new Settings(
                         servers,
@@ -171,7 +187,9 @@ public final class LoadGenerator {
                         stopAtEnd,
                         ackLog,
                         firstSession,
-                        sharedSessionIds);
+                        sharedSessionIds,
+                        transport,
+                        reconnectAt);
             }
         }
     }
@@ -231,6 +249,7 @@ public final class LoadGenerator {
         }
 
         long sent = 0;
+        long reconnectReported = -1;
         int nextServer = 0;
         long nextSendAt = start;
         long retransmissions;
@@ -243,6 +262,7 @@ public final class LoadGenerator {
                         : Files.newBufferedWriter(settings.ackLog(), StandardCharsets.UTF_8);
                 RequestPorts<Request> ports = new RequestPorts<>(
                         RequestPorts.portsFor(settings.rate(), settings.timeout(), 2),
+                        settings.transport(),
                         settings.servers(),
                         settings.secret(),
                         settings.timeout(),
@@ -255,8 +275,20 @@ public final class LoadGenerator {
                 log.write("session_id,status,session_time,acked,attempts,latency_ms,nas_identifier\n");
             }
             boolean stopping = false;
+            long reconnectDue = settings.reconnectAt() == null || !settings.transport().stream()
+                    ? Long.MAX_VALUE
+                    : start + settings.reconnectAt().toNanos();
             while (true) {
                 long now = System.nanoTime();
+                if (now >= reconnectDue) {
+                    reconnectDue = Long.MAX_VALUE;
+                    out.printf("load: reconnecting every connection at %.1fs%n", (now - start) / 1e9);
+                    ports.reconnectAll();
+                }
+                if (reconnectReported < 0 && ports.reconnectNanos() >= 0) {
+                    reconnectReported = ports.reconnectNanos();
+                    out.printf("load: every connection open again after %.0f ms%n", reconnectReported / 1e6);
+                }
                 if (!stopping && now >= end) {
                     stopping = true;
                     if (settings.stopAtEnd()) {

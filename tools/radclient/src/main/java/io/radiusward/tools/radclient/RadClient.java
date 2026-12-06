@@ -249,11 +249,13 @@ public final class RadClient {
     }
 
     private int load(Options o) throws IOException {
+        Transport transport = transport(o);
+        int defaultPort = transport.kind() == Transport.Kind.RADSEC ? 2083 : 1813;
         List<InetSocketAddress> servers = new ArrayList<>();
         for (String server : Units.list(o.required("server"))) {
-            servers.add(Options.parse(new String[] {"load", "--server", server}).server());
+            servers.add(Options.parse(new String[] {"load", "--server", server}).server(defaultPort));
         }
-        AccessLoad.Settings access = accessLoad(o, servers);
+        AccessLoad.Settings access = accessLoad(o, servers, transport);
         java.util.concurrent.atomic.AtomicReference<Object> accessOutcome =
                 new java.util.concurrent.atomic.AtomicReference<>();
         Thread accessThread = null;
@@ -282,6 +284,8 @@ public final class RadClient {
                 .ackLog(o.has("ack-log") ? Path.of(o.value("ack-log")) : null)
                 .firstSession(o.has("first-session") ? Integer.parseInt(o.value("first-session")) : 0)
                 .sharedSessionIds(o.flag("shared-session-ids"))
+                .transport(transport)
+                .reconnectAt(o.has("reconnect-at") ? o.duration("reconnect-at", null) : null)
                 .build();
         LoadGenerator.Result result = new LoadGenerator(settings, out).run();
         boolean accessOk = true;
@@ -307,15 +311,23 @@ public final class RadClient {
      * default the accounting servers' hosts on port 1812.
      */
     static AccessLoad.Settings accessLoad(Options o, List<InetSocketAddress> accountingServers) {
+        return accessLoad(o, accountingServers, Transport.UDP);
+    }
+
+    /** As above; over RadSec authentication shares the accounting servers' connections and port (RFC 6614). */
+    static AccessLoad.Settings accessLoad(Options o, List<InetSocketAddress> accountingServers, Transport transport) {
         if (!o.has("access-rate")) {
             return null;
         }
+        boolean radsec = transport.kind() == Transport.Kind.RADSEC;
         List<InetSocketAddress> servers = new ArrayList<>();
         if (o.has("auth-server")) {
             for (String server : Units.list(o.value("auth-server"))) {
                 servers.add(
-                        Options.parse(new String[] {"load", "--server", server}).server(1812));
+                        Options.parse(new String[] {"load", "--server", server}).server(radsec ? 2083 : 1812));
             }
+        } else if (radsec) {
+            servers.addAll(accountingServers);
         } else {
             for (InetSocketAddress a : accountingServers) {
                 servers.add(new InetSocketAddress(a.getHostString(), 1812));
@@ -354,7 +366,45 @@ public final class RadClient {
                 rejectRatio,
                 o.duration("duration", Duration.ofSeconds(60)),
                 o.timeout(),
-                o.retries());
+                o.retries(),
+                transport);
+    }
+
+    /**
+     * {@code --transport udp|tcp|radsec}: UDP by default; streams with {@code --connections} per server (default 2);
+     * RadSec with the client's certificate and key ({@code --tls-cert}, {@code --tls-key}) and the servers' CA
+     * ({@code --tls-ca}), PEM files.
+     */
+    static Transport transport(Options o) {
+        String kind = o.value("transport", "udp");
+        int connections;
+        try {
+            connections = Integer.parseInt(o.value("connections", "2"));
+        } catch (NumberFormatException e) {
+            throw new UsageException("--connections must be a number");
+        }
+        return switch (kind) {
+            case "udp" -> Transport.UDP;
+            case "tcp" -> new Transport(Transport.Kind.TCP, connections, null);
+            case "radsec" -> {
+                if (!o.has("tls-ca")) {
+                    throw new UsageException("--transport radsec needs --tls-ca (and --tls-cert, --tls-key)");
+                }
+                try {
+                    yield new Transport(
+                            Transport.Kind.RADSEC,
+                            connections,
+                            io.radiusward.units.Pem.clientContext(
+                                    "TLS",
+                                    o.has("tls-cert") ? Path.of(o.value("tls-cert")) : null,
+                                    o.has("tls-key") ? Path.of(o.value("tls-key")) : null,
+                                    Path.of(o.value("tls-ca"))));
+                } catch (IOException | java.security.GeneralSecurityException e) {
+                    throw new UsageException("--tls-*: " + e.getMessage());
+                }
+            }
+            default -> throw new UsageException("--transport must be udp, tcp or radsec");
+        };
     }
 
     private int exchange(Options o, Dictionary dictionary, byte[] request, byte[] secret) throws IOException {
@@ -439,6 +489,9 @@ public final class RadClient {
                                    [--shared-session-ids]  (same Acct-Session-Ids on every simulated NAS)
                                    [--access-rate n [--auth-server host:port,...] [--auth-users a,b] [--auth-password p]
                                     [--auth-methods pap,chap,mschapv2] [--reject-ratio 0.05]]  (Access-Requests too)
+                                   [--transport udp|tcp|radsec [--connections 2]  (long-lived streams per server)
+                                    [--tls-cert c.pem --tls-key k.pem --tls-ca ca.pem]  (RadSec, port 2083 by default)
+                                    [--reconnect-at 30s]]  (every connection closed and reopened at once: a storm)
                 exit codes: 0 verified Accounting-Response or Access-Accept, 1 no response, 2 bad response,
                             3 Access-Reject or Access-Challenge, 64 usage error""";
     }

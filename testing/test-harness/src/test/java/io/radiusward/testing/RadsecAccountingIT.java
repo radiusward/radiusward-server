@@ -111,6 +111,68 @@ class RadsecAccountingIT {
         }
     }
 
+    /**
+     * The load generator over RadSec against the real agent (P1a of the TACACS+ plan): long-lived connections with a
+     * client certificate carry Starts, Interims and Stops, a reconnect storm in the middle closes and reopens every
+     * connection at once, and every request is answered.
+     */
+    @Test
+    void theLoadGeneratorCarriesAccountingOverRadsecThroughAReconnectStorm() throws Exception {
+        TestPki pki = new TestPki(dir, "radsec-load");
+        cluster = LocalCluster.start(dir.toFile(), 3, 0);
+        cluster.awaitLeader();
+        RadsecConfig radsec = RadsecConfig.from(
+                Config.of(Map.of(
+                        "radsec.enabled",
+                        "true",
+                        "radsec.port",
+                        "0",
+                        "radsec.certificate",
+                        pki.serverPem.toString(),
+                        "radsec.key",
+                        pki.serverKey.toString(),
+                        "radsec.ca",
+                        pki.caPem.toString(),
+                        "nas." + LocalCluster.NAS_NAME + ".radsec",
+                        "true")),
+                "127.0.0.1");
+        RadiusServer radiusServer = cluster.startServer(
+                1, LocalCluster.freePort(), LocalCluster.registry(), AuthConfig.DISABLED, d -> null, radsec);
+        cluster.awaitServersConnected();
+
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        io.radiusward.tools.radclient.LoadGenerator.Settings settings =
+                io.radiusward.tools.radclient.LoadGenerator.Settings.builder(
+                                java.util.List.of(
+                                        new java.net.InetSocketAddress("127.0.0.1", radiusServer.radsecPort())),
+                                RADSEC)
+                        .nas(2)
+                        .sessions(50)
+                        .rate(200)
+                        .duration(java.time.Duration.ofSeconds(4))
+                        .interim(java.time.Duration.ofSeconds(1))
+                        .timeout(java.time.Duration.ofSeconds(3))
+                        .stopAtEnd(true)
+                        .transport(new io.radiusward.tools.radclient.Transport(
+                                io.radiusward.tools.radclient.Transport.Kind.RADSEC,
+                                3,
+                                TestPki.clientContext(pki.client("nas"), pki.ca)))
+                        .reconnectAt(java.time.Duration.ofSeconds(2))
+                        .build();
+        io.radiusward.tools.radclient.LoadGenerator.Result result = new io.radiusward.tools.radclient.LoadGenerator(
+                        settings, new java.io.PrintStream(out, true, StandardCharsets.UTF_8))
+                .run();
+        assertThat(result.sent()).isGreaterThan(100);
+        assertThat(result.acked()).as(out.toString(StandardCharsets.UTF_8)).isEqualTo(result.sent());
+        assertThat(result.failed()).isZero();
+        assertThat(out.toString(StandardCharsets.UTF_8)).contains("every connection open again after");
+        try (AdminClient admin = cluster.admin()) {
+            assertThat(admin.state().applied())
+                    .as("100 sessions: Starts and Stops at least")
+                    .isGreaterThanOrEqualTo(200);
+        }
+    }
+
     static void assertResponse(byte[] response, byte[] request, byte[] secret) {
         RadiusPacket view = new RadiusPacket();
         view.wrap(new UnsafeBuffer(response), 0, response.length);
