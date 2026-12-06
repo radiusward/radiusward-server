@@ -71,5 +71,6 @@
 | [0067](0067-the-radius-server.md) | The NAS-facing process is the RADIUS server (it was called the gateway): `radiusward server`, `server.*`, `radiusward_server_*` | Accepted |
 | [0068](0068-embedded-radiusward-and-maven-central.md) | An embedded radiusward (one member, one RADIUS server) for development and tests, published on Maven Central under `io.radiusward` | Accepted |
 | [0069](0069-kafka-sink.md) | A Kafka sink: one Kafka transaction per batch with its checkpoint, fenced by `transactional.id` and epoch, topics keyed by session | Accepted |
+| [0070](0070-tacacs-plus.md) | TACACS+ for device administration: an agent in the RADIUS server, TLS 1.3 (RFC 9887), command authorization, accounting through the cluster | Accepted |
 
 Format: context, decision, consequences. A superseded ADR stays and links to its replacement.
