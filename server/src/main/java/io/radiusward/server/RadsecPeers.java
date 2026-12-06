@@ -106,11 +106,13 @@ final class RadsecPeers {
     /**
      * A RADIUS packet from a NAS to the agent that decides it: Access-Requests to the {@link AuthAgent},
      * Accounting-Requests to the {@link UdpAgent}, Status-Server to the first of them, a CoA or Disconnect answer to the
-     * {@link DynamicAuthorization} sender. A full ring drops it; the NAS retransmits.
+     * {@link DynamicAuthorization} sender.
      *
      * @param accountingPort a plain TCP accounting connection: Status-Server goes to accounting
+     * @return {@code false} if the deciding agent's ring is full: the caller keeps the packet and offers it again (a
+     *     stream stops reading meanwhile) or drops it (DTLS: the NAS retransmits)
      */
-    void forward(
+    boolean forward(
             long route,
             int nas,
             UnsafeBuffer packet,
@@ -132,7 +134,7 @@ final class RadsecPeers {
             } else {
                 counters.incrementAndGet(Counter.DROPPED.ordinal());
             }
-            return;
+            return true;
         }
         counters.incrementAndGet(Counter.REQUESTS.ordinal());
         RingBuffer ring = switch (code) {
@@ -143,8 +145,12 @@ final class RadsecPeers {
         };
         if (ring == null) {
             counters.incrementAndGet(Counter.NOT_HANDLED.ordinal());
-        } else if (!RadsecLink.request(ring, route, nas, packet, offset, length)) {
-            counters.incrementAndGet(Counter.DROPPED.ordinal());
+            return true;
         }
+        if (!RadsecLink.request(ring, route, nas, packet, offset, length)) {
+            counters.decrementAndGet(Counter.REQUESTS.ordinal()); // counted again when it goes through
+            return false;
+        }
+        return true;
     }
 }

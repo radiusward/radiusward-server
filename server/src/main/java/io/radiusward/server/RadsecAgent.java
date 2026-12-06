@@ -72,11 +72,16 @@ final class RadsecAgent implements Agent {
         /** DTLS: an established association replaced by a new ClientHello from its address. */
         RESTARTED,
         /** A handshake dropped because every handshake thread was busy and their queue full. */
-        HANDSHAKE_POOL_FULL
+        HANDSHAKE_POOL_FULL,
+        /** A RADIUS server agent was full: the connection stopped reading until it had room again (TCP held the NAS). */
+        PAUSED
     }
 
     private final RadsecConfig config;
     private final HandshakeTasks tasks;
+    /** Connections waiting for room in a deciding agent's ring, offered their packet again on every duty cycle. */
+    private final java.util.ArrayList<StreamConnection> paused = new java.util.ArrayList<>();
+
     private final NasRegistry registry;
     private final RadsecLink link;
     private final Map<String, Integer> clientIndex;
@@ -235,6 +240,7 @@ final class RadsecAgent implements Agent {
                             close(c);
                             continue;
                         }
+                        watch(c);
                         if (key.isValid() && key.isWritable()) {
                             c.flush();
                         }
@@ -245,6 +251,7 @@ final class RadsecAgent implements Agent {
             }
         }
         work += resumeHandshakes();
+        work += resumePaused();
         if (auth) {
             work += link.fromAuth.read(replyHandler, 64);
         }
@@ -278,12 +285,48 @@ final class RadsecAgent implements Agent {
                 try {
                     if (!c.resume(now)) {
                         close(c);
+                    } else {
+                        watch(c);
                     }
                 } catch (IOException e) {
                     failed(c, e);
                 }
             } else if (dtls != null) {
                 dtls.resume(waiting, now);
+            }
+        }
+        return work;
+    }
+
+    private void watch(StreamConnection c) {
+        if (c.paused && !c.listed) {
+            c.listed = true;
+            paused.add(c);
+        }
+    }
+
+    /** Paused connections whose deciding agent has room again: their packets handed over, their sockets read again. */
+    private int resumePaused() {
+        int work = 0;
+        for (int i = paused.size() - 1; i >= 0; i--) {
+            StreamConnection c = paused.get(i);
+            boolean done;
+            if (connections[c.index] != c) {
+                done = true; // closed meanwhile
+            } else {
+                try {
+                    if (!c.resumeDispatch(now)) {
+                        close(c);
+                    }
+                } catch (IOException e) {
+                    failed(c, e);
+                }
+                done = !c.paused || connections[c.index] != c;
+            }
+            if (done) {
+                c.listed = false;
+                paused.remove(i);
+                work++;
             }
         }
         return work;

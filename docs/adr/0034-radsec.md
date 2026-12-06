@@ -22,6 +22,11 @@ already decide every packet without blocking. What RadSec adds is a TLS transpor
     agent goes on with every other one and resumes it when its tasks are done. A full pool drops the handshake
     (`handshake_pool_full`) rather than block. (Added 2026-12-06; before, a slow OCSP responder stalled every RadSec,
     TCP and DTLS connection of the RADIUS server for its timeout.)
+  - When the agent that decides a packet is full (every authentication worker slot taken, or the accounting table
+    waiting for the cluster), a stream connection keeps the packet and is not read until there is room: TCP then holds
+    the NAS back (`paused`). A NAS does not resend on its connection (RFC 6613 §2.6.1), so a drop there would be a
+    timeout; datagrams (UDP, DTLS) are still dropped and retransmitted. (Added 2026-12-07; before, at saturation about
+    0.2 % of RadSec Access-Requests were dropped as busy and timed out.)
   - The server's certificate, key, client CAs, CRL/OCSP revocation and reload work as for EAP (ADR 0033), under
     `radsec.*`.
 - **Which NAS**: after the handshake the connection belongs to the NAS entry of its source address, like a

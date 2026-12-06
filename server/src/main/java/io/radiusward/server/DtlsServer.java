@@ -323,7 +323,9 @@ final class DtlsServer {
             return;
         }
         a.lastActivity = now;
-        peers.forward(route(a), a.nas, a.appView, a.appView.getByte(0) & 0xFF, 0, declared, counts, false);
+        if (!peers.forward(route(a), a.nas, a.appView, a.appView.getByte(0) & 0xFF, 0, declared, counts, false)) {
+            counts.incrementAndGet(Counter.DROPPED.ordinal()); // a datagram: the NAS retransmits
+        }
     }
 
     private void established(Association a) throws IOException {

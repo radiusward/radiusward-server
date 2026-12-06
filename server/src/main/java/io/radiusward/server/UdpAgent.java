@@ -156,7 +156,12 @@ final class UdpAgent implements Agent {
         now = clock.nanoTime();
         int work = socket.receive(RECEIVE_BATCH, datagramHandler);
         if (radsec != null) {
-            work += radsec.toAccounting.read(radsecHandler, RECEIVE_BATCH);
+            // a stream's request waits in the ring while the pending table is full (the cluster is behind): the RadSec
+            // agent then stops reading that connection and TCP holds the NAS back instead of a drop
+            int room = Math.min(RECEIVE_BATCH, pending.capacity() - pending.size());
+            if (room > 0) {
+                work += radsec.toAccounting.read(radsecHandler, room);
+            }
         }
         work += fromCluster.read(notificationHandler, 256);
         work += sendDelayed();
