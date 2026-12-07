@@ -14,7 +14,7 @@ case "$component:$profile" in
     cluster-node:small)    heap=256m;  direct=576m ;;    # 2M sessions, measured (OverloadIT)
     cluster-node:standard) heap=768m;  direct=1536m ;;   # 5M sessions, estimated
     cluster-node:large)    heap=2g;    direct=5g ;;      # 20M sessions, estimated
-    server:small)         heap=192m ;;
+    server:small)         heap=128m ;;   # live heap ≤ 56 MiB measured: bursts, a leader killed, 240 RadSec connections
     server:standard)      heap=384m ;;
     server:large)         heap=768m ;;
     radclient:*)           heap=512m ;;

@@ -36,7 +36,7 @@ x-server: &server
   image: ${RADIUSWARD_IMAGE:-radiusward:dev}
   command: ["server", "--config", "/etc/radiusward/server.properties", "--config", "/etc/radiusward/nas-clients.properties"]
   shm_size: 128m
-  mem_limit: 512m   # heap 192m + ~80m JVM + up to ~100m Aeron in /dev/shm + headroom (docker.md)
+  mem_limit: 512m   # heap 128m + ~80m JVM + up to ~100m Aeron in /dev/shm + headroom (docker.md)
   cpus: 1.0
   restart: unless-stopped
   healthcheck:

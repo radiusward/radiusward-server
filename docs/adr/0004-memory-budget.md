@@ -48,4 +48,10 @@ primitive collections, streamed snapshots, explicit JVM flags (`-Xmx`, `MaxMetas
   1.25 KiB per pending slot for stored commands (ADR 0011). Since 2026-12-07 both give their memory back: the
   pending slots' storage is allocated as slots are first used, and the response cache shrinks once a burst's
   entries have expired (below an eighth of its capacity).
+- Measured 2026-12-07 with that, the small profile's RADIUS server heap went from 192m to 128m (the container limits
+  stay, the difference is headroom). Live heap after a full GC: 27 MiB idle, 56 MiB right after a burst of 6,000
+  accounting requests/s, 53–54 MiB with 240 RadSec connections carrying accounting and Access-Requests. With 128m: a
+  leader killed under 12,000 requests/s answered every request with no full GC and peak memory 267 MiB per server
+  (310 MiB with 192m); 8,000 accounting + 1,000 Access-Requests/s peaked at 257–265 MiB (284–304 MiB), the longest
+  pause 16 ms (51 ms).
 - Profiles appear as Helm values and compose files.
