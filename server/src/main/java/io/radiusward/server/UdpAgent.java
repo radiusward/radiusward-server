@@ -433,7 +433,7 @@ final class UdpAgent implements Agent {
             if (length == 0) {
                 continue; // too large to keep; the NAS retransmit will be resubmitted (ADR 0011)
             }
-            if (toCluster.write(COMMAND_MSG, pending.commands(), pending.commandOffset(slot), length)) {
+            if (toCluster.write(COMMAND_MSG, pending.commands(slot), pending.commandOffset(slot), length)) {
                 stats.increment(Counter.RESUBMITTED_ON_NEW_LEADER);
             } else {
                 stats.increment(Counter.RING_FULL);
@@ -447,8 +447,8 @@ final class UdpAgent implements Agent {
         encoder.wrap(sending, 0).header(RadiusCode.ACCOUNTING_RESPONSE, pending.identifier(slot));
         int proxyEnd = pending.proxyStateOffset(slot) + pending.proxyStateLength(slot);
         for (int p = pending.proxyStateOffset(slot); p < proxyEnd; ) {
-            encoder.rawAttribute(pending.proxyStates(), p);
-            p += pending.proxyStates().getByte(p + 1) & 0xFF;
+            encoder.rawAttribute(pending.proxyStates(slot), p);
+            p += pending.proxyStates(slot).getByte(p + 1) & 0xFF;
         }
         int ma = pending.withMessageAuthenticator(slot) ? encoder.messageAuthenticator() : -1;
         int length = encoder.finish();

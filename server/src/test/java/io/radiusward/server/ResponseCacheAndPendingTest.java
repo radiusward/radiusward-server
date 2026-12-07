@@ -66,6 +66,38 @@ class ResponseCacheAndPendingTest {
     }
 
     @Test
+    void theCacheShrinksOnceABurstHasExpired() {
+        ResponseCache cache = new ResponseCache();
+        long idle = cache.capacity();
+        int burst = 200_000;
+        for (int i = 0; i < burst; i++) {
+            cache.put(ResponseCache.key(i, 1812, i & 0xFF, i, ~i), ResponseCache.COMMITTED, 1_000 + i);
+        }
+        long full = cache.capacity();
+        assertThat(full).isGreaterThan(burst * 3L);
+        cache.evict(1_000 + burst - 1_001); // a thousand entries left
+        assertThat(cache.size()).isEqualTo(1_000);
+        for (int i = 0; i < 20; i++) {
+            cache.evict(1_000 + burst - 1_001); // one halving of the ring per sweep
+        }
+        assertThat(cache.capacity()).as("from %d", full).isLessThan(full / 50);
+        for (int i = burst - 1_000; i < burst; i++) {
+            assertThat(cache.get(ResponseCache.key(i, 1812, i & 0xFF, i, ~i)))
+                    .as("the entries still live survive the shrinking")
+                    .isEqualTo(ResponseCache.COMMITTED);
+        }
+        cache.evict(1_000 + burst);
+        for (int i = 0; i < 20; i++) {
+            cache.evict(1_000 + burst);
+        }
+        assertThat(cache.size()).isZero();
+        assertThat(cache.capacity()).as("back to its starting size").isLessThanOrEqualTo(idle + 2 * 1024);
+        cache.put(1, ResponseCache.PENDING, 5_000_000);
+        cache.evict(4_000_000);
+        assertThat(cache.get(1)).isEqualTo(ResponseCache.PENDING);
+    }
+
+    @Test
     void storedCommands() {
         PendingTable table = new PendingTable(2);
         int slot = (int) table.allocate(1, 1, null, null, 1, false);
@@ -73,10 +105,64 @@ class ResponseCacheAndPendingTest {
         command.putByte(0, (byte) 42);
         assertThat(table.command(slot, command, 0, 100)).isTrue();
         assertThat(table.commandLength(slot)).isEqualTo(100);
-        assertThat(table.commands().getByte(table.commandOffset(slot))).isEqualTo((byte) 42);
+        assertThat(table.commands(slot).getByte(table.commandOffset(slot))).isEqualTo((byte) 42);
         assertThat(table.command(slot, command, 0, PendingTable.COMMAND_CAPACITY + 1))
                 .isFalse();
         assertThat(table.commandLength(slot)).as("too large: nothing kept").isZero();
+    }
+
+    @Test
+    void storageIsAllocatedForTheSlotsInUseOnly() {
+        PendingTable table = new PendingTable(16_384);
+        assertThat(table.chunks()).as("nothing before the first request").isZero();
+        UnsafeBuffer command = new UnsafeBuffer(new byte[PendingTable.COMMAND_CAPACITY]);
+        UnsafeBuffer attr = new UnsafeBuffer(new byte[] {33, 3, 0});
+        int[] slots = new int[PendingTable.CHUNK + 10];
+        for (int i = 0; i < slots.length; i++) {
+            slots[i] = (int) table.allocate(i + 1, 1, null, null, i & 0xFF, false);
+            command.putInt(0, i);
+            command.putInt(PendingTable.COMMAND_CAPACITY - 4, ~i);
+            assertThat(table.command(slots[i], command, 0, PendingTable.COMMAND_CAPACITY))
+                    .isTrue();
+            attr.putByte(2, (byte) i);
+            assertThat(table.addProxyState(slots[i], attr, 0, 3)).isTrue();
+        }
+        assertThat(table.chunks())
+                .as("two chunks for %d requests in flight", slots.length)
+                .isEqualTo(2);
+        for (int i = 0; i < slots.length; i++) {
+            int s = slots[i];
+            assertThat(table.commands(s).getInt(table.commandOffset(s))).isEqualTo(i);
+            assertThat(table.commands(s).getInt(table.commandOffset(s) + PendingTable.COMMAND_CAPACITY - 4))
+                    .as("the end of one command does not overlap the next")
+                    .isEqualTo(~i);
+            assertThat(table.proxyStates(s).getByte(table.proxyStateOffset(s) + 2))
+                    .isEqualTo((byte) i);
+        }
+        for (int round = 0; round < 1_000; round++) {
+            for (int s : slots) {
+                table.release(s);
+            }
+            for (int i = 0; i < slots.length; i++) {
+                slots[i] = (int) table.allocate(i + 1, 1, null, null, 1, false);
+            }
+        }
+        assertThat(table.chunks()).as("released slots are reused first").isEqualTo(2);
+    }
+
+    @Test
+    void aFullTableUsesEveryChunk() {
+        PendingTable table = new PendingTable(PendingTable.CHUNK * 2 + 3);
+        for (int i = 0; i < table.capacity(); i++) {
+            assertThat(table.allocate(i + 1, 1, null, null, 1, false)).isNotNegative();
+        }
+        assertThat(table.allocate(0, 1, null, null, 1, false)).as("full").isEqualTo(-1);
+        assertThat(table.chunks()).isEqualTo(3);
+        int last = table.capacity() - 1;
+        UnsafeBuffer command = new UnsafeBuffer(new byte[PendingTable.COMMAND_CAPACITY]);
+        assertThat(table.command(last, command, 0, PendingTable.COMMAND_CAPACITY))
+                .as("the last, smaller chunk holds a full command")
+                .isTrue();
     }
 
     @Test

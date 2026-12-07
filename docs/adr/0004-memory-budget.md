@@ -45,5 +45,7 @@ primitive collections, streamed snapshots, explicit JVM flags (`-Xmx`, `MaxMetas
   384 MiB, and Docker restarted it 7 s later. Since then the RADIUS server's Compose limit is 512 MiB and the health
   checks read `/ready` with bash, not a JVM. `OverloadIT` measures without a health check and without a failover.
 - The RADIUS server has the least headroom (~16 % at 384 MiB): response cache (~340k entries at that rate) and
-  1 KiB per pending slot for stored commands (ADR 0011).
+  1.25 KiB per pending slot for stored commands (ADR 0011). Since 2026-12-07 both give their memory back: the
+  pending slots' storage is allocated as slots are first used, and the response cache shrinks once a burst's
+  entries have expired (below an eighth of its capacity).
 - Profiles appear as Helm values and compose files.

@@ -35,5 +35,8 @@ retransmits quickly.
 - Phase 2, same test at ~2k requests/s: **0 retransmissions**, worst ACK latency 2.2–2.3 s (detection 1.5 s,
   election ~0.6 s, redirect ~0.1 s), each RADIUS server resubmitting ~2,200 pending commands — locally, in the e2e
   test and in containers (`FailoverTimingIT`, `PartitionIT`).
-- Memory: 1 KiB × `server.pending.capacity` for stored commands (small: 16 MiB).
+- Memory: 1.25 KiB per pending slot for the stored command and Proxy-State attributes, allocated in chunks of 256
+  slots the first time a slot of a chunk is used (2026-12-07). Free slots are reused lowest first, so a server with a
+  few hundred requests in flight keeps a few hundred KiB; the full capacity (small: 20 MiB) is reached only by a
+  pile-up such as a leader election, and then kept.
 - Late commits for released slots are counted and ignored.
