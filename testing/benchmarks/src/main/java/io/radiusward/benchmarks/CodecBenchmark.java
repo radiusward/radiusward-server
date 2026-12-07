@@ -55,6 +55,12 @@ public class CodecBenchmark {
     private AccountingAttributeExtractor extractor;
     private UnsafeBuffer in;
     private int length;
+    // an Access-Request with Message-Authenticator, as the RADIUS server checks one per request (HMAC-MD5)
+    private final UnsafeBuffer access = new UnsafeBuffer(new byte[RadiusPacket.MAX_LENGTH]);
+    private final UnsafeBuffer reply = new UnsafeBuffer(new byte[RadiusPacket.MAX_LENGTH]);
+    private int accessLength;
+    private int replyLength;
+    private int replyMa;
 
     @Setup
     public void setup() {
@@ -78,6 +84,36 @@ public class CodecBenchmark {
                 .vendorAttribute(Cisco.VENDOR_ID, Cisco.AVPAIR, "client-mac-address=aabb.cc00.0101")
                 .finish();
         authenticator.signAccountingRequest(in, 0, length, -1, SECRET);
+
+        RadiusPacketEncoder e = new RadiusPacketEncoder().wrap(access, 0).header(RadiusCode.ACCESS_REQUEST, 7);
+        int ma = e.messageAuthenticator();
+        accessLength = e.attribute(Ietf.USER_NAME, "user1@isp.example")
+                .ipv4(Ietf.NAS_IP_ADDRESS, 0xC0000201L)
+                .attribute(Ietf.CALLING_STATION_ID, "AA-BB-CC-00-01-01")
+                .attribute(Ietf.CALLED_STATION_ID, "00-11-22-33-44-55:corp")
+                .uint32(Ietf.NAS_PORT_TYPE, 19)
+                .finish();
+        authenticator.signAccessRequest(access, 0, accessLength, ma, SECRET);
+
+        RadiusPacketEncoder r = new RadiusPacketEncoder().wrap(reply, 0).header(RadiusCode.ACCESS_ACCEPT, 7);
+        replyMa = r.messageAuthenticator();
+        replyLength = r.attribute(Ietf.USER_NAME, "user1@isp.example")
+                .uint32(Ietf.SESSION_TIMEOUT, 3600)
+                .finish();
+    }
+
+    /** The Message-Authenticator check of an Access-Request (HMAC-MD5), once per request on the agent thread. */
+    @Benchmark
+    public boolean verifyMessageAuthenticator() {
+        packet.wrap(access, 0, accessLength);
+        return authenticator.verifyRequestMessageAuthenticator(packet, SECRET);
+    }
+
+    /** Signing an Access-Accept with Message-Authenticator (HMAC-MD5 and the MD5 response authenticator). */
+    @Benchmark
+    public int signAccessAccept() {
+        authenticator.signResponse(reply, 0, replyLength, replyMa, access, RadiusPacket.AUTHENTICATOR_OFFSET, SECRET);
+        return reply.getByte(4);
     }
 
     @Benchmark
