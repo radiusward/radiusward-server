@@ -10,7 +10,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.util.Arrays;
-import java.util.HexFormat;
 import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
 
@@ -48,10 +47,13 @@ public final class MsChap {
 
     /** ChallengeResponse: three DES encryptions of the 8-byte challenge with keys from the zero-padded hash. */
     public static byte[] challengeResponse(byte[] challenge, byte[] ntHash) {
-        byte[] z = Arrays.copyOf(ntHash, 21);
+        Scratch t = SCRATCH.get();
+        byte[] z = t.zeroPadded;
+        Arrays.fill(z, (byte) 0);
+        System.arraycopy(ntHash, 0, z, 0, Math.min(ntHash.length, z.length));
         byte[] out = new byte[24];
         for (int i = 0; i < 3; i++) {
-            System.arraycopy(des(Arrays.copyOfRange(z, i * 7, i * 7 + 7), challenge), 0, out, i * 8, 8);
+            des(z, i * 7, challenge, out, i * 8);
         }
         return out;
     }
@@ -82,15 +84,46 @@ public final class MsChap {
 
     /** As above, from the hash of the NT hash (the user session key a domain controller returns). */
     public static String authenticatorResponseFromKey(byte[] ntHashHash, byte[] ntResponse, byte[] challengeHash) {
+        byte[] ascii = new byte[AUTHENTICATOR_RESPONSE_LENGTH];
+        writeAuthenticatorResponse(ntHashHash, ntResponse, challengeHash, ascii, 0);
+        return new String(ascii, java.nio.charset.StandardCharsets.US_ASCII);
+    }
+
+    /** Length of the authenticator response, {@code S=} and 40 upper-case hex digits. */
+    public static final int AUTHENTICATOR_RESPONSE_LENGTH = 42;
+
+    /**
+     * {@link #authenticatorResponseFromKey} as ASCII straight into {@code out[at .. at + 42)}: what MS-CHAP2-Success
+     * carries, without a String on the way.
+     */
+    public static void writeAuthenticatorResponse(
+            byte[] ntHashHash, byte[] ntResponse, byte[] challengeHash, byte[] out, int at) {
+        byte[] digest = SCRATCH.get().sha;
         MessageDigest sha = sha1();
         sha.update(ntHashHash);
         sha.update(ntResponse);
         sha.update(MAGIC_SIGN);
-        byte[] digest = sha.digest();
+        finish(sha, digest);
         sha.update(digest);
         sha.update(challengeHash);
         sha.update(MAGIC_PAD);
-        return "S=" + HEX_UPPER.formatHex(sha.digest());
+        finish(sha, digest);
+        out[at] = 'S';
+        out[at + 1] = '=';
+        for (int i = 0; i < 20; i++) {
+            out[at + 2 + 2 * i] = UPPER_HEX[(digest[i] >> 4) & 0xF];
+            out[at + 3 + 2 * i] = UPPER_HEX[digest[i] & 0xF];
+        }
+    }
+
+    private static final byte[] UPPER_HEX = "0123456789ABCDEF".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+
+    private static void finish(MessageDigest digest, byte[] into) {
+        try {
+            digest.digest(into, 0, digest.getDigestLength());
+        } catch (java.security.DigestException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** RFC 3079 MasterKey of an MS-CHAPv2 exchange. */
@@ -176,43 +209,60 @@ public final class MsChap {
 
     private static void hide(byte[] plain, byte[] secret, byte[] authenticator, byte[] salt, byte[] out, int at) {
         MessageDigest md5 = md5();
-        byte[] previous = null;
+        byte[] b = SCRATCH.get().md5;
         for (int block = 0; block < plain.length; block += 16) {
             md5.update(secret);
-            if (previous == null) {
+            if (block == 0) {
                 md5.update(authenticator);
                 md5.update(salt);
             } else {
-                md5.update(previous);
+                md5.update(out, at + block - 16, 16); // the previous cipher block, already in out
             }
-            byte[] b = md5.digest();
-            previous = new byte[16];
+            finish(md5, b);
             for (int i = 0; i < 16; i++) {
-                previous[i] = (byte) (plain[block + i] ^ b[i]);
+                out[at + block + i] = (byte) (plain[block + i] ^ b[i]);
             }
-            System.arraycopy(previous, 0, out, at + block, 16);
         }
     }
 
     /** DES with a 56-bit key (7 bytes spread over 8, parity bits left to the cipher). */
     public static byte[] des(byte[] key7, byte[] block) {
-        byte[] key = new byte[8];
-        key[0] = (byte) (key7[0] & 0xFE);
-        key[1] = (byte) ((key7[0] << 7 | (key7[1] & 0xFF) >>> 1) & 0xFE);
-        key[2] = (byte) ((key7[1] << 6 | (key7[2] & 0xFF) >>> 2) & 0xFE);
-        key[3] = (byte) ((key7[2] << 5 | (key7[3] & 0xFF) >>> 3) & 0xFE);
-        key[4] = (byte) ((key7[3] << 4 | (key7[4] & 0xFF) >>> 4) & 0xFE);
-        key[5] = (byte) ((key7[4] << 3 | (key7[5] & 0xFF) >>> 5) & 0xFE);
-        key[6] = (byte) ((key7[5] << 2 | (key7[6] & 0xFF) >>> 6) & 0xFE);
-        key[7] = (byte) (key7[6] << 1 & 0xFE);
+        byte[] out = new byte[8];
+        des(key7, 0, block, out, 0);
+        return out;
+    }
+
+    /** DES of the 8-byte {@code block} with the 7-byte key at {@code key7[keyAt]}, into {@code out[outAt .. +8)}. */
+    private static void des(byte[] key7, int keyAt, byte[] block, byte[] out, int outAt) {
+        byte[] key = SCRATCH.get().desKey; // SecretKeySpec copies it
+        int k = keyAt;
+        key[0] = (byte) (key7[k] & 0xFE);
+        key[1] = (byte) ((key7[k] << 7 | (key7[k + 1] & 0xFF) >>> 1) & 0xFE);
+        key[2] = (byte) ((key7[k + 1] << 6 | (key7[k + 2] & 0xFF) >>> 2) & 0xFE);
+        key[3] = (byte) ((key7[k + 2] << 5 | (key7[k + 3] & 0xFF) >>> 3) & 0xFE);
+        key[4] = (byte) ((key7[k + 3] << 4 | (key7[k + 4] & 0xFF) >>> 4) & 0xFE);
+        key[5] = (byte) ((key7[k + 4] << 3 | (key7[k + 5] & 0xFF) >>> 5) & 0xFE);
+        key[6] = (byte) ((key7[k + 5] << 2 | (key7[k + 6] & 0xFF) >>> 6) & 0xFE);
+        key[7] = (byte) (key7[k + 6] << 1 & 0xFE);
         try {
             Cipher cipher = DES.get();
             cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "DES"));
-            return cipher.doFinal(block);
+            cipher.doFinal(block, 0, 8, out, outAt);
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("DES is part of every JDK", e);
         }
     }
+
+    /** Small buffers a thread reuses: no array per DES block, digest or response. */
+    private static final class Scratch {
+        final byte[] desKey = new byte[8];
+        final byte[] zeroPadded = new byte[21];
+        final byte[] sha = new byte[20];
+        final byte[] md5 = new byte[16];
+    }
+
+    @SuppressWarnings("java:S5164") // lives as long as the RADIUS server's fixed workers; holds no data between calls
+    private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
 
     // One instance of each per thread: getInstance parses the transformation and searches the providers on every
     // call, which made up most of an MS-CHAPv2 decision's CPU (three DES blocks, several digests per request).
@@ -231,8 +281,6 @@ public final class MsChap {
     @SuppressWarnings({"java:S5164", "java:S4790"})
     private static final ThreadLocal<MessageDigest> MD5 =
             ThreadLocal.withInitial(() -> instance(() -> MessageDigest.getInstance("MD5")));
-
-    private static final HexFormat HEX_UPPER = HexFormat.of().withUpperCase();
 
     private interface Factory<T> {
         T create() throws GeneralSecurityException;

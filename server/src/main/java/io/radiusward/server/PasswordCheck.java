@@ -49,34 +49,40 @@ final class PasswordCheck {
 
     /** Whether {@code attribute} holds a password this class can verify. */
     static boolean isPassword(String attribute) {
-        return switch (attribute.toLowerCase(Locale.ROOT)) {
-            case "cleartext-password",
-                    "crypt-password",
-                    "ssha-password",
-                    "ssha2-224-password",
-                    "ssha2-256-password",
-                    "ssha2-384-password",
-                    "ssha2-512-password",
-                    "nt-password",
-                    "pbkdf2-password",
-                    "md5-password",
-                    "smd5-password",
-                    "sha-password",
-                    "sha1-password",
-                    "sha2-password",
-                    "sha2-224-password",
-                    "sha2-256-password",
-                    "sha2-384-password",
-                    "sha2-512-password",
-                    "lm-password" -> true;
-            default -> false;
-        };
+        // compared ignoring case, without lower-casing the name: this runs for every check item of every request
+        for (String name : PASSWORDS) {
+            if (name.equalsIgnoreCase(attribute)) {
+                return true;
+            }
+        }
+        return false;
     }
+
+    private static final String[] PASSWORDS = {
+        CLEARTEXT, // the common case first
+        "Crypt-Password",
+        "SSHA-Password",
+        "SSHA2-224-Password",
+        "SSHA2-256-Password",
+        "SSHA2-384-Password",
+        "SSHA2-512-Password",
+        "NT-Password",
+        "PBKDF2-Password",
+        "MD5-Password",
+        "SMD5-Password",
+        "SHA-Password",
+        "SHA1-Password",
+        "SHA2-Password",
+        "SHA2-224-Password",
+        "SHA2-256-Password",
+        "SHA2-384-Password",
+        "SHA2-512-Password",
+        "LM-Password"
+    };
 
     /** Whether a slow function stands behind it (worth caching a successful check). */
     static boolean isSlow(String attribute, String stored) {
-        String a = attribute.toLowerCase(Locale.ROOT);
-        return a.equals("pbkdf2-password") || a.equals("crypt-password");
+        return attribute.equalsIgnoreCase("PBKDF2-Password") || attribute.equalsIgnoreCase("Crypt-Password");
     }
 
     /**
@@ -84,6 +90,9 @@ final class PasswordCheck {
      *     unsupported format
      */
     static boolean verify(String attribute, String stored, byte[] password) {
+        if (CLEARTEXT.equalsIgnoreCase(attribute)) { // the common case, without lower-casing the name per request
+            return MessageDigest.isEqual(stored.getBytes(StandardCharsets.UTF_8), password);
+        }
         return switch (attribute.toLowerCase(Locale.ROOT)) {
             case "cleartext-password" -> MessageDigest.isEqual(stored.getBytes(StandardCharsets.UTF_8), password);
             case "crypt-password" ->
