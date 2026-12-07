@@ -176,6 +176,14 @@ def at_ceiling(w):
     return next((s for s in w["steps"] if s.get("rps") == w["ceiling_rps"]), None)
 
 
+def throttle_note(step):
+    """Which containers their CPU limit paused during a step, as a share of its 100 ms periods; '' if none or not
+    recorded. Held at its limit, a container waits out the rest of each period: tail latency, not lower throughput."""
+    t = (step or {}).get("throttling") or {}
+    hit = sorted(((v.get("throttled_pct", 0), n) for n, v in t.items() if v.get("throttled_periods")), reverse=True)
+    return ", ".join(f"{n} {pct:g}%" for pct, n in hit)
+
+
 def p50(step):
     values = [step[k]["p50_ms"] for k in ("accounting", "access") if step.get(k, {}).get("p50_ms") is not None]
     return max(values) if values else None
@@ -228,7 +236,10 @@ def kpis(run):
                           f"{fmt(st['target_rps'])} accounting requests/s",
                           f"until every connection of a generator was open again: median {fmt(r['median'])} ms",
                           f"longest wait for an answer {fmt(a.get('max_ms'))} ms",
-                          "every request answered" if ok else esc("; ".join(pretty(p) for p in st["problems"]))],
+                          "every request answered" if ok else esc("; ".join(pretty(p) for p in st["problems"]))]
+                         + ([f"the RADIUS servers: {fmt(srv.get('requests', 0))} requests, {fmt(srv.get('replies', 0))} "
+                             f"replies, {fmt(srv.get('dropped', 0))} dropped, {fmt(srv.get('paused', 0))} paused"]
+                            if (srv := st.get("radsec_server")) else []),
                          "good" if ok else "bad"))
     return '<div class="kpis">' + "".join(cards) + "</div>"
 
@@ -350,8 +361,10 @@ def run_section(run):
         if not w:
             continue
         steps = per_rate(w["steps"])
-        parts.append(f'<h3>{esc(title)}: {esc(ceiling_text(w))}</h3><p class="muted small">{esc(what)}</p>'
-                     f'<figure><div class="pair">')
+        throttled = throttle_note(at_ceiling(w))
+        parts.append(f'<h3>{esc(title)}: {esc(ceiling_text(w))}</h3><p class="muted small">{esc(what)}'
+                     + (f'. At the ceiling the CPU limit paused: {esc(throttled)} of the 100 ms periods' if throttled else '')
+                     + '</p><figure><div class="pair">')
         parts.append(chart([("target", [(s["target_rps"], s["target_rps"]) for s in steps]),
                             ("answered", [(s["target_rps"], s.get("rps")) for s in steps])],
                            "target requests/s", "requests/s", log_x=True))

@@ -259,6 +259,15 @@ class LocalStack:
                 counts[name.replace("radiusward-", "").removesuffix("-1")] = int(count)
         return counts
 
+    def cpu_stats(self):
+        """Each member's and RADIUS server's cgroup CPU counters (cpu.stat): how often its CPU limit paused it."""
+        stats = {}
+        for name in [f"node-{n}" for n in range(3)] + ["server-a", "server-b"]:
+            r = run(["docker", "exec", f"radiusward-{name}-1", "cat", "/sys/fs/cgroup/cpu.stat"])
+            if r.returncode == 0:
+                stats[name] = parse_cpu_stat(r.stdout)
+        return stats
+
 
 class EcsStack:
     """A stack on Amazon ECS (deploy/aws): the servers' load balancers from --target, the tasks' addresses from the
@@ -323,6 +332,9 @@ class EcsStack:
         return None
 
     def restarts(self):
+        return {}
+
+    def cpu_stats(self):
         return {}
 
 
@@ -496,6 +508,55 @@ def combine(outputs, target, workload, seconds):
     return step
 
 
+def parse_cpu_stat(text):
+    """cgroup v2 cpu.stat as numbers: nr_periods, nr_throttled, throttled_usec and the rest."""
+    values = {}
+    for line in text.splitlines():
+        key, _, value = line.strip().partition(" ")
+        if value.strip().isdigit():
+            values[key] = int(value)
+    return values
+
+
+def throttling(before, after):
+    """Per container over a step: CFS periods, how many of them the CPU limit cut short, and the time it paused it.
+    A container held at its limit waits out the rest of each 100 ms period: tail latency, not lower throughput."""
+    result = {}
+    for name, a in after.items():
+        b = before.get(name, {})
+        periods = a.get("nr_periods", 0) - b.get("nr_periods", 0)
+        throttled = a.get("nr_throttled", 0) - b.get("nr_throttled", 0)
+        result[name] = {"periods": periods, "throttled_periods": throttled,
+                        "throttled_ms": round((a.get("throttled_usec", 0) - b.get("throttled_usec", 0)) / 1000),
+                        "throttled_pct": round(100 * throttled / periods, 1) if periods else 0.0}
+    return result
+
+
+def throttle_summary(t):
+    """'node-1 34%, server-a 2%': the containers the CPU limit paused in a step, worst first."""
+    hit = sorted(((v["throttled_pct"], n) for n, v in t.items() if v["throttled_periods"]), reverse=True)
+    return ", ".join(f"{n} {pct:g}%" for pct, n in hit)
+
+
+RADSEC = re.compile(r'^radiusward_server_radsec_total\{[^}]*result="([a-z_]+)"[^}]*\} (\S+)')
+
+
+def radsec_counters(urls):
+    """The RADIUS servers' RadSec counters, summed: requests, replies, dropped, paused, connections..."""
+    totals = {}
+    for url in urls:
+        try:
+            text = subprocess.run(["curl", "-s", "--max-time", "5", f"{url}/metrics"],
+                                  capture_output=True, text=True).stdout
+        except OSError:
+            continue
+        for line in text.splitlines():
+            m = RADSEC.match(line)
+            if m:
+                totals[m.group(1)] = totals.get(m.group(1), 0) + int(float(m.group(2)))
+    return totals
+
+
 LOW_DISK = 2 << 30  # below this, members and PostgreSQL may soon be unable to write: a step's result says so
 
 
@@ -544,6 +605,7 @@ def ladder(workload, steps, args, image, first):
         if dirty and args.reset:
             STACK.reset()
         restarts_before = STACK.restarts()
+        cpu_before = STACK.cpu_stats()
         # session ids are 32-bit: workloads 400M apart, probes 20M, generators 2M
         urls = {f"node-{n}": u for n, u in enumerate(STACK.member_urls())}
         urls.update({f"server-{n}": u for n, u in enumerate(STACK.server_urls())})
@@ -567,10 +629,13 @@ def ladder(workload, steps, args, image, first):
         step["servers"] = {n: v for n, v in after.items() if n.startswith("server-")}
         step["disk_free_bytes"] = STACK.disk_free()
         step["restarts"] = {n: c - restarts_before.get(n, 0) for n, c in STACK.restarts().items()}
+        step["throttling"] = throttling(cpu_before, STACK.cpu_stats())
         step["problems"], step["load_limited"] = verdict(step, args.p99_limit)
         dirty = bool(step["problems"]) and not step["load_limited"]
         results.append(step)
+        throttled = throttle_summary(step["throttling"])
         log(f"  {rate:>6}/s ×{count} → {step['rps']:>8}/s, p99 {step['p99_ms']} ms"
+            + (f" [throttled: {throttled}]" if throttled else "")
             + ((f"  ✗ {'; '.join(step['problems'])}" + (" (load-limited)" if step["load_limited"] else ""))
                if step["problems"] else "  ✓"))
         time.sleep(args.pause)
@@ -674,15 +739,25 @@ def storm(ceiling, args, image):
     connections = args.storm_connections * args.generators * len(STACK.servers())
     log(f"reconnect storm: {rate}/s of RadSec accounting over {connections} connections, all reconnected after "
         f"{seconds // 2} s")
+    counters_before, cpu_before = radsec_counters(STACK.server_urls()), STACK.cpu_stats()
     with Sampler(enabled=not STACK.remote):
         outputs = generators("radsec", rate, seconds, args.generators, image, STORM_FIRST_SESSION, args.interim,
                              connections=args.storm_connections, reconnect_at=seconds // 2)
     step = combine(outputs, rate, "radsec", seconds)
     step["connections"] = connections
+    # what the RADIUS servers saw: a request they answered late is not one they dropped
+    after = radsec_counters(STACK.server_urls())
+    step["radsec_server"] = {k: after[k] - counters_before.get(k, 0) for k in after}
+    step["throttling"] = throttling(cpu_before, STACK.cpu_stats())
     step["problems"] = verdict(step, 10_000)[0]  # the storm is allowed its gap, not requests left unanswered
     if "reconnect_ms" not in step:
         step["problems"].append("no generator reported its connections open again")
     r = step.get("reconnect_ms", {})
+    srv = step["radsec_server"]
+    if srv:
+        log(f"  RADIUS servers: {srv.get('requests', 0)} requests, {srv.get('replies', 0)} replies, "
+            f"{srv.get('dropped', 0)} dropped, {srv.get('paused', 0)} paused, {srv.get('replies_stale', 0)} replies "
+            f"to closed connections")
     log(f"  every connection open again after {r.get('max')} ms (median {r.get('median')} ms), "
         f"max latency {step.get('accounting', {}).get('max_ms')} ms"
         + (f"  ✗ {'; '.join(step['problems'])}" if step["problems"] else "  ✓ every request answered"))

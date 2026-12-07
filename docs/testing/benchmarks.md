@@ -75,6 +75,13 @@ and the harness waits until every member is ready again.
   15,187 Access-Requests/s in two runs, and accounting p99 at 500/s was 25 ms in one and 237 ms in another while
   authentication stayed fast): the cluster waits for the fsync before every Accounting-Response, so a slow disk shows
   in accounting latency only. Compare runs on similar machines, and judge a change by the trend, not by one run.
+- Per step the **CPU throttling** of each member and RADIUS server from its cgroup `cpu.stat`: the share of 100 ms
+  periods its CPU limit cut short and the time it was paused (`throttling`, also in the step's log line and, at each
+  ceiling, on the pages). A container held at its limit waits out the rest of the period, which shows as tail latency
+  at rates far below the ceiling.
+- In the reconnect storm, the RADIUS servers' **RadSec counters** (`radsec_server`: requests, replies, dropped,
+  paused, replies to closed connections), so a request answered after the generator's timeout is told apart from one
+  the server dropped.
 - `radclient load` catches up after a stall of up to 100 ms (a GC pause, a busy host) by sending faster for a moment,
   so short stalls do not lower the delivered rate.
 - Per step: throughput, p50/p99/max latency, retransmissions, every container's average and peak CPU and peak memory
