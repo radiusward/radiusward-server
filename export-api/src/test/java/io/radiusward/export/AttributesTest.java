@@ -76,4 +76,54 @@ class AttributesTest {
                 .contains("NAS-Port-Type");
         assertThat(ATTRIBUTES.json(new byte[0], Set.of())).isNull();
     }
+
+    private static String text(byte[] raw, Attributes.Fields f, int text) {
+        int at = f.offset(text);
+        return at < 0
+                ? null
+                : new String(raw, at, f.length(text), java.nio.charset.StandardCharsets.UTF_8).replace("\0", "");
+    }
+
+    private static String ip(long address) {
+        return address < 0 ? null : io.radiusward.radius.codec.AttributeValues.ipv4String(address);
+    }
+
+    /** ADR 0071: fields() are where common()'s values sit, for any attribute section, malformed ones included. */
+    @Test
+    void fieldsLocateTheSameValuesAsCommon() {
+        Attributes attributes = new Attributes(DictionaryLoader.loadBundled());
+        java.util.SplittableRandom random = new java.util.SplittableRandom(13);
+        int[] types = {1, 4, 8, 30, 31, 32, 49, 50, 40, 44, 26};
+        for (int n = 0; n < 20_000; n++) {
+            java.io.ByteArrayOutputStream section = new java.io.ByteArrayOutputStream();
+            int count = random.nextInt(8);
+            for (int a = 0; a < count; a++) {
+                int type = types[random.nextInt(types.length)];
+                int length = type == 4 || type == 8 || type == 49 ? 4 : random.nextInt(12);
+                section.write(type);
+                section.write(random.nextInt(20) == 0 ? random.nextInt(256) : length + 2); // sometimes a broken length
+                for (int i = 0; i < length; i++) {
+                    section.write(random.nextInt(4) == 0 ? random.nextInt(256) : 'a' + random.nextInt(26));
+                }
+            }
+            byte[] raw = section.toByteArray();
+            Attributes.Common c = attributes.common(raw);
+            Attributes.Fields f = attributes.fields(raw);
+            String at = java.util.HexFormat.of().formatHex(raw);
+            assertThat(text(raw, f, Attributes.Fields.USER_NAME)).as(at).isEqualTo(c.userName());
+            assertThat(text(raw, f, Attributes.Fields.NAS_IDENTIFIER)).as(at).isEqualTo(c.nasIdentifier());
+            assertThat(text(raw, f, Attributes.Fields.CALLING_STATION_ID))
+                    .as(at)
+                    .isEqualTo(c.callingStationId());
+            assertThat(text(raw, f, Attributes.Fields.CALLED_STATION_ID)).as(at).isEqualTo(c.calledStationId());
+            assertThat(text(raw, f, Attributes.Fields.MULTI_SESSION_ID)).as(at).isEqualTo(c.acctMultiSessionId());
+            assertThat(ip(f.framedIp())).as(at).isEqualTo(c.framedIp());
+            assertThat(ip(f.nasIp())).as(at).isEqualTo(c.nasIp());
+            assertThat(f.hasTerminateCause() ? f.terminateCause() : null).as(at).isEqualTo(c.terminateCause());
+        }
+        Attributes.Fields none = attributes.fields(null);
+        assertThat(none.offset(Attributes.Fields.USER_NAME)).isEqualTo(-1);
+        assertThat(none.framedIp()).isEqualTo(-1);
+        assertThat(none.hasTerminateCause()).isFalse();
+    }
 }

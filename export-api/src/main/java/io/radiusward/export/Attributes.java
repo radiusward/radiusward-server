@@ -93,21 +93,9 @@ public final class Attributes {
     }
 
     public Common common(byte[] attributes) {
-        if (attributes == null || attributes.length == 0) {
+        if (!extract(attributes)) {
             return Common.NONE;
         }
-        int length = RadiusPacket.HEADER_LENGTH + attributes.length;
-        if (length > RadiusPacket.MAX_LENGTH) {
-            return Common.NONE;
-        }
-        packetBuffer.putByte(RadiusPacket.CODE_OFFSET, (byte) 4);
-        packetBuffer.putByte(RadiusPacket.IDENTIFIER_OFFSET, (byte) 0);
-        packetBuffer.putShort(RadiusPacket.LENGTH_OFFSET, (short) length, java.nio.ByteOrder.BIG_ENDIAN);
-        packetBuffer.putBytes(RadiusPacket.HEADER_LENGTH, attributes);
-        if (packet.wrap(packetBuffer, 0, length) != io.radiusward.radius.codec.DecodeStatus.OK) {
-            return Common.NONE;
-        }
-        extractor.extract(packet, fields);
         return new Common(
                 string(AccountingFields.USER_NAME, fields.userNameOffset(), fields.userNameLength()),
                 fields.has(AccountingFields.FRAMED_IP_ADDRESS)
@@ -130,12 +118,139 @@ public final class Attributes {
                         fields.multiSessionIdLength()));
     }
 
+    /** The common attributes of {@code attributes} into {@link #fields}; {@code false} if there are none to read. */
+    private boolean extract(byte[] attributes) {
+        if (attributes == null || attributes.length == 0) {
+            return false;
+        }
+        int length = RadiusPacket.HEADER_LENGTH + attributes.length;
+        if (length > RadiusPacket.MAX_LENGTH) {
+            return false;
+        }
+        packetBuffer.putByte(RadiusPacket.CODE_OFFSET, (byte) 4);
+        packetBuffer.putByte(RadiusPacket.IDENTIFIER_OFFSET, (byte) 0);
+        packetBuffer.putShort(RadiusPacket.LENGTH_OFFSET, (short) length, java.nio.ByteOrder.BIG_ENDIAN);
+        packetBuffer.putBytes(RadiusPacket.HEADER_LENGTH, attributes);
+        if (packet.wrap(packetBuffer, 0, length) != io.radiusward.radius.codec.DecodeStatus.OK) {
+            return false;
+        }
+        extractor.extract(packet, fields);
+        return true;
+    }
+
     private String string(int field, int offset, int length) {
         if (!fields.has(field)) {
             return null;
         }
         String s = AttributeValues.string(fields.buffer(), offset, length);
         return s.indexOf('\0') >= 0 ? s.replace("\0", "") : s;
+    }
+
+    /**
+     * Where the {@link Common} values sit in a raw attribute section, without making strings (ADR 0071): a sink that
+     * writes bytes copies the text values straight from the section. The same values as {@link #common}: a text value
+     * read from its bytes as UTF-8 with U+0000 removed is the string {@code common} returns.
+     *
+     * @return one instance, reused: valid until the next call
+     */
+    public Fields fields(byte[] attributes) {
+        Fields f = view;
+        if (!extract(attributes)) {
+            f.clear();
+            return f;
+        }
+        f.set(Fields.USER_NAME, AccountingFields.USER_NAME, fields.userNameOffset(), fields.userNameLength());
+        f.set(
+                Fields.NAS_IDENTIFIER,
+                AccountingFields.NAS_IDENTIFIER,
+                fields.nasIdentifierOffset(),
+                fields.nasIdentifierLength());
+        f.set(
+                Fields.CALLING_STATION_ID,
+                AccountingFields.CALLING_STATION_ID,
+                fields.callingStationIdOffset(),
+                fields.callingStationIdLength());
+        f.set(
+                Fields.CALLED_STATION_ID,
+                AccountingFields.CALLED_STATION_ID,
+                fields.calledStationIdOffset(),
+                fields.calledStationIdLength());
+        f.set(
+                Fields.MULTI_SESSION_ID,
+                AccountingFields.MULTI_SESSION_ID,
+                fields.multiSessionIdOffset(),
+                fields.multiSessionIdLength());
+        f.framedIp = fields.has(AccountingFields.FRAMED_IP_ADDRESS) ? fields.framedIpAddress() : -1;
+        f.nasIp = fields.has(AccountingFields.NAS_IP_ADDRESS) ? fields.nasIpAddress() : -1;
+        f.hasTerminateCause = fields.has(AccountingFields.TERMINATE_CAUSE);
+        f.terminateCause = f.hasTerminateCause ? (int) fields.terminateCause() : 0;
+        return f;
+    }
+
+    private final Fields view = new Fields();
+
+    /** The {@link Common} values of one attribute section as positions and numbers; see {@link #fields}. */
+    public final class Fields {
+        public static final int USER_NAME = 0;
+        public static final int NAS_IDENTIFIER = 1;
+        public static final int CALLING_STATION_ID = 2;
+        public static final int CALLED_STATION_ID = 3;
+        public static final int MULTI_SESSION_ID = 4;
+
+        private final int[] offset = new int[5];
+        private final int[] length = new int[5];
+        private long framedIp = -1;
+        private long nasIp = -1;
+        private boolean hasTerminateCause;
+        private int terminateCause;
+
+        private Fields() {
+            clear();
+        }
+
+        private void clear() {
+            java.util.Arrays.fill(offset, -1);
+            java.util.Arrays.fill(length, 0);
+            framedIp = -1;
+            nasIp = -1;
+            hasTerminateCause = false;
+            terminateCause = 0;
+        }
+
+        private void set(int text, int field, int packetOffset, int valueLength) {
+            boolean present = fields.has(field);
+            offset[text] = present ? packetOffset - RadiusPacket.HEADER_LENGTH : -1;
+            length[text] = present ? valueLength : 0;
+        }
+
+        /** Where the value of {@code text} ({@link #USER_NAME}, …) starts in the section; -1 when absent. */
+        public int offset(int text) {
+            return offset[text];
+        }
+
+        /** Its length in bytes; 0 when absent. */
+        public int length(int text) {
+            return length[text];
+        }
+
+        /** Framed-IP-Address as an unsigned 32-bit number; -1 when absent. */
+        public long framedIp() {
+            return framedIp;
+        }
+
+        /** NAS-IP-Address as an unsigned 32-bit number; -1 when absent. */
+        public long nasIp() {
+            return nasIp;
+        }
+
+        public boolean hasTerminateCause() {
+            return hasTerminateCause;
+        }
+
+        /** Acct-Terminate-Cause, as {@link Common#terminateCause} has it; only meaningful when present. */
+        public int terminateCause() {
+            return terminateCause;
+        }
     }
 
     /** Canonical JSON of all attributes except {@code exclude} (by dictionary name); {@code null} if none remain. */

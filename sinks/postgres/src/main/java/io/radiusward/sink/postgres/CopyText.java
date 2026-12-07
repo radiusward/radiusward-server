@@ -4,15 +4,15 @@
  */
 package io.radiusward.sink.postgres;
 
-import java.io.Reader;
+import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
 /**
- * Rows in COPY's text format (tab-separated columns, {@code \N} for NULL, backslash escapes, a newline per row),
- * written into one buffer the sink reuses from batch to batch. Numbers, UUIDs and timestamps are written as digits
- * straight into it, a column without a character to escape is copied in one piece, and {@link #reader} hands the
- * buffer to the driver without copying it: a profile of a member exporting 12,000 records/s showed most of its
- * allocation in the strings the previous text building made per column and per batch.
+ * Rows in COPY's text format (tab-separated columns, {@code \N} for NULL, backslash escapes, a newline per row), as
+ * the UTF-8 bytes the driver sends (it talks UTF-8 to the server), written into one buffer the sink reuses from batch to
+ * batch (ADR 0071). Numbers, UUIDs, addresses and timestamps are written as digits straight into it; a text attribute
+ * is copied straight from the raw attribute bytes when they are valid UTF-8 ({@link #utf8}), escaped on the way, and
+ * goes through a {@code String} only when they are not, so the bytes are those the decoded string would encode to.
  *
  * <p>Not thread-safe: one per sink, used on the sink's thread.
  */
@@ -21,131 +21,302 @@ final class CopyText {
     /** A batch larger than this does not keep its buffer: the next one starts small again. */
     private static final int KEEP_CAPACITY = 4 << 20;
 
-    private static final char[] HEX = "0123456789abcdef".toCharArray();
+    private static final int INITIAL = 64 * 1024;
+    private static final byte[] HEX = "0123456789abcdef".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] NULL = {'\\', 'N'};
 
-    private StringBuilder out = new StringBuilder(64 * 1024);
+    private byte[] buf = new byte[INITIAL];
+    private int length;
     private boolean first = true;
 
     /** Starts a new batch. */
     CopyText reset() {
-        if (out.capacity() > KEEP_CAPACITY) {
-            out = new StringBuilder(64 * 1024);
-        } else {
-            out.setLength(0);
+        if (buf.length > KEEP_CAPACITY) {
+            buf = new byte[INITIAL];
         }
+        length = 0;
         first = true;
         return this;
     }
 
+    /** The bytes written since {@link #reset}: {@code bytes()[0 .. length())}. */
+    byte[] bytes() {
+        return buf;
+    }
+
+    int length() {
+        return length;
+    }
+
+    /** The rows as text, for tests. */
+    String text() {
+        return new String(buf, 0, length, StandardCharsets.UTF_8);
+    }
+
     /** Ends a row. */
     void endRow() {
-        out.append('\n');
+        put((byte) '\n');
         first = true;
     }
 
-    private StringBuilder next() {
+    private void next() {
         if (!first) {
-            out.append('\t');
+            put((byte) '\t');
         }
         first = false;
-        return out;
+    }
+
+    private void room(int more) {
+        if (length + more > buf.length) {
+            buf = java.util.Arrays.copyOf(buf, Math.max(buf.length * 2, length + more));
+        }
+    }
+
+    private void put(byte b) {
+        room(1);
+        buf[length++] = b;
+    }
+
+    private void nul() {
+        room(2);
+        buf[length++] = NULL[0];
+        buf[length++] = NULL[1];
     }
 
     /** A text column, escaped; {@code null} is NULL. */
     void text(String value) {
-        StringBuilder b = next();
+        next();
         if (value == null) {
-            b.append("\\N");
+            nul();
             return;
         }
         int n = value.length();
-        int i = 0;
-        while (i < n && !special(value.charAt(i))) {
-            i++;
-        }
-        if (i == n) {
-            b.append(value); // the common case: nothing to escape
-            return;
-        }
-        b.append(value, 0, i);
-        for (; i < n; i++) {
+        room(n);
+        for (int i = 0; i < n; i++) {
             char ch = value.charAt(i);
-            switch (ch) {
-                case '\\' -> b.append("\\\\");
-                case '\t' -> b.append("\\t");
-                case '\n' -> b.append("\\n");
-                case '\r' -> b.append("\\r");
-                case '\0' -> {} // PostgreSQL text cannot hold U+0000
-                default -> b.append(ch);
+            if (ch >= 0x80) {
+                // the rest as UTF-8; COPY's special characters are all ASCII, so escaping the bytes is the same
+                escaped(value.substring(i).getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            ascii(ch);
+        }
+    }
+
+    private void ascii(int ch) {
+        switch (ch) {
+            case '\\' -> two('\\', '\\');
+            case '\t' -> two('\\', 't');
+            case '\n' -> two('\\', 'n');
+            case '\r' -> two('\\', 'r');
+            case 0 -> {} // PostgreSQL text cannot hold U+0000
+            default -> put((byte) ch);
+        }
+    }
+
+    private void two(char a, char b) {
+        room(2);
+        buf[length++] = (byte) a;
+        buf[length++] = (byte) b;
+    }
+
+    private void escaped(byte[] utf8) {
+        room(utf8.length);
+        for (byte b : utf8) {
+            if (b >= 0) {
+                ascii(b);
+            } else {
+                put(b);
             }
         }
     }
 
-    private static boolean special(char ch) {
-        return ch == '\\' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\0';
+    /**
+     * A text attribute from its raw bytes ({@code offset} -1: absent, NULL): copied as they are when they are valid
+     * UTF-8, with COPY's escapes and U+0000 left out; otherwise decoded as Java does (U+FFFD for each malformed
+     * sequence) and written like {@link #text}. Either way the bytes are those of the string the decoding gives.
+     */
+    void utf8(byte[] source, int offset, int count) {
+        if (offset < 0) {
+            next();
+            nul();
+            return;
+        }
+        int start = length;
+        boolean wasFirst = first;
+        next();
+        room(count);
+        int end = offset + count;
+        int i = offset;
+        while (i < end) {
+            int b = source[i] & 0xFF;
+            if (b < 0x80) {
+                ascii(b);
+                i++;
+                continue;
+            }
+            int n = sequence(source, i, end);
+            if (n == 0) {
+                length = start; // not valid UTF-8: as the decoded string, like every other text
+                first = wasFirst;
+                text(new String(source, offset, count, StandardCharsets.UTF_8));
+                return;
+            }
+            room(n);
+            System.arraycopy(source, i, buf, length, n);
+            length += n;
+            i += n;
+        }
     }
 
-    /** A column known to need no escaping (a constant, hex digits). */
-    void raw(String value) {
-        next().append(value);
+    /**
+     * The length of the well-formed UTF-8 sequence of more than one byte at {@code at} (RFC 3629, as the JDK decodes:
+     * no overlong forms, no surrogates, nothing above U+10FFFF), 0 if it is not one.
+     */
+    private static int sequence(byte[] s, int at, int end) {
+        int b0 = s[at] & 0xFF;
+        if (b0 >= 0xC2 && b0 <= 0xDF) {
+            return at + 1 < end && cont(s[at + 1]) ? 2 : 0;
+        }
+        if (b0 >= 0xE0 && b0 <= 0xEF) {
+            if (at + 2 >= end) {
+                return 0;
+            }
+            int b1 = s[at + 1] & 0xFF;
+            boolean second = b0 == 0xE0 ? b1 >= 0xA0 && b1 <= 0xBF : b0 == 0xED ? b1 >= 0x80 && b1 <= 0x9F : cont(b1);
+            return second && cont(s[at + 2]) ? 3 : 0;
+        }
+        if (b0 >= 0xF0 && b0 <= 0xF4) {
+            if (at + 3 >= end) {
+                return 0;
+            }
+            int b1 = s[at + 1] & 0xFF;
+            boolean second = b0 == 0xF0 ? b1 >= 0x90 && b1 <= 0xBF : b0 == 0xF4 ? b1 >= 0x80 && b1 <= 0x8F : cont(b1);
+            return second && cont(s[at + 2]) && cont(s[at + 3]) ? 4 : 0;
+        }
+        return 0;
+    }
+
+    private static boolean cont(int b) {
+        return (b & 0xC0) == 0x80;
+    }
+
+    private static boolean cont(byte b) {
+        return (b & 0xC0) == 0x80;
+    }
+
+    /** A column known to need no escaping (a constant, hex digits); ASCII. */
+    void raw(String ascii) {
+        next();
+        int n = ascii.length();
+        room(n);
+        for (int i = 0; i < n; i++) {
+            buf[length++] = (byte) ascii.charAt(i);
+        }
     }
 
     void number(long value) {
-        next().append(value);
+        next();
+        digits(value);
     }
 
     /** A nullable number; {@code null} is NULL. */
     void number(Long value) {
         if (value == null) {
-            next().append("\\N");
+            next();
+            nul();
         } else {
-            next().append(value.longValue());
+            number(value.longValue());
         }
     }
 
     void number(Integer value) {
         if (value == null) {
-            next().append("\\N");
+            next();
+            nul();
         } else {
-            next().append(value.intValue());
+            number(value.longValue());
         }
+    }
+
+    private void digits(long value) {
+        if (value == Long.MIN_VALUE) {
+            for (byte b : Long.toString(value).getBytes(StandardCharsets.US_ASCII)) {
+                put(b);
+            }
+            return;
+        }
+        room(20);
+        if (value < 0) {
+            buf[length++] = '-';
+            value = -value;
+        }
+        int start = length;
+        do {
+            buf[length++] = (byte) ('0' + value % 10);
+            value /= 10;
+        } while (value > 0);
+        for (int a = start, b = length - 1; a < b; a++, b--) {
+            byte t = buf[a];
+            buf[a] = buf[b];
+            buf[b] = t;
+        }
+    }
+
+    /** An IPv4 address as a dotted quad, from its unsigned 32-bit value; -1 is NULL. */
+    void ipv4(long address) {
+        next();
+        if (address < 0) {
+            nul();
+            return;
+        }
+        digits((address >> 24) & 0xFF);
+        put((byte) '.');
+        digits((address >> 16) & 0xFF);
+        put((byte) '.');
+        digits((address >> 8) & 0xFF);
+        put((byte) '.');
+        digits(address & 0xFF);
     }
 
     /** A UUID in its canonical form, as {@link UUID#toString()} writes it. */
     void uuid(UUID value) {
-        StringBuilder b = next();
+        next();
         if (value == null) {
-            b.append("\\N");
+            nul();
             return;
         }
+        room(36);
         long msb = value.getMostSignificantBits();
         long lsb = value.getLeastSignificantBits();
-        hex(b, msb >>> 32, 8);
-        b.append('-');
-        hex(b, msb >>> 16, 4);
-        b.append('-');
-        hex(b, msb, 4);
-        b.append('-');
-        hex(b, lsb >>> 48, 4);
-        b.append('-');
-        hex(b, lsb, 12);
+        hex(msb >>> 32, 8);
+        buf[length++] = '-';
+        hex(msb >>> 16, 4);
+        buf[length++] = '-';
+        hex(msb, 4);
+        buf[length++] = '-';
+        hex(lsb >>> 48, 4);
+        buf[length++] = '-';
+        hex(lsb, 12);
     }
 
-    private static void hex(StringBuilder b, long value, int digits) {
-        for (int shift = (digits - 1) * 4; shift >= 0; shift -= 4) {
-            b.append(HEX[(int) (value >>> shift) & 0xF]);
+    private void hex(long value, int count) {
+        for (int shift = (count - 1) * 4; shift >= 0; shift -= 4) {
+            buf[length++] = HEX[(int) (value >>> shift) & 0xF];
         }
     }
 
     /** A UTC timestamp with milliseconds, {@code 2026-12-07T09:30:00.123Z}, which {@code timestamptz} reads. */
     void timestampMillis(long epochMillis) {
-        timestamp(next(), Math.floorDiv(epochMillis, 1000L), (int) Math.floorMod(epochMillis, 1000L), true);
+        next();
+        timestamp(Math.floorDiv(epochMillis, 1000L), (int) Math.floorMod(epochMillis, 1000L), true);
     }
 
     /** A nullable UTC timestamp in whole milliseconds; {@code null} is NULL. */
     void timestampMillis(Long epochMillis) {
         if (epochMillis == null) {
-            next().append("\\N");
+            next();
+            nul();
         } else {
             timestampMillis(epochMillis.longValue());
         }
@@ -153,39 +324,42 @@ final class CopyText {
 
     /** A nullable UTC timestamp in whole seconds, {@code 2026-12-07T09:30:00Z}; {@code null} is NULL. */
     void timestampSeconds(Long epochSeconds) {
+        next();
         if (epochSeconds == null) {
-            next().append("\\N");
+            nul();
         } else {
-            timestamp(next(), epochSeconds, 0, false);
+            timestamp(epochSeconds, 0, false);
         }
     }
 
     /** The UTC day of a timestamp, {@code 2026-12-07}. */
     void day(long epochMillis) {
-        date(next(), Math.floorDiv(Math.floorDiv(epochMillis, 1000L), 86_400L));
+        next();
+        date(Math.floorDiv(Math.floorDiv(epochMillis, 1000L), 86_400L));
     }
 
-    private static void timestamp(StringBuilder b, long epochSeconds, int millis, boolean withMillis) {
+    private void timestamp(long epochSeconds, int millis, boolean withMillis) {
         long days = Math.floorDiv(epochSeconds, 86_400L);
         int secondOfDay = (int) Math.floorMod(epochSeconds, 86_400L);
-        date(b, days);
-        b.append('T');
-        two(b, secondOfDay / 3600);
-        b.append(':');
-        two(b, secondOfDay / 60 % 60);
-        b.append(':');
-        two(b, secondOfDay % 60);
+        date(days);
+        room(14);
+        buf[length++] = 'T';
+        two(secondOfDay / 3600);
+        buf[length++] = ':';
+        two(secondOfDay / 60 % 60);
+        buf[length++] = ':';
+        two(secondOfDay % 60);
         if (withMillis) {
-            b.append('.');
-            b.append((char) ('0' + millis / 100));
-            b.append((char) ('0' + millis / 10 % 10));
-            b.append((char) ('0' + millis % 10));
+            buf[length++] = '.';
+            buf[length++] = (byte) ('0' + millis / 100);
+            buf[length++] = (byte) ('0' + millis / 10 % 10);
+            buf[length++] = (byte) ('0' + millis % 10);
         }
-        b.append('Z');
+        buf[length++] = 'Z';
     }
 
-    /** The proleptic Gregorian date of a day since 1970-01-01 (H. Hinnant's civil_from_days). */
-    private static void date(StringBuilder b, long epochDay) {
+    /** The proleptic Gregorian date of a day since 1970-01-01 (H. Hinnant's civil_from_days), as LocalDate writes it. */
+    private void date(long epochDay) {
         long z = epochDay + 719_468;
         long era = Math.floorDiv(z, 146_097L);
         long doe = z - era * 146_097; // [0, 146096]
@@ -195,61 +369,34 @@ final class CopyText {
         int day = (int) (doy - (153 * mp + 2) / 5 + 1);
         int month = (int) (mp < 10 ? mp + 3 : mp - 9);
         long year = yoe + era * 400 + (month <= 2 ? 1 : 0);
-        // as LocalDate writes it: at least four digits, a sign before years outside 0..9999
+        room(16);
+        // at least four digits, a sign before years outside 0..9999
         if (year > 9999) {
-            b.append('+').append(year);
+            buf[length++] = '+';
+            digits(year);
         } else {
             if (year < 0) {
-                b.append('-');
+                buf[length++] = '-';
                 year = -year;
             }
             if (year > 9999) {
-                b.append(year);
+                digits(year);
             } else {
-                b.append((char) ('0' + year / 1000));
-                b.append((char) ('0' + year / 100 % 10));
-                b.append((char) ('0' + year / 10 % 10));
-                b.append((char) ('0' + year % 10));
+                buf[length++] = (byte) ('0' + year / 1000);
+                buf[length++] = (byte) ('0' + year / 100 % 10);
+                buf[length++] = (byte) ('0' + year / 10 % 10);
+                buf[length++] = (byte) ('0' + year % 10);
             }
         }
-        b.append('-');
-        two(b, month);
-        b.append('-');
-        two(b, day);
+        room(6);
+        buf[length++] = '-';
+        two(month);
+        buf[length++] = '-';
+        two(day);
     }
 
-    private static void two(StringBuilder b, int value) {
-        b.append((char) ('0' + value / 10));
-        b.append((char) ('0' + value % 10));
-    }
-
-    /** The text so far, for tests. */
-    String text() {
-        return out.toString();
-    }
-
-    /** The rows written since {@link #reset}, read without copying them. */
-    Reader reader() {
-        StringBuilder source = out;
-        return new Reader() {
-            private int at;
-
-            @Override
-            public int read(char[] buffer, int offset, int length) {
-                int left = source.length() - at;
-                if (left <= 0) {
-                    return -1;
-                }
-                int n = Math.min(length, left);
-                source.getChars(at, at + n, buffer, offset);
-                at += n;
-                return n;
-            }
-
-            @Override
-            public void close() {
-                // nothing held
-            }
-        };
+    private void two(int value) {
+        buf[length++] = (byte) ('0' + value / 10);
+        buf[length++] = (byte) ('0' + value % 10);
     }
 }

@@ -34,6 +34,7 @@ import java.util.Locale;
 import java.util.Properties;
 import java.util.Set;
 import org.postgresql.PGConnection;
+import org.postgresql.copy.CopyIn;
 import org.postgresql.copy.CopyManager;
 
 /**
@@ -192,15 +193,28 @@ public final class PostgresSink implements AccountingSink {
     private void writeRows(List<ExportEvent> rows, List<SessionSnapshot> sessions) throws SQLException, IOException {
         if (!rows.isEmpty()) {
             ensurePartitions(rows);
-            copy.copyIn("COPY staging_event FROM STDIN", eventText(rows).reader());
+            copyIn("COPY staging_event FROM STDIN", eventText(rows));
             try (Statement st = connection.createStatement()) {
                 st.executeUpdate(INSERT_EVENTS);
             }
         }
         if (!sessions.isEmpty()) {
-            copy.copyIn("COPY staging_session FROM STDIN", sessionText(sessions).reader());
+            copyIn("COPY staging_session FROM STDIN", sessionText(sessions));
             try (Statement st = connection.createStatement()) {
                 st.executeUpdate(UPSERT_SESSIONS);
+            }
+        }
+    }
+
+    /** COPY of rows already written as UTF-8: the driver sends the bytes as they are (ADR 0071). */
+    private void copyIn(String sql, CopyText rows) throws SQLException {
+        CopyIn in = copy.copyIn(sql);
+        try {
+            in.writeToCopy(rows.bytes(), 0, rows.length());
+            in.endCopy();
+        } finally {
+            if (in.isActive()) {
+                in.cancelCopy();
             }
         }
     }
@@ -346,7 +360,8 @@ public final class PostgresSink implements AccountingSink {
     CopyText eventText(List<ExportEvent> rows) {
         CopyText t = text.reset();
         for (ExportEvent e : rows) {
-            Attributes.Common c = attributes.common(e.rawAttributes());
+            byte[] raw = e.rawAttributes();
+            Attributes.Fields c = attributes.fields(raw);
             t.day(e.commitTime());
             t.uuid(e.eventId());
             t.number(e.logPosition());
@@ -361,11 +376,11 @@ public final class PostgresSink implements AccountingSink {
             t.number(e.sessionTime());
             t.number(e.inputOctets());
             t.number(e.outputOctets());
-            t.text(c.userName());
-            t.text(c.framedIp());
-            t.text(c.nasIp());
-            t.text(c.callingStationId());
-            t.number(c.terminateCause());
+            text(t, raw, c, Attributes.Fields.USER_NAME);
+            t.ipv4(c.framedIp());
+            t.ipv4(c.nasIp());
+            text(t, raw, c, Attributes.Fields.CALLING_STATION_ID);
+            terminateCause(t, c);
             t.raw("0");
             t.number(Attributes.JSON_FORMAT);
             t.text(
@@ -374,7 +389,7 @@ public final class PostgresSink implements AccountingSink {
                             : null);
             t.text(attributeMode.equals("raw") ? "\\x" + HexFormat.of().formatHex(e.rawAttributes()) : null);
             t.text(e.nasDevice());
-            t.text(c.acctMultiSessionId());
+            text(t, raw, c, Attributes.Fields.MULTI_SESSION_ID);
             t.endRow();
         }
         return t;
@@ -384,17 +399,18 @@ public final class PostgresSink implements AccountingSink {
     CopyText sessionText(List<SessionSnapshot> sessions) {
         CopyText t = text.reset();
         for (SessionSnapshot s : sessions) {
-            Attributes.Common c = attributes.common(s.rawAttributes());
+            byte[] raw = s.rawAttributes();
+            Attributes.Fields c = attributes.fields(raw);
             t.uuid(s.sessionKey());
             t.number(s.nasId());
             t.text(s.acctSessionId());
-            t.text(c.userName());
-            t.text(c.callingStationId());
-            t.text(c.framedIp());
-            t.text(c.nasIp());
+            text(t, raw, c, Attributes.Fields.USER_NAME);
+            text(t, raw, c, Attributes.Fields.CALLING_STATION_ID);
+            t.ipv4(c.framedIp());
+            t.ipv4(c.nasIp());
             t.raw(s.state() == SessionSnapshot.State.ACTIVE ? "1" : "2");
             t.number(s.closeCause().ordinal());
-            t.number(c.terminateCause());
+            terminateCause(t, c);
             t.number(s.statusType());
             t.number(s.sessionTime());
             t.number(s.inputOctets());
@@ -405,10 +421,23 @@ public final class PostgresSink implements AccountingSink {
             t.raw("0");
             t.number(s.projectionVersion());
             t.text(s.nasDevice());
-            t.text(c.acctMultiSessionId());
+            text(t, raw, c, Attributes.Fields.MULTI_SESSION_ID);
             t.endRow();
         }
         return t;
+    }
+
+    /** A common text attribute straight from the raw bytes (the {@code Fields} view is valid for this row only). */
+    private static void text(CopyText t, byte[] raw, Attributes.Fields fields, int text) {
+        t.utf8(raw, fields.offset(text), fields.length(text));
+    }
+
+    private static void terminateCause(CopyText t, Attributes.Fields fields) {
+        if (fields.hasTerminateCause()) {
+            t.number(fields.terminateCause());
+        } else {
+            t.number((Long) null);
+        }
     }
 
     private static LocalDate day(long epochMillis) {

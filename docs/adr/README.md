@@ -72,6 +72,6 @@
 | [0068](0068-embedded-radiusward-and-maven-central.md) | An embedded radiusward (one member, one RADIUS server) for development and tests, published on Maven Central under `io.radiusward` | Accepted |
 | [0069](0069-kafka-sink.md) | A Kafka sink: one Kafka transaction per batch with its checkpoint, fenced by `transactional.id` and epoch, topics keyed by session | Accepted |
 | [0070](0070-tacacs-plus.md) | TACACS+ for device administration: an agent in the RADIUS server, TLS 1.3 (RFC 9887), command authorization, accounting through the cluster | Accepted |
-| [0071](0071-exporter-allocation.md) | Exporter allocation: decode each record's attributes once per batch, write the PostgreSQL COPY data as bytes straight from the attributes, keep the per-event copy for now | Proposed |
+| [0071](0071-exporter-allocation.md) | Exporter allocation: the PostgreSQL sink writes its COPY data as bytes straight from the attributes (X2); decode-once measured and dropped (X1); the per-event copy deferred (X3) | Accepted |
 
 Format: context, decision, consequences. A superseded ADR stays and links to its replacement.
