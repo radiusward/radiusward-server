@@ -1,6 +1,6 @@
 # ADR 0071: Exporter allocation: bytes to the database
 
-Status: Accepted (2026-12-07), after measuring each step: X2 implemented, X1 measured and dropped, X3 deferred.
+Status: Accepted (2026-12-07), after measuring each step: X2 implemented; X1 and X3 implemented, measured and dropped.
 Refines ADR 0017 and ADR 0018.
 
 ## Context
@@ -39,16 +39,30 @@ session snapshots only, and each record is decoded once.
   by the exporter. It removed nothing in the default `sessions` mode (exporter allocation 787 → 784 MiB per 45 s at
   12,000 records/s) and 14 % in `sessions+events` (1,523 → 1,312 MiB), with no change in CPU, in return for a
   contract on a public API (a batch's attribute arrays must not change). Not worth it.
-- **X3 The per-event copy of raw attributes (deferred).** Avoiding it means batch-scoped slices instead of the
-  `byte[] rawAttributes` the public `ExportEvent` and `SessionSnapshot` records expose, an API change for plug-in
-  sinks. Proposed only if a later measurement shows it a large share, then in a minor release with a release note
-  (the export API's stability rule allows that before 1.0) and a compatibility accessor kept.
+- **X3 Lend the raw attributes as views instead of copying them (implemented, measured, dropped).** After X2,
+  `BatchBuilder` still copies each event's raw attributes out of the log buffer (which is reused) into a `byte[]` of
+  the event's own. X3 replaced that array in `ExportEvent` and `SessionSnapshot` by a read-only `RawAttributes` view
+  into one buffer per batch, borrowed until `write` returns (a view used later threw instead of reading another
+  batch's bytes; `toArray()` kept a copy; two buffers alternated; the embedded server's recording sink stored copies).
+  It worked, and every test passed, but measured twice at 12,000 records/s in the default `sessions` mode it took the
+  exporter's allocation from 281 to only **233 MiB** per 45 s (−17 %, about 1 MiB/s), with the same single collection
+  per 45 s: the copies were smaller than the per-type profile suggested (a sample's weight is charged to whichever
+  object triggered it), and each view is an object of its own. Not worth a breaking export API change and a lifetime
+  rule ("borrowed until `write` returns, keep `toArray()`") that every plug-in author would have to know and that
+  fails at runtime under load when forgotten. `rawAttributes()` stays a `byte[]` the record owns. Revisit only if
+  memory on the exporting member becomes the measured limit.
+- **X3b Reuse the Acct-Session-Id strings (not planned).** Another 54 MiB per 45 s is a `String` decoded per record for
+  the Acct-Session-Id. Reusing them means keeping one per active session on the exporting member, tens of MB at the
+  500,000 sessions the large profile carries, for about 1 MiB/s less garbage: not worth it unless a measurement says
+  otherwise.
 
 ## Alternatives
 - **Cache the decoded values inside the records** (a lazy field): the records are public Java records; a new
   component changes their canonical constructors, an API change for even less than X1 gave.
 - **Pool the `byte[]` copies**: a sink may keep a reference past `write` (a plug-in we do not know), so a pooled array
-  could change under it. Not safe for a public SPI.
+  could change under it without anyone noticing. Not safe for a public SPI; X3 tried the checked form of this reuse.
+- **Keep `byte[]` and add a slice accessor beside it**: every record would still carry the copy for the sinks that read
+  the array, so nothing is saved until the array goes.
 - **Binary COPY** (PostgreSQL's binary format): avoids text formatting entirely, but ties the sink to the server's
   internal representations (timestamps, numerics) and their versions; text COPY with bytes gets most of the gain.
 
@@ -56,8 +70,9 @@ session snapshots only, and each record is decoded once.
 - Measured with X2, default `sessions` mode, the same 12,000 records/s and recording: the exporter's allocation fell
   from 786 to **281 MiB** per 45 s (the whole member from 805 to 300 MiB), garbage collections from 4 to 2, and the
   exporter thread's CPU from 1.93 % to 1.56 %; every request was answered in both runs.
-- `export-api` grows by additive methods only (`Attributes.fields`, `Attributes.Fields`); existing sinks compile and
-  behave unchanged. The file and Kafka sinks keep using `common` and `json`.
+- X2: `export-api` grows by additive methods only (`Attributes.fields`, `Attributes.Fields`); existing sinks compile
+  and behave unchanged. The file and Kafka sinks keep using `common` and `json`.
+- The export API keeps its records as they are: no breaking change came out of this ADR.
 - Tests: `fields` locates the values `common` returns for 20,000 random attribute sections, malformed ones included;
   the bytes `CopyText` writes for a text attribute equal the encoding of the decoded string with U+0000 removed and
   COPY's escapes, for fixed cases (escapes, U+0000, multi-byte characters, overlong forms, surrogates, values above
