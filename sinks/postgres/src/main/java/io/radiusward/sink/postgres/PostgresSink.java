@@ -14,7 +14,6 @@ import io.radiusward.export.SinkContext;
 import io.radiusward.export.SqlMigrations;
 import io.radiusward.export.StorageMode;
 import java.io.IOException;
-import java.io.StringReader;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -71,6 +70,9 @@ public final class PostgresSink implements AccountingSink {
     private Duration eventsRetention;
     private Duration sessionsRetention;
     private final Set<LocalDate> partitions = new HashSet<>();
+    /** The COPY text of the batch being written, its buffer reused from batch to batch. */
+    private final CopyText text = new CopyText();
+
     private long nextHousekeepingMs;
 
     @Override
@@ -190,13 +192,13 @@ public final class PostgresSink implements AccountingSink {
     private void writeRows(List<ExportEvent> rows, List<SessionSnapshot> sessions) throws SQLException, IOException {
         if (!rows.isEmpty()) {
             ensurePartitions(rows);
-            copy.copyIn("COPY staging_event FROM STDIN", new StringReader(eventText(rows)));
+            copy.copyIn("COPY staging_event FROM STDIN", eventText(rows).reader());
             try (Statement st = connection.createStatement()) {
                 st.executeUpdate(INSERT_EVENTS);
             }
         }
         if (!sessions.isEmpty()) {
-            copy.copyIn("COPY staging_session FROM STDIN", new StringReader(sessionText(sessions)));
+            copy.copyIn("COPY staging_session FROM STDIN", sessionText(sessions).reader());
             try (Statement st = connection.createStatement()) {
                 st.executeUpdate(UPSERT_SESSIONS);
             }
@@ -340,110 +342,73 @@ public final class PostgresSink implements AccountingSink {
 
     // ---- COPY text format ----------------------------------------------------------------------
 
-    private String eventText(List<ExportEvent> rows) {
-        StringBuilder out = new StringBuilder(rows.size() * 400);
+    /** The events as COPY rows for {@code staging_event}, in its column order. */
+    CopyText eventText(List<ExportEvent> rows) {
+        CopyText t = text.reset();
         for (ExportEvent e : rows) {
             Attributes.Common c = attributes.common(e.rawAttributes());
-            col(out, day(e.commitTime()).toString(), true);
-            col(out, e.eventId().toString(), false);
-            col(out, Long.toString(e.logPosition()), false);
-            col(out, Instant.ofEpochMilli(e.commitTime()).toString(), false);
-            col(
-                    out,
-                    e.eventTimestamp() == null
-                            ? null
-                            : Instant.ofEpochSecond(e.eventTimestamp()).toString(),
-                    false);
-            col(out, Integer.toString(e.nasId()), false);
-            col(out, Integer.toString(e.serverId()), false);
-            col(out, e.sessionKey() == null ? null : e.sessionKey().toString(), false);
-            col(out, e.acctSessionId(), false);
-            col(out, Integer.toString(e.statusType()), false);
-            col(out, Integer.toString(e.outcome().ordinal() + 1), false); // 1 applied, 2 stale, 3 merged
-            col(out, e.sessionTime() == null ? null : e.sessionTime().toString(), false);
-            col(out, Long.toString(e.inputOctets()), false);
-            col(out, Long.toString(e.outputOctets()), false);
-            col(out, c.userName(), false);
-            col(out, c.framedIp(), false);
-            col(out, c.nasIp(), false);
-            col(out, c.callingStationId(), false);
-            col(out, c.terminateCause() == null ? null : c.terminateCause().toString(), false);
-            col(out, "0", false);
-            col(out, Integer.toString(Attributes.JSON_FORMAT), false);
-            col(
-                    out,
+            t.day(e.commitTime());
+            t.uuid(e.eventId());
+            t.number(e.logPosition());
+            t.timestampMillis(e.commitTime());
+            t.timestampSeconds(e.eventTimestamp());
+            t.number(e.nasId());
+            t.number(e.serverId());
+            t.uuid(e.sessionKey());
+            t.text(e.acctSessionId());
+            t.number(e.statusType());
+            t.number(e.outcome().ordinal() + 1); // 1 applied, 2 stale, 3 merged
+            t.number(e.sessionTime());
+            t.number(e.inputOctets());
+            t.number(e.outputOctets());
+            t.text(c.userName());
+            t.text(c.framedIp());
+            t.text(c.nasIp());
+            t.text(c.callingStationId());
+            t.number(c.terminateCause());
+            t.raw("0");
+            t.number(Attributes.JSON_FORMAT);
+            t.text(
                     attributeMode.startsWith("json")
                             ? attributes.json(e.rawAttributes(), Attributes.COMMON_NAMES)
-                            : null,
-                    false);
-            col(out, attributeMode.equals("raw") ? "\\x" + HexFormat.of().formatHex(e.rawAttributes()) : null, false);
-            col(out, e.nasDevice(), false);
-            col(out, c.acctMultiSessionId(), false);
-            out.append('\n');
+                            : null);
+            t.text(attributeMode.equals("raw") ? "\\x" + HexFormat.of().formatHex(e.rawAttributes()) : null);
+            t.text(e.nasDevice());
+            t.text(c.acctMultiSessionId());
+            t.endRow();
         }
-        return out.toString();
+        return t;
     }
 
-    private String sessionText(List<SessionSnapshot> sessions) {
-        StringBuilder out = new StringBuilder(sessions.size() * 300);
+    /** The session snapshots as COPY rows for {@code staging_session}, in its column order. */
+    CopyText sessionText(List<SessionSnapshot> sessions) {
+        CopyText t = text.reset();
         for (SessionSnapshot s : sessions) {
             Attributes.Common c = attributes.common(s.rawAttributes());
-            col(out, s.sessionKey().toString(), true);
-            col(out, Integer.toString(s.nasId()), false);
-            col(out, s.acctSessionId(), false);
-            col(out, c.userName(), false);
-            col(out, c.callingStationId(), false);
-            col(out, c.framedIp(), false);
-            col(out, c.nasIp(), false);
-            col(out, s.state() == SessionSnapshot.State.ACTIVE ? "1" : "2", false);
-            col(out, Integer.toString(s.closeCause().ordinal()), false);
-            col(out, c.terminateCause() == null ? null : c.terminateCause().toString(), false);
-            col(out, Integer.toString(s.statusType()), false);
-            col(out, s.sessionTime() == null ? null : s.sessionTime().toString(), false);
-            col(out, Long.toString(s.inputOctets()), false);
-            col(out, Long.toString(s.outputOctets()), false);
-            col(
-                    out,
-                    s.startedAt() == null
-                            ? null
-                            : Instant.ofEpochMilli(s.startedAt()).toString(),
-                    false);
-            col(out, Instant.ofEpochMilli(s.lastReceivedAt()).toString(), false);
-            col(
-                    out,
-                    s.stoppedAt() == null
-                            ? null
-                            : Instant.ofEpochMilli(s.stoppedAt()).toString(),
-                    false);
-            col(out, "0", false);
-            col(out, Long.toString(s.projectionVersion()), false);
-            col(out, s.nasDevice(), false);
-            col(out, c.acctMultiSessionId(), false);
-            out.append('\n');
+            t.uuid(s.sessionKey());
+            t.number(s.nasId());
+            t.text(s.acctSessionId());
+            t.text(c.userName());
+            t.text(c.callingStationId());
+            t.text(c.framedIp());
+            t.text(c.nasIp());
+            t.raw(s.state() == SessionSnapshot.State.ACTIVE ? "1" : "2");
+            t.number(s.closeCause().ordinal());
+            t.number(c.terminateCause());
+            t.number(s.statusType());
+            t.number(s.sessionTime());
+            t.number(s.inputOctets());
+            t.number(s.outputOctets());
+            t.timestampMillis(s.startedAt());
+            t.timestampMillis(s.lastReceivedAt());
+            t.timestampMillis(s.stoppedAt());
+            t.raw("0");
+            t.number(s.projectionVersion());
+            t.text(s.nasDevice());
+            t.text(c.acctMultiSessionId());
+            t.endRow();
         }
-        return out.toString();
-    }
-
-    /** One column of COPY's text format: tab-separated, {@code \N} for NULL, backslash escapes. */
-    private static void col(StringBuilder out, String value, boolean first) {
-        if (!first) {
-            out.append('\t');
-        }
-        if (value == null) {
-            out.append("\\N");
-            return;
-        }
-        for (int i = 0; i < value.length(); i++) {
-            char ch = value.charAt(i);
-            switch (ch) {
-                case '\\' -> out.append("\\\\");
-                case '\t' -> out.append("\\t");
-                case '\n' -> out.append("\\n");
-                case '\r' -> out.append("\\r");
-                case '\0' -> {} // PostgreSQL text cannot hold U+0000
-                default -> out.append(ch);
-            }
-        }
+        return t;
     }
 
     private static LocalDate day(long epochMillis) {
