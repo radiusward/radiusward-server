@@ -169,7 +169,9 @@ JMH = {"validate": "structure check of the packet and its attributes",
        "verifyAuthenticator": "the Request Authenticator (MD5 over the packet and the shared secret)",
        "extract": "the attributes accounting needs, read without allocating",
        "encodeResponse": "the Accounting-Response, signed",
-       "fullReceivePath": "all of the above: what a RADIUS server does per accounting packet before the cluster commit"}
+       "fullReceivePath": "all of the above: what a RADIUS server does per accounting packet before the cluster commit",
+       "verifyMessageAuthenticator": "an Access-Request's Message-Authenticator (HMAC-MD5), checked once per request",
+       "signAccessAccept": "an Access-Accept signed: its Message-Authenticator (HMAC-MD5) and Response Authenticator (MD5)"}
 
 
 def at_ceiling(w):
