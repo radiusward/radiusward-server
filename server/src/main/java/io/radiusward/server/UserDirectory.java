@@ -164,8 +164,9 @@ final class UserDirectory {
             return Authorization.of(AccessHandler.REJECT);
         }
         String limit = Restrictions.simultaneousUse(found.user().check());
+        List<AttributeItem> groupPasswords = auth.caches().groupPasswords; // this worker's, used up in each round
         for (UserRecord.Group group : found.user().groups()) {
-            List<AttributeItem> groupPasswords = new ArrayList<>();
+            groupPasswords.clear();
             String groupAuthType = checkItems.checks(
                     group.check(), request, groupPasswords, auth.policies().zone());
             if (groupAuthType == null) {
@@ -197,10 +198,11 @@ final class UserDirectory {
         List<AttributeItem> collected = new ArrayList<>();
         restrictions.collect(found.user().check(), collected, auth.policies().counters());
         for (UserRecord.Group group : found.user().groups()) {
+            groupPasswords.clear(); // only whether the group applies matters here
             if (checkItems.checks(
                             group.check(),
                             request,
-                            new ArrayList<>(),
+                            groupPasswords,
                             auth.policies().zone())
                     != null) {
                 restrictions.collect(group.check(), collected, auth.policies().counters());

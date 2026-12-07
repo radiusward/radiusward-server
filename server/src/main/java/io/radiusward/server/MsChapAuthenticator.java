@@ -178,11 +178,10 @@ final class MsChapAuthenticator {
         byte[] authenticator = new byte[16];
         context.request().buffer().getBytes(context.request().authenticatorOffset(), authenticator);
         if (method == AccessRequests.METHOD_MS_CHAP2) {
-            String success =
-                    MsChap.authenticatorResponseFromKey(outcome.ntHashHash, outcome.ntResponse, outcome.challengeHash);
-            byte[] value = new byte[1 + success.length()];
+            byte[] value = new byte[1 + MsChap.AUTHENTICATOR_RESPONSE_LENGTH];
             value[0] = (byte) outcome.ident;
-            System.arraycopy(success.getBytes(StandardCharsets.US_ASCII), 0, value, 1, success.length());
+            MsChap.writeAuthenticatorResponse(
+                    outcome.ntHashHash, outcome.ntResponse, outcome.challengeHash, value, 1); // S= and 40 hex digits
             out.vendorAttribute(Microsoft.VENDOR_ID, Microsoft.CHAP2_SUCCESS, value);
             byte[] master = MsChap.masterKeyFromKey(outcome.ntHashHash, outcome.ntResponse);
             writeMppeKeys(context, MsChap.serverKey(master, true), MsChap.serverKey(master, false));

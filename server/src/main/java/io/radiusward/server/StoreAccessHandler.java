@@ -52,6 +52,8 @@ final class StoreAccessHandler implements AccessHandler, AutoCloseable {
         final Object2ObjectHashMap<String, UserDirectory.Cached> users = new Object2ObjectHashMap<>();
         final Object2LongHashMap<String> verified = new Object2LongHashMap<>(Long.MIN_VALUE);
         final Object2ObjectHashMap<AttributeItem, ReplyEncoder.Encoded> encoded = new Object2ObjectHashMap<>();
+        /** The passwords of a group's check items while it is evaluated, used up at once (UserDirectory.authorize). */
+        final java.util.List<AttributeItem> groupPasswords = new java.util.ArrayList<>();
         /** The request this worker is deciding, reused for every request. */
         final AuthRequest request = new AuthRequest(this);
         /** The handler's generation the caches belong to (ADR 0054). */
