@@ -208,4 +208,31 @@ class PasswordCheckTest {
         assertThat(PasswordCheck.verify("LM-Password", "not hex", password)).isFalse();
         assertThat(PasswordCheck.isSlow("Crypt-Password", "$y$j9T$a$b")).isTrue();
     }
+
+    /** Attribute names are matched ignoring case; password values are not: a password in the wrong case fails. */
+    @Test
+    void namesIgnoreCaseValuesDoNot() {
+        for (String name : new String[] {"Cleartext-Password", "cleartext-password", "CLEARTEXT-PASSWORD"}) {
+            assertThat(PasswordCheck.isPassword(name)).as(name).isTrue();
+            assertThat(PasswordCheck.verify(name, "arctangent", PASSWORD))
+                    .as(name)
+                    .isTrue();
+            assertThat(PasswordCheck.verify(name, "arctangent", "ARCTANGENT".getBytes(StandardCharsets.UTF_8)))
+                    .as("the same password in upper case, " + name)
+                    .isFalse();
+            assertThat(PasswordCheck.verify(name, "ArcTangent", PASSWORD))
+                    .as("a stored password in mixed case, " + name)
+                    .isFalse();
+        }
+        for (String name : new String[] {"nt-password", "SSHA2-256-PASSWORD", "Crypt-Password", "lm-PASSWORD"}) {
+            assertThat(PasswordCheck.isPassword(name)).as(name).isTrue();
+        }
+        assertThat(PasswordCheck.isPassword("User-Password"))
+                .as("what a NAS sends is not a stored password")
+                .isFalse();
+        assertThat(PasswordCheck.isPassword("Auth-Type")).isFalse();
+        assertThat(PasswordCheck.isSlow("pbkdf2-password", "x")).isTrue();
+        assertThat(PasswordCheck.isSlow("CRYPT-PASSWORD", "x")).isTrue();
+        assertThat(PasswordCheck.isSlow("Cleartext-Password", "x")).isFalse();
+    }
 }
