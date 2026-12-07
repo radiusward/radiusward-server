@@ -124,6 +124,9 @@ class FakeStack:
     def restarts(self):
         return {}
 
+    def cpu_stats(self):
+        return {}
+
 
 class LadderTest(unittest.TestCase):
     """The ladder against a fake system: radiusward carries `capacity` requests/s, each generator sends at most
@@ -202,6 +205,43 @@ class FsyncTest(unittest.TestCase):
         with mock.patch.object(bench, "STACK", types.SimpleNamespace(remote=True)), \
                 mock.patch.object(bench, "run", side_effect=AssertionError("no docker for a remote stack")):
             self.assertIsNone(bench.probe_fsync("image"))
+
+
+class ThrottlingTest(unittest.TestCase):
+    """How often a container's CPU limit paused it during a step, from cgroup v2 cpu.stat."""
+
+    STAT = "usage_usec 2302601\nuser_usec 1986922\nnr_periods 58\nnr_throttled 12\nthrottled_usec 1104507\n"
+
+    def test_cpu_stat_is_read_as_numbers(self):
+        self.assertEqual(bench.parse_cpu_stat(self.STAT)["nr_throttled"], 12)
+        self.assertEqual(bench.parse_cpu_stat(self.STAT)["throttled_usec"], 1104507)
+        self.assertEqual(bench.parse_cpu_stat("garbage\n"), {})
+
+    def test_a_step_counts_the_periods_cut_short_and_the_time_lost(self):
+        before = {"node-1": {"nr_periods": 100, "nr_throttled": 10, "throttled_usec": 500_000},
+                  "server-a": {"nr_periods": 100, "nr_throttled": 0, "throttled_usec": 0}}
+        after = {"node-1": {"nr_periods": 700, "nr_throttled": 160, "throttled_usec": 9_500_000},
+                 "server-a": {"nr_periods": 700, "nr_throttled": 0, "throttled_usec": 0}}
+        t = bench.throttling(before, after)
+        self.assertEqual(t["node-1"], {"periods": 600, "throttled_periods": 150, "throttled_ms": 9000,
+                                       "throttled_pct": 25.0})
+        self.assertEqual(t["server-a"]["throttled_pct"], 0.0)
+        self.assertEqual(bench.throttle_summary(t), "node-1 25%", "only the ones it paused, worst first")
+
+
+class StormCountersTest(unittest.TestCase):
+    """The RADIUS servers' RadSec counters around the storm: late answers are not drops."""
+
+    METRICS = ('# TYPE radiusward_server_radsec_total counter\n'
+               'radiusward_server_radsec_total{server="1",result="requests"} 1000\n'
+               'radiusward_server_radsec_total{server="1",result="replies"} 998\n'
+               'radiusward_server_radsec_total{server="1",result="paused"} 3\n')
+
+    def test_the_counters_of_every_server_are_summed(self):
+        done = subprocess.CompletedProcess([], 0, self.METRICS, "")
+        with mock.patch.object(bench.subprocess, "run", return_value=done):
+            self.assertEqual(bench.radsec_counters(["http://a", "http://b"]),
+                             {"requests": 2000, "replies": 1996, "paused": 6})
 
 
 class OverloadTest(unittest.TestCase):
@@ -293,7 +333,8 @@ class RadsecTest(unittest.TestCase):
             return [load_line(rate * seconds, rate * seconds, 0, seconds, 2.0, 50.0)]
 
         args = types.SimpleNamespace(quick=False, duration=60, generators=1, storm_connections=16, interim=10)
-        stack = types.SimpleNamespace(remote=True, servers=lambda: ["a", "b"])
+        stack = types.SimpleNamespace(remote=True, servers=lambda: ["a", "b"], server_urls=lambda: [],
+                                      cpu_stats=lambda: {})
         with mock.patch.object(bench, "STACK", stack), mock.patch.object(bench, "generators", fake), \
                 mock.patch.object(bench, "log", lambda m: None):
             step = bench.storm(4000, args, "image")

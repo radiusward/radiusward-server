@@ -142,6 +142,25 @@ class PageTest(unittest.TestCase):
         self.assertNotIn("per 4 KiB write", page)
         self.assertNotIn("· CPU ", page)
 
+    def test_throttling_at_the_ceiling_and_the_servers_view_of_the_storm(self):
+        with open(FIXTURE) as f:
+            run = json.load(f)
+        acc = run["workloads"]["accounting"]
+        top = next(s for s in acc["steps"] if s.get("rps") == acc["ceiling_rps"])
+        top["throttling"] = {"node-1": {"periods": 600, "throttled_periods": 150, "throttled_ms": 9000,
+                                        "throttled_pct": 25.0},
+                             "server-a": {"periods": 600, "throttled_periods": 0, "throttled_ms": 0,
+                                          "throttled_pct": 0.0}}
+        run["storm"] = {"target_rps": 1475, "connections": 128, "rps": 1470.0, "problems": [],
+                        "reconnect_ms": {"max": 1378, "median": 1309, "generators": 4},
+                        "accounting": {"failed": 0, "max_ms": 2529.0},
+                        "radsec_server": {"requests": 230000, "replies": 230000, "dropped": 0, "paused": 41}}
+        with open(os.path.join(self.results, "bench-20261207T100000Z.json"), "w") as f:
+            json.dump(run, f)
+        page = self.build()
+        self.assertIn("At the ceiling the CPU limit paused: node-1 25% of the 100 ms periods", page)
+        self.assertIn("the RADIUS servers: 230,000 requests, 230,000 replies, 0 dropped, 41 paused", page)
+
     def test_runs_accumulate_and_the_newest_dedicated_one_is_featured(self):
         self.build()
         run = json.load(open(FIXTURE))
