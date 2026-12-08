@@ -94,7 +94,7 @@ Accept or Reject, with the published supplicant (`radiusward-client`), PEAP with
 TEAP with Basic-Password-Auth. `--eap-threads` (default 32) run them side by side, each with its own socket. They trust
 `--tls-ca`; EAP-TLS presents `--tls-cert` and `--tls-key` with the identity `--eap-tls-identity` (default the first
 user). `--eap-resume` shares one TLS session cache, so later logins resume earlier sessions as roaming devices do
-(PEAP so far; the supplicant does not yet resume EAP-TLS and TTLS sessions). The summary line `eap:` counts started,
+(EAP-TLS, PEAP and TTLS; the RADIUS server does not resume TEAP). The summary line `eap:` counts started,
 accepted, rejected and failed logins, the logins per second, the average rounds and the latency of a whole login, and
 names the first failure; a failed or rejected login makes the exit code non-zero.
 

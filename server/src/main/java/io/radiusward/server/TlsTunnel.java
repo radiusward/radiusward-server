@@ -38,6 +38,12 @@ abstract class TlsTunnel implements EapMethod {
     private byte[] outgoing;
     private int sent;
     private boolean finished;
+    /**
+     * A success held back until the peer has the session ticket sent with it: TLS 1.3 sends tickets after the handshake,
+     * and an EAP-Success carries no TLS data, so a peer told of success at once could never resume.
+     */
+    private Step afterTicket;
+
     private byte[] msk;
     private byte[] retryData; // a message whose inner check could not be answered: only its retransmission may come
     private long startedAt; // wall clock: a session created before it was resumed (ADR 0035)
@@ -252,6 +258,11 @@ abstract class TlsTunnel implements EapMethod {
             }
             outgoing = null; // our last message is through; what comes now answers it
             if (finished && payload == 0) {
+                if (afterTicket != null) { // the peer has the ticket: the success held back for it
+                    Step success = afterTicket;
+                    afterTicket = null;
+                    return success;
+                }
                 return settled(onAck(credentials));
             }
         }
@@ -276,7 +287,7 @@ abstract class TlsTunnel implements EapMethod {
                 if (resumed) {
                     config.context().resumed();
                     if (succeedsOnResumption()) {
-                        return Step.succeeded(msk);
+                        return successAfter(Step.succeeded(msk), out); // TTLS's fast reconnect, a ticket first
                     }
                 }
                 byte[] first = resumed ? onResumed() : null;
@@ -299,8 +310,11 @@ abstract class TlsTunnel implements EapMethod {
                 retryData = data.clone();
                 return step;
             }
-            if (out.size() == 0 || step.done()) {
+            if (out.size() == 0) {
                 return step;
+            }
+            if (step.done()) {
+                return successAfter(step, out); // e.g. TTLS with PAP: the inner method done with the client's Finished
             }
             // handshake records (e.g. a session ticket) and the method's answer go out together
             out.writeBytes(outgoing);
@@ -311,6 +325,19 @@ abstract class TlsTunnel implements EapMethod {
         if (out.size() == 0 && finished) {
             return Step.next(new byte[] {flags(0)}); // nothing to say after the handshake: the client's turn
         }
+        return send(out.toByteArray());
+    }
+
+    /**
+     * {@code step} as it is, unless it is a success and {@code out} holds TLS records the handshake produced after it
+     * ended (TLS 1.3's session tickets): then those go to the peer first and the success follows its acknowledgement,
+     * so the peer can resume the session later (ADR 0035). A failure drops them, as it ends the session.
+     */
+    private Step successAfter(Step step, ByteArrayOutputStream out) {
+        if (!step.success() || out.size() == 0) {
+            return step;
+        }
+        afterTicket = step;
         return send(out.toByteArray());
     }
 

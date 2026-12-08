@@ -126,20 +126,32 @@ class EapLoadTest {
         assertThat(r.out()).contains("full handshakes");
     }
 
-    // PEAP only so far: the supplicant does not yet resume EAP-TLS and TTLS sessions the server would resume (the
-    // server does, with wpa_supplicant: ADR 0035), and TEAP has no resumption on the server
+    /** The RADIUS server's TLS resumptions so far ({@code radiusward_server_eap_tls_resumptions_total}). */
+    private static long resumptions() {
+        return server.metrics()
+                .lines()
+                .filter(l -> l.startsWith("radiusward_server_eap_tls_resumptions_total"))
+                .mapToLong(l -> (long) Double.parseDouble(l.substring(l.lastIndexOf(' ') + 1)))
+                .sum();
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"peap"})
-    void resumedLoginsTakeFewerRounds(String method) {
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"eap-tls", "peap", "ttls"})
+    void resumedLoginsResumeTheirSessions(String method) {
+        long before = resumptions();
         Run full = load(method);
+        assertThat(resumptions()).as("full handshakes: nothing resumed").isEqualTo(before);
         Run resumed = load(method, "--eap-resume");
         assertThat(resumed.accepted()).as(resumed.out()).isEqualTo(resumed.started());
         assertThat(resumed.out()).contains("resumed when possible");
-        assertThat(resumed.rounds())
-                .as(
-                        "a resumed login skips the key exchange (PEAP and TTLS their inner method too): %s / %s",
-                        full.out(), resumed.out())
-                .isLessThan(full.rounds());
+        assertThat(resumptions() - before)
+                .as("all but each thread's first login resume its session: %s", resumed.out())
+                .isGreaterThanOrEqualTo(resumed.accepted() - 4 * 2);
+        if (method.equals("peap")) {
+            assertThat(resumed.rounds())
+                    .as("a resumed PEAP login also skips its inner method: %s / %s", full.out(), resumed.out())
+                    .isLessThan(full.rounds());
+        }
     }
 
     @Test
