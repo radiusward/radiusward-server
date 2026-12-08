@@ -35,4 +35,9 @@ public record Transport(Kind kind, int connections, SSLContext tls) {
     public boolean stream() {
         return kind != Kind.UDP;
     }
+
+    /** The same transport with {@code n} streams to each server. */
+    public Transport withConnections(int n) {
+        return kind == Kind.UDP ? this : new Transport(kind, n, tls);
+    }
 }

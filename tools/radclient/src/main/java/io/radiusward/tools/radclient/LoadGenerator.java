@@ -339,6 +339,9 @@ public final class LoadGenerator {
             }
             retransmissions = ports.retransmissions();
             unmatched = ports.unmatched();
+            if (ports.reconnects() > 0) {
+                out.printf("load: %d streams dropped by the server and connected again%n", ports.reconnects());
+            }
             sendStalls = ports.sendStalls();
             sendDropped = ports.sendDropped();
         }

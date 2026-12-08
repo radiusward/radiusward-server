@@ -130,6 +130,114 @@ class StreamLoadTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Timeout(30)
+    void aServerAtItsConnectionLimitIsNotHammeredAndTheRunEnds() throws Exception {
+        // one connection served, the two others closed right after accepting, as at radsec.connections
+        try (StreamResponder responder = new StreamResponder(SECRET, null, 0, 1)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            LoadGenerator.Settings settings = LoadGenerator.Settings.builder(List.of(at(responder.address())), SECRET)
+                    .nas(2)
+                    .sessions(50)
+                    .rate(300)
+                    .duration(Duration.ofSeconds(3))
+                    .interim(Duration.ofSeconds(1))
+                    .timeout(Duration.ofSeconds(1))
+                    .retries(1)
+                    .stopAtEnd(true)
+                    .transport(new Transport(Transport.Kind.TCP, 3, null))
+                    .build();
+            long started = System.nanoTime();
+            LoadGenerator.Result r =
+                    new LoadGenerator(settings, new PrintStream(out, true, StandardCharsets.UTF_8)).run();
+            long seconds = (System.nanoTime() - started) / 1_000_000_000L;
+            assertThat(seconds)
+                    .as("over within its duration and the requests' last attempt, not waiting on refused streams")
+                    .isLessThan(10);
+            assertThat(r.acked()).as("the open connection carries the load").isGreaterThan(100);
+            // backing off from 100 ms, doubling: a handful of attempts per refused stream, not thousands
+            assertThat(responder.refused.get()).isBetween(2, 20);
+            assertThat(out.toString(StandardCharsets.UTF_8))
+                    .contains("streams dropped by the server and connected again");
+        }
+    }
+
+    @Test
+    void accountingAndAccessShareTheConnectionsToTheSameServer() throws Exception {
+        try (StreamResponder responder = new StreamResponder(SECRET, null, 0)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            int exit = new RadClient(
+                            new PrintStream(out, true, StandardCharsets.UTF_8),
+                            new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8))
+                    .run(new String[] {
+                        "load",
+                        "--server",
+                        responder.address(),
+                        "--auth-server",
+                        responder.address(),
+                        "--secret",
+                        "testing123",
+                        "--transport",
+                        "tcp",
+                        "--connections",
+                        "4",
+                        "--nas",
+                        "2",
+                        "--sessions",
+                        "20",
+                        "--rate",
+                        "100",
+                        "--duration",
+                        "1s",
+                        "--access-rate",
+                        "20",
+                        "--timeout",
+                        "1s",
+                        "--retries",
+                        "0"
+                    });
+            assertThat(exit).as("the responder answers accounting only").isNotZero();
+            assertThat(responder.connections.get())
+                    .as("--connections 4 in all: two for accounting, two for Access-Requests")
+                    .isEqualTo(4);
+        }
+    }
+
+    @Test
+    void anAccessOnlyLoadKeepsEveryConnection() throws Exception {
+        try (StreamResponder responder = new StreamResponder(SECRET, null, 0)) {
+            new RadClient(
+                            new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                            new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8))
+                    .run(new String[] {
+                        "load",
+                        "--server",
+                        responder.address(),
+                        "--auth-server",
+                        responder.address(),
+                        "--secret",
+                        "testing123",
+                        "--transport",
+                        "tcp",
+                        "--connections",
+                        "3",
+                        "--sessions",
+                        "0",
+                        "--duration",
+                        "1s",
+                        "--access-rate",
+                        "20",
+                        "--timeout",
+                        "1s",
+                        "--retries",
+                        "0"
+                    });
+            assertThat(responder.connections.get())
+                    .as("--sessions 0: no accounting, all three for the Access-Requests")
+                    .isEqualTo(3);
+        }
+    }
+
+    @Test
     void theCommandLineTakesTheTransportAndPemFiles() throws Exception {
         Path cert = pem(
                 dir.resolve("client.pem"), "CERTIFICATE", client.certificate().getEncoded());

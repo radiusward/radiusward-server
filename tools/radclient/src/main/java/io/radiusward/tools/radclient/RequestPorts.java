@@ -40,6 +40,14 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
     /** Timeouts are seconds long: scanning every request in flight on each turn would only burn CPU. */
     private static final long TIMEOUT_SCAN_NANOS = 10_000_000L;
 
+    /**
+     * The pause before connecting a dropped stream again, doubled up to {@link #RECONNECT_MAX_NANOS} while the server
+     * keeps dropping it (a server at its connection limit closes new ones right away), as a NAS backs off.
+     */
+    static final long RECONNECT_MIN_NANOS = 100_000_000L;
+
+    static final long RECONNECT_MAX_NANOS = 5_000_000_000L;
+
     /** A request sent and not answered yet. */
     static class Outstanding {
         byte[] bytes;
@@ -82,6 +90,7 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
     private long nextTimeoutScan;
     private long retransmissions;
     private long unmatched;
+    private long reconnects;
     private long sendStalls;
     private long sendDropped;
     private long reconnectedAt;
@@ -200,14 +209,20 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
         inFlight++;
     }
 
-    /** On a link of the request's server with an identifier free, or else of any server. */
+    /**
+     * On an open link of the request's server with an identifier free, or else an open one of any server, or else any
+     * (the request waits for it to open).
+     */
     private void sendOnLink(R r, long now, Encoder<R> encoder) throws IOException {
         StreamLink<R> link = null;
         int base = random.nextInt(links.size());
-        for (int pass = 0; pass < 2 && link == null; pass++) {
+        for (int pass = 0; pass < 3 && link == null; pass++) {
             for (int i = 0; i < links.size() && link == null; i++) {
                 StreamLink<R> candidate = links.get((base + i) % links.size());
-                if (!candidate.freeIds.isEmpty() && (pass == 1 || candidate.server == r.server)) {
+                boolean open = candidate.state() == StreamLink.State.OPEN;
+                if (!candidate.freeIds.isEmpty()
+                        && (pass == 2 || open)
+                        && (pass != 0 || candidate.server == r.server)) {
                     link = candidate;
                 }
             }
@@ -223,8 +238,12 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
         r.firstSentNanos = now;
         r.attempts = 1;
         r.deadlineNanos = now + timeoutNanos;
-        link.write(r.bytes);
         inFlight++;
+        try {
+            link.write(r.bytes);
+        } catch (IOException e) {
+            dropped(link, now); // the server closed it meanwhile: the request goes out again when it reconnects
+        }
     }
 
     /** Waits up to a millisecond for answers; each authentic one is handed over with its latency. */
@@ -239,11 +258,12 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
                         R r = match(link.inFlight, link.freeIds, buffer.array(), buffer.position(), length);
                         if (r != null) {
                             inFlight--;
+                            link.backoffNanos = RECONNECT_MIN_NANOS; // the stream works
                             answered.answered(r, answer, (System.nanoTime() - r.firstSentNanos) / 1000);
                         }
                     });
                 } catch (IOException e) {
-                    reopen(link); // the server dropped it: a NAS connects again and resends
+                    dropped(link, System.nanoTime()); // a NAS connects again after a pause and resends
                 }
                 continue;
             }
@@ -310,6 +330,18 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
         return reconnectNanos;
     }
 
+    /** The server dropped {@code link}: connect it again after its back-off, which doubles for the next time. */
+    private void dropped(StreamLink<R> link, long now) {
+        link.close();
+        link.reconnectAtNanos = now + link.backoffNanos;
+        link.backoffNanos = Math.min(link.backoffNanos * 2, RECONNECT_MAX_NANOS);
+    }
+
+    /** Streams dropped by the server and connected again after their back-off. */
+    long reconnects() {
+        return reconnects;
+    }
+
     /** Connects a stream again and queues its requests in flight, to go out once it is open. */
     private void reopen(StreamLink<R> link) throws IOException {
         link.close();
@@ -334,9 +366,30 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
             return;
         }
         nextTimeoutScan = now + TIMEOUT_SCAN_NANOS;
+        long patience = timeoutNanos * (retries + 1L);
         for (StreamLink<R> link : links) {
+            if (link.reconnectAtNanos != 0 && now >= link.reconnectAtNanos) {
+                link.reconnectAtNanos = 0;
+                reconnects++;
+                try {
+                    reopen(link);
+                } catch (IOException e) {
+                    dropped(link, now);
+                }
+            }
             if (link.state() != StreamLink.State.OPEN) {
-                continue; // its requests wait for it to open; a reconnect storm is measured, not counted as losses
+                // its requests wait for it to open (a reconnect storm is measured, not counted as losses), but no
+                // longer than all their attempts would have taken: a server refusing the stream does not stall the run
+                for (int id = 0; id < RequestPort.IDS; id++) {
+                    R r = link.inFlight[id];
+                    if (r != null && now - r.firstSentNanos > patience) {
+                        link.inFlight[id] = null;
+                        link.freeIds.add(id);
+                        inFlight--;
+                        gaveUp.gaveUp(r);
+                    }
+                }
+                continue;
             }
             for (int id = 0; id < RequestPort.IDS; id++) {
                 R r = link.inFlight[id];

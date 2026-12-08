@@ -256,6 +256,19 @@ public final class RadClient {
             servers.add(Options.parse(new String[] {"load", "--server", server}).server(defaultPort));
         }
         AccessLoad.Settings access = accessLoad(o, servers, transport);
+        int sessions = o.has("sessions") ? Integer.parseInt(o.value("sessions")) : 1000;
+        if (access != null && transport.stream()) {
+            if (sessions == 0) {
+                transport = Transport.UDP; // no accounting to send: the Access-Requests keep every stream
+            } else if (access.servers().equals(servers)) {
+                // both loads use the same servers: --connections is the total per server, split between them
+                int forAccess = Math.max(1, transport.connections() / 2);
+                int forAccounting = Math.max(1, transport.connections() - forAccess);
+                access = access.withTransport(transport.withConnections(forAccess));
+                transport = transport.withConnections(forAccounting);
+            }
+        }
+        AccessLoad.Settings accessSettings = access;
         java.util.concurrent.atomic.AtomicReference<Object> accessOutcome =
                 new java.util.concurrent.atomic.AtomicReference<>();
         Thread accessThread = null;
@@ -263,7 +276,7 @@ public final class RadClient {
             accessThread = new Thread(
                     () -> {
                         try {
-                            accessOutcome.set(new AccessLoad(access, out).run());
+                            accessOutcome.set(new AccessLoad(accessSettings, out).run());
                         } catch (IOException | RuntimeException e) {
                             accessOutcome.set(e);
                         }
@@ -273,7 +286,7 @@ public final class RadClient {
         }
         LoadGenerator.Settings settings = LoadGenerator.Settings.builder(servers, o.secret())
                 .nas(o.has("nas") ? Integer.parseInt(o.value("nas")) : 10)
-                .sessions(o.has("sessions") ? Integer.parseInt(o.value("sessions")) : 1000)
+                .sessions(sessions)
                 .rate(o.has("rate") ? Integer.parseInt(o.value("rate")) : 1000)
                 .duration(o.duration("duration", Duration.ofSeconds(60)))
                 .interim(o.duration("interim", Duration.ofSeconds(10)))
@@ -314,7 +327,11 @@ public final class RadClient {
         return accessLoad(o, accountingServers, Transport.UDP);
     }
 
-    /** As above; over RadSec authentication shares the accounting servers' connections and port (RFC 6614). */
+    /**
+     * As above; over RadSec authentication goes to the accounting servers' port (RFC 6614) unless {@code --auth-server}
+     * names others. The two loads run on their own threads, each with its own streams; {@code load} splits
+     * {@code --connections} between them when they share the servers.
+     */
     static AccessLoad.Settings accessLoad(Options o, List<InetSocketAddress> accountingServers, Transport transport) {
         if (!o.has("access-rate")) {
             return null;
@@ -371,7 +388,9 @@ public final class RadClient {
     }
 
     /**
-     * {@code --transport udp|tcp|radsec}: UDP by default; streams with {@code --connections} per server (default 2);
+     * {@code --transport udp|tcp|radsec}: UDP by default; streams with {@code --connections} per server (default 2; with
+     * an Access-Request mix to the same servers split between accounting and access, at least one each, and all for
+     * the Access-Requests with {@code --sessions 0});
      * RadSec with the client's certificate and key ({@code --tls-cert}, {@code --tls-key}) and the servers' CA
      * ({@code --tls-ca}), PEM files.
      */
@@ -489,7 +508,7 @@ public final class RadClient {
                                    [--shared-session-ids]  (same Acct-Session-Ids on every simulated NAS)
                                    [--access-rate n [--auth-server host:port,...] [--auth-users a,b] [--auth-password p]
                                     [--auth-methods pap,chap,mschapv2] [--reject-ratio 0.05]]  (Access-Requests too)
-                                   [--transport udp|tcp|radsec [--connections 2]  (long-lived streams per server)
+                                   [--transport udp|tcp|radsec [--connections 2]  (long-lived streams per server in all)
                                     [--tls-cert c.pem --tls-key k.pem --tls-ca ca.pem]  (RadSec, port 2083 by default)
                                     [--reconnect-at 30s]]  (every connection closed and reopened at once: a storm)
                 exit codes: 0 verified Accounting-Response or Access-Accept, 1 no response, 2 bad response,

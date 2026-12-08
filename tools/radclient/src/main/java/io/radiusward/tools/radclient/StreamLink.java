@@ -57,6 +57,11 @@ final class StreamLink<R> {
 
     private long openedNanos;
 
+    /** When to connect again after the server dropped the stream, 0 while none is due. */
+    long reconnectAtNanos;
+    /** The pause before the next reconnect: doubles while the server keeps dropping the stream, reset by an answer. */
+    long backoffNanos = RequestPorts.RECONNECT_MIN_NANOS;
+
     StreamLink(int server, InetSocketAddress address, SSLContext tls, IntFunction<R[]> array) {
         this.server = server;
         this.address = address;
