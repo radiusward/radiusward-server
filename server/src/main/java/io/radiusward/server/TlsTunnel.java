@@ -352,7 +352,7 @@ abstract class TlsTunnel implements EapMethod {
 
     private void wrapApplication(byte[] plain, ByteArrayOutputStream out) throws SSLException {
         ByteBuffer in = ByteBuffer.wrap(plain);
-        ByteBuffer net = ByteBuffer.allocate(engine.getSession().getPacketBufferSize());
+        ByteBuffer net = Buffers.of().net(engine.getSession().getPacketBufferSize());
         do {
             net.clear();
             engine.wrap(in, net);
@@ -384,8 +384,9 @@ abstract class TlsTunnel implements EapMethod {
     private void drive(byte[] message, ByteArrayOutputStream out, ByteArrayOutputStream application)
             throws SSLException {
         ByteBuffer in = ByteBuffer.wrap(message);
-        ByteBuffer app = ByteBuffer.allocate(engine.getSession().getApplicationBufferSize());
-        ByteBuffer net = ByteBuffer.allocate(engine.getSession().getPacketBufferSize());
+        Buffers buffers = Buffers.of();
+        ByteBuffer app = buffers.app(engine.getSession().getApplicationBufferSize());
+        ByteBuffer net = buffers.net(engine.getSession().getPacketBufferSize());
         while (true) {
             SSLEngineResult result;
             switch (engine.getHandshakeStatus()) {
@@ -395,7 +396,7 @@ abstract class TlsTunnel implements EapMethod {
                 }
                 case NEED_WRAP -> {
                     net.clear();
-                    result = engine.wrap(ByteBuffer.allocate(0), net);
+                    result = engine.wrap(buffers.empty, net);
                     net.flip();
                     out.write(net.array(), 0, net.limit());
                 }
@@ -457,6 +458,39 @@ abstract class TlsTunnel implements EapMethod {
             return engine.getSession().getPeerPrincipal().getName();
         } catch (javax.net.ssl.SSLPeerUnverifiedException e) {
             return null;
+        }
+    }
+
+    /**
+     * A worker's TLS buffers, reused for every record it wraps or unwraps: before, each call allocated two of about
+     * 16 KiB, some 780 KiB per PEAP login. Only used within one call (their contents go to the caller's streams), so a
+     * conversation that moves to another worker finds nothing of its own in them. Sized for the largest session yet.
+     */
+    private static final class Buffers {
+        // lives as long as the RADIUS server's fixed workers; holds no data between calls
+        @SuppressWarnings("java:S5164")
+        private static final ThreadLocal<Buffers> OF = ThreadLocal.withInitial(Buffers::new);
+
+        final ByteBuffer empty = ByteBuffer.allocate(0);
+        private ByteBuffer net = ByteBuffer.allocate(0);
+        private ByteBuffer app = ByteBuffer.allocate(0);
+
+        static Buffers of() {
+            return OF.get();
+        }
+
+        ByteBuffer net(int size) {
+            if (net.capacity() < size) {
+                net = ByteBuffer.allocate(size);
+            }
+            return net.clear();
+        }
+
+        ByteBuffer app(int size) {
+            if (app.capacity() < size) {
+                app = ByteBuffer.allocate(size);
+            }
+            return app.clear();
         }
     }
 }
