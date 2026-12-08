@@ -211,16 +211,53 @@ final class UserDirectory {
         return new Authorization(AccessHandler.ACCEPT, found, authType, passwords, reply, limit, collected);
     }
 
+    /**
+     * Look-ups by store and user name, one map per store: no key made of both for every request. Bounded by
+     * {@code auth.cache.max} entries in all; full, it is cleared (a reconnect storm refills it within one TTL).
+     */
+    static final class UserCache {
+        private final Object2ObjectHashMap<String, Object2ObjectHashMap<String, Cached>> byStore =
+                new Object2ObjectHashMap<>();
+        private int size;
+
+        Cached get(String store, String userName) {
+            Object2ObjectHashMap<String, Cached> users = byStore.get(store);
+            return users == null ? null : users.get(userName);
+        }
+
+        void put(String store, String userName, Cached cached, int max) {
+            if (size >= max) {
+                clear();
+            }
+            Object2ObjectHashMap<String, Cached> users = byStore.get(store);
+            if (users == null) {
+                users = new Object2ObjectHashMap<>();
+                byStore.put(store, users);
+            }
+            if (users.put(userName, cached) == null) {
+                size++;
+            }
+        }
+
+        int size() {
+            return size;
+        }
+
+        void clear() {
+            byStore.clear();
+            size = 0;
+        }
+    }
+
     /** The first store of the NAS entry that knows {@code userName}; {@code null}: none does. */
     Found find(StoreAccessHandler.WorkerCache cache, String nas, String userName) throws StoreUnavailableException {
-        Object2ObjectHashMap<String, Cached> users = cache.users;
+        UserCache users = cache.users;
         StoreUnavailableException unavailable = null;
         long now = clockMillis.getAsLong();
         AuthStores stores = this.stores.get();
         long ttlMillis = stores.cacheTtl().toMillis();
         for (String name : stores.storesFor(nas)) {
-            String key = name + '\0' + userName;
-            Cached cached = users.get(key);
+            Cached cached = users.get(name, userName);
             Optional<UserRecord> user;
             if (cached != null && cached.expires() - now > 0) {
                 user = cached.user();
@@ -238,10 +275,7 @@ final class UserDirectory {
                 measured.record(
                         System.nanoTime() - started, user.isPresent() ? StoreLookups.FOUND : StoreLookups.NOT_FOUND);
                 if (ttlMillis > 0) {
-                    if (users.size() >= stores.cacheMax()) {
-                        users.clear(); // simple bound; a reconnect storm refills it within one TTL
-                    }
-                    users.put(key, new Cached(user, now + ttlMillis));
+                    users.put(name, userName, new Cached(user, now + ttlMillis), stores.cacheMax());
                 }
             }
             if (user.isPresent()) {

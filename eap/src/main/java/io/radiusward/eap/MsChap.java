@@ -33,7 +33,45 @@ public final class MsChap {
 
     /** NtPasswordHash: MD4 of the password in UTF-16LE. */
     public static byte[] ntHash(String password) {
-        return Md4.digest(password.getBytes(StandardCharsets.UTF_16LE));
+        Scratch t = SCRATCH.get();
+        int n = utf16le(password, t);
+        byte[] out = new byte[Md4.LENGTH];
+        Md4.digest(t.utf16, 0, n, out, 0, t.md4);
+        Arrays.fill(t.utf16, 0, n, (byte) 0); // the password does not stay in the buffer
+        return out;
+    }
+
+    /** The MD4 of {@code ntHash} (the key of MS-CHAPv2's responses and MPPE keys), without working arrays. */
+    public static byte[] ntHashHash(byte[] ntHash) {
+        byte[] out = new byte[Md4.LENGTH];
+        Md4.digest(ntHash, 0, ntHash.length, out, 0, SCRATCH.get().md4);
+        return out;
+    }
+
+    /**
+     * {@code s} in UTF-16LE into {@code t.utf16}, grown when too small; returns the length. As {@code getBytes(UTF_16LE)}:
+     * a surrogate without its pair becomes U+FFFD.
+     */
+    private static int utf16le(String s, Scratch t) {
+        int length = s.length();
+        if (t.utf16.length < 2 * length) {
+            t.utf16 = new byte[Math.max(2 * length, 2 * t.utf16.length)];
+        }
+        byte[] out = t.utf16;
+        int n = 0;
+        for (int i = 0; i < length; i++) {
+            char ch = s.charAt(i);
+            if (Character.isHighSurrogate(ch) && i + 1 < length && Character.isLowSurrogate(s.charAt(i + 1))) {
+                out[n++] = (byte) ch;
+                out[n++] = (byte) (ch >>> 8);
+                ch = s.charAt(++i);
+            } else if (Character.isSurrogate(ch)) {
+                ch = '\uFFFD';
+            }
+            out[n++] = (byte) ch;
+            out[n++] = (byte) (ch >>> 8);
+        }
+        return n;
     }
 
     /** {@code NT-Password} as stored: 32 hex digits, optionally with {@code 0x}; {@code null} if malformed. */
@@ -79,7 +117,7 @@ public final class MsChap {
 
     /** MS-CHAPv2 GenerateAuthenticatorResponse: {@code S=} and 40 upper-case hex digits. */
     public static String authenticatorResponse(byte[] ntHash, byte[] ntResponse, byte[] challengeHash) {
-        return authenticatorResponseFromKey(Md4.digest(ntHash), ntResponse, challengeHash);
+        return authenticatorResponseFromKey(ntHashHash(ntHash), ntResponse, challengeHash);
     }
 
     /** As above, from the hash of the NT hash (the user session key a domain controller returns). */
@@ -128,7 +166,7 @@ public final class MsChap {
 
     /** RFC 3079 MasterKey of an MS-CHAPv2 exchange. */
     public static byte[] masterKey(byte[] ntHash, byte[] ntResponse) {
-        return masterKeyFromKey(Md4.digest(ntHash), ntResponse);
+        return masterKeyFromKey(ntHashHash(ntHash), ntResponse);
     }
 
     /** As above, from the hash of the NT hash. */
@@ -259,6 +297,9 @@ public final class MsChap {
         final byte[] zeroPadded = new byte[21];
         final byte[] sha = new byte[20];
         final byte[] md5 = new byte[16];
+        final int[] md4 = new int[16];
+        /** A password in UTF-16LE, wiped after use; grows for a longer one. */
+        byte[] utf16 = new byte[128];
     }
 
     @SuppressWarnings("java:S5164") // lives as long as the RADIUS server's fixed workers; holds no data between calls

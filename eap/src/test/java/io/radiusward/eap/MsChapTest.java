@@ -174,4 +174,25 @@ class MsChapTest {
         assertThat(hex(MsChap.challengeHash(peerChallenge, authChallenge, user)))
                 .isEqualTo("D02E4386BCE91226");
     }
+
+    @org.junit.jupiter.api.Test
+    void ntHashEncodesAsGetBytesDoes() {
+        java.util.SplittableRandom random = new java.util.SplittableRandom(2759);
+        char[] alphabet = {'a', 'Z', '7', ' ', 'é', 'ß', '中', '\uD83D', '\uDE00', '\uDC00', '\uD800', '\uFFFD'};
+        for (int n = 0; n < 5_000; n++) {
+            // up to 400 characters: past the buffer's first 128 bytes, so it grows
+            char[] chars = new char[random.nextInt(n % 50 == 0 ? 400 : 40)];
+            for (int i = 0; i < chars.length; i++) {
+                chars[i] = alphabet[random.nextInt(alphabet.length)];
+            }
+            String password = new String(chars);
+            byte[] expected =
+                    io.radiusward.auth.Md4.digest(password.getBytes(java.nio.charset.StandardCharsets.UTF_16LE));
+            assertThat(MsChap.ntHash(password)).as("%s", password).isEqualTo(expected);
+            assertThat(MsChap.ntHashHash(expected)).isEqualTo(io.radiusward.auth.Md4.digest(expected));
+        }
+        assertThat(hex(MsChap.ntHash("password")))
+                .as("after a long one, a short one again")
+                .isEqualTo("8846F7EAEE8FB117AD06BDD830B7586C");
+    }
 }

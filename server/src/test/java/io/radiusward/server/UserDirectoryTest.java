@@ -31,6 +31,32 @@ class UserDirectoryTest extends HandlerFixture {
     }
 
     @Test
+    void theUserCacheKeepsStoresApartAndIsBounded() {
+        UserDirectory.UserCache cache = new UserDirectory.UserCache();
+        UserDirectory.Cached a = new UserDirectory.Cached(java.util.Optional.empty(), 1);
+        UserDirectory.Cached b = new UserDirectory.Cached(java.util.Optional.empty(), 2);
+        cache.put("main", "alice", a, 3);
+        cache.put("other", "alice", b, 3);
+        assertThat(cache.get("main", "alice")).isSameAs(a);
+        assertThat(cache.get("other", "alice"))
+                .as("the same name in another store")
+                .isSameAs(b);
+        assertThat(cache.get("main", "bob")).isNull();
+        assertThat(cache.get("third", "alice")).isNull();
+        cache.put("main", "alice", b, 3);
+        assertThat(cache.size()).as("replaced, not added").isEqualTo(2);
+        cache.put("main", "bob", a, 3);
+        assertThat(cache.size()).isEqualTo(3);
+        cache.put("main", "carol", a, 3);
+        assertThat(cache.size()).as("full: cleared, then the new entry").isEqualTo(1);
+        assertThat(cache.get("main", "alice")).isNull();
+        assertThat(cache.get("main", "carol")).isSameAs(a);
+        cache.clear();
+        assertThat(cache.size()).isZero();
+        assertThat(cache.get("main", "carol")).isNull();
+    }
+
+    @Test
     void lookUpsAreCachedForTheTtl() {
         main.user("alice", List.of(item("Cleartext-Password", ":=", "a")), List.of());
         StoreAccessHandler h = handler();

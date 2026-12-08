@@ -168,7 +168,8 @@ final class PasswordChecks {
                         found.store());
                 return false;
             }
-            for (AttributeItem p : passwords) {
+            for (int i = 0, n = passwords.size(); i < n; i++) { // no iterator per request
+                AttributeItem p = passwords.get(i);
                 if (p.attribute().equalsIgnoreCase(PasswordCheck.CLEARTEXT)) {
                     byte[] clear = p.value().getBytes(StandardCharsets.UTF_8);
                     return context.credentials().verifyChap(context.request(), new UnsafeBuffer(clear), 0, clear.length)
@@ -200,7 +201,8 @@ final class PasswordChecks {
             byte[] password) {
         AccessContext context = auth.context();
         Object2LongHashMap<String> verified = auth.caches().verified;
-        for (AttributeItem p : passwords) {
+        for (int i = 0, n = passwords.size(); i < n; i++) { // no iterator per request
+            AttributeItem p = passwords.get(i);
             if (!PasswordCheck.isPassword(p.attribute())) {
                 continue; // not a password item (NT- and LM-Password are: their hash of the typed password)
             }

@@ -218,11 +218,19 @@ final class BCrypt {
 
     /** Whether {@code stored} is a bcrypt hash this class can verify. */
     static boolean supports(String stored) {
-        return FORMAT.matcher(stored).matches();
+        return looksLike(stored) && FORMAT.matcher(stored).matches();
+    }
+
+    /** The fixed shape of every bcrypt hash: {@code $2?$}, 60 characters. Spares the regex (a Matcher) the rest. */
+    private static boolean looksLike(String stored) {
+        return stored.length() == 60 && stored.startsWith("$2") && stored.charAt(3) == '$';
     }
 
     /** The cost of a {@linkplain #supports supported} hash, -1 otherwise. */
     static int cost(String stored) {
+        if (!looksLike(stored)) {
+            return -1; // a cleartext or another hash: checked for every password of every request
+        }
         Matcher m = FORMAT.matcher(stored);
         return m.matches() ? Integer.parseInt(m.group(1)) : -1;
     }
