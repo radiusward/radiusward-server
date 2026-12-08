@@ -11,7 +11,9 @@ import org.agrona.collections.Long2LongHashMap;
  * RFC 5080 §2.2.2 duplicate detection at the RADIUS server, keyed by source address, port, Identifier and Request
  * Authenticator. Stores only a state per request (~32 bytes): the Accounting-Response is deterministic, so a
  * COMMITTED retransmit is answered by re-encoding it from the incoming packet (ADR 0011). Entries expire in
- * insertion order. Owned by the UDP agent thread; allocation-free except when growing.
+ * insertion order. Owned by the UDP agent thread; allocation-free except when growing, and when shrinking again once
+ * the entries a burst left behind have expired: below an eighth of its capacity a map is rehashed to its size and the
+ * ring halved, so a cache does not keep a burst's memory for the rest of its life.
  */
 final class ResponseCache {
 
@@ -34,8 +36,11 @@ final class ResponseCache {
 
     private final Long2LongHashMap states = new Long2LongHashMap(MISSING);
     private final Long2LongHashMap expiries = new Long2LongHashMap(Long.MIN_VALUE);
-    private long[] ringKeys = new long[1024];
-    private long[] ringExpiry = new long[1024];
+    /** The ring's smallest length; the maps are not shrunk below this many entries either. */
+    static final int MIN_CAPACITY = 1024;
+
+    private long[] ringKeys = new long[MIN_CAPACITY];
+    private long[] ringExpiry = new long[MIN_CAPACITY];
     private int head;
     private int count;
 
@@ -71,6 +76,20 @@ final class ResponseCache {
             head = (head + 1) & (ringKeys.length - 1);
             count--;
         }
+        if (ringKeys.length > MIN_CAPACITY && count < ringKeys.length / 8) {
+            resize(ringKeys.length / 2);
+        }
+        if (states.capacity() > MIN_CAPACITY && states.size() < states.capacity() / 8) {
+            states.compact();
+        }
+        if (expiries.capacity() > MIN_CAPACITY && expiries.size() < expiries.capacity() / 8) {
+            expiries.compact();
+        }
+    }
+
+    /** The memory held: map slots and ring entries, for tests. */
+    long capacity() {
+        return (long) states.capacity() + expiries.capacity() + ringKeys.length;
     }
 
     int size() {
@@ -104,8 +123,12 @@ final class ResponseCache {
     }
 
     private void grow() {
-        long[] keys = new long[ringKeys.length * 2];
-        long[] expiry = new long[ringKeys.length * 2];
+        resize(ringKeys.length * 2);
+    }
+
+    private void resize(int length) {
+        long[] keys = new long[length];
+        long[] expiry = new long[length];
         for (int i = 0; i < count; i++) {
             int at = (head + i) & (ringKeys.length - 1);
             keys[i] = ringKeys[at];

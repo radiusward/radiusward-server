@@ -13,6 +13,12 @@ import org.agrona.concurrent.UnsafeBuffer;
  * building the response needs: sender, NAS, Identifier, Request Authenticator, Proxy-State attributes and
  * whether to add a Message-Authenticator. The correlation id encodes slot and generation, so late or
  * duplicated commits for a reused slot are recognised. Owned by the UDP agent thread.
+ *
+ * <p>The free slots are a stack, so the lowest slots are used again and again; the encoded commands and Proxy-State
+ * attributes (1.25 KiB a slot) are kept in chunks of {@link #CHUNK} slots, allocated the first time a slot of the
+ * chunk is used. A table that never has more than a few hundred requests in flight keeps a few hundred KiB, not the
+ * 20 MiB its full capacity would take; a pile-up (a leader election) allocates the chunks it reaches once and keeps
+ * them.
  */
 final class PendingTable {
 
@@ -21,6 +27,9 @@ final class PendingTable {
 
     /** Room for the encoded cluster command, for resubmission on a new leader; larger ones rely on NAS retransmits. */
     static final int COMMAND_CAPACITY = 1024;
+
+    /** Slots per chunk of command and Proxy-State storage. */
+    static final int CHUNK = 256;
 
     private final int capacity;
     private final int[] generation;
@@ -35,9 +44,9 @@ final class PendingTable {
     private final NasClient[] nas;
     private final int[] proxyStateLength;
     private final int[] commandLength;
-    private final UnsafeBuffer commands;
+    private final UnsafeBuffer[] commands;
     private final UnsafeBuffer authenticators;
-    private final UnsafeBuffer proxyStates;
+    private final UnsafeBuffer[] proxyStates;
     private final int[] free;
     private int freeCount;
     private int size;
@@ -56,9 +65,9 @@ final class PendingTable {
         nas = new NasClient[capacity];
         proxyStateLength = new int[capacity];
         commandLength = new int[capacity];
-        commands = new UnsafeBuffer(new byte[capacity * COMMAND_CAPACITY]);
+        commands = new UnsafeBuffer[(capacity + CHUNK - 1) / CHUNK];
         authenticators = new UnsafeBuffer(new byte[capacity * 16]);
-        proxyStates = new UnsafeBuffer(new byte[capacity * PROXY_STATE_CAPACITY]);
+        proxyStates = new UnsafeBuffer[commands.length];
         free = new int[capacity];
         for (int i = 0; i < capacity; i++) {
             free[i] = capacity - 1 - i;
@@ -77,6 +86,12 @@ final class PendingTable {
             return -1;
         }
         int slot = free[--freeCount];
+        int chunk = slot / CHUNK;
+        if (commands[chunk] == null) {
+            int slots = Math.min(CHUNK, capacity - chunk * CHUNK);
+            commands[chunk] = new UnsafeBuffer(new byte[slots * COMMAND_CAPACITY]);
+            proxyStates[chunk] = new UnsafeBuffer(new byte[slots * PROXY_STATE_CAPACITY]);
+        }
         inUse[slot] = true;
         cacheKey[slot] = key;
         createdAt[slot] = now;
@@ -125,7 +140,7 @@ final class PendingTable {
         if (used + attributeLength > PROXY_STATE_CAPACITY) {
             return false;
         }
-        proxyStates.putBytes(slot * PROXY_STATE_CAPACITY + used, source, attributeOffset, attributeLength);
+        proxyStates(slot).putBytes(proxyStateOffset(slot) + used, source, attributeOffset, attributeLength);
         proxyStateLength[slot] = used + attributeLength;
         return true;
     }
@@ -136,7 +151,7 @@ final class PendingTable {
             commandLength[slot] = 0;
             return false;
         }
-        commands.putBytes(slot * COMMAND_CAPACITY, source, offset, length);
+        commands(slot).putBytes(commandOffset(slot), source, offset, length);
         commandLength[slot] = length;
         return true;
     }
@@ -145,12 +160,14 @@ final class PendingTable {
         return commandLength[slot];
     }
 
+    /** Where the command of {@code slot} starts in {@link #commands(int)}. */
     int commandOffset(int slot) {
-        return slot * COMMAND_CAPACITY;
+        return slot % CHUNK * COMMAND_CAPACITY;
     }
 
-    UnsafeBuffer commands() {
-        return commands;
+    /** The buffer holding the command of {@code slot}, a slot in use. */
+    UnsafeBuffer commands(int slot) {
+        return commands[slot / CHUNK];
     }
 
     boolean inUse(int slot) {
@@ -197,12 +214,24 @@ final class PendingTable {
         return authenticators;
     }
 
-    UnsafeBuffer proxyStates() {
-        return proxyStates;
+    /** The buffer holding the Proxy-State attributes of {@code slot}, a slot in use. */
+    UnsafeBuffer proxyStates(int slot) {
+        return proxyStates[slot / CHUNK];
     }
 
     int proxyStateOffset(int slot) {
-        return slot * PROXY_STATE_CAPACITY;
+        return slot % CHUNK * PROXY_STATE_CAPACITY;
+    }
+
+    /** Chunks of command and Proxy-State storage allocated so far. */
+    int chunks() {
+        int n = 0;
+        for (UnsafeBuffer b : commands) {
+            if (b != null) {
+                n++;
+            }
+        }
+        return n;
     }
 
     int proxyStateLength(int slot) {
