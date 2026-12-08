@@ -104,6 +104,7 @@ final class EapLoad {
             long accepted,
             long rejected,
             long failed,
+            long resumed,
             double averageRounds,
             long p50Micros,
             long p99Micros) {}
@@ -140,6 +141,7 @@ final class EapLoad {
         long rejected = 0;
         long failed = 0;
         long rounds = 0;
+        long resumed = 0;
         List<Long> latencies = new ArrayList<>();
         String firstFailure = null;
         for (Worker w : workers) {
@@ -151,6 +153,7 @@ final class EapLoad {
             rejected += w.rejected;
             failed += w.failed;
             rounds += w.rounds;
+            resumed += w.resumed;
             latencies.addAll(w.latencies);
         }
         long[] sorted = latencies.stream().mapToLong(Long::longValue).sorted().toArray();
@@ -160,19 +163,20 @@ final class EapLoad {
                 accepted,
                 rejected,
                 failed,
+                resumed,
                 accepted + rejected == 0 ? 0 : (double) rounds / (accepted + rejected),
                 RequestPort.percentile(sorted, 50),
                 RequestPort.percentile(sorted, 99));
         out.printf(
-                "eap: started %d, accepted %d, rejected %d, failed %d in %.1fs (%.0f logins/s, %s, %d rounds on"
-                        + " average); latency p50 %.1f ms, p99 %.1f ms%n",
+                "eap: started %d, accepted %d, rejected %d, failed %d in %.1fs (%.0f logins/s, %d resumed, %d rounds"
+                        + " on average); latency p50 %.1f ms, p99 %.1f ms%n",
                 result.started(),
                 result.accepted(),
                 result.rejected(),
                 result.failed(),
                 seconds,
                 (result.accepted() + result.rejected()) / seconds,
-                settings.resume() ? "resumed when possible" : "full handshakes",
+                result.resumed(),
                 Math.round(result.averageRounds()),
                 result.p50Micros() / 1000.0,
                 result.p99Micros() / 1000.0);
@@ -211,6 +215,7 @@ final class EapLoad {
         long rejected;
         long failed;
         long rounds;
+        long resumed;
         String firstFailure;
 
         Worker(InetSocketAddress server, long end, long gapNanos, AtomicLong nextStart, AtomicLong counter) {
@@ -253,6 +258,7 @@ final class EapLoad {
                         }
                         if (r.accepted() || r.rejected()) {
                             rounds += r.rounds();
+                            resumed += r.resumed() ? 1 : 0;
                             latencies.add((System.nanoTime() - begun) / 1000);
                         }
                     } catch (RuntimeException e) {

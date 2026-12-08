@@ -328,10 +328,10 @@ class RadsecTest(unittest.TestCase):
     def test_eap_logins_are_combined_and_a_failed_one_fails_the_step(self):
         def eap(accepted, failed, p99):
             return (f"eap: started {accepted + failed}, accepted {accepted}, rejected 0, failed {failed} in 60.0s "
-                    f"({accepted / 60:.0f} logins/s, full handshakes, 9 rounds on average); latency p50 3.5 ms, "
+                    f"({accepted / 60:.0f} logins/s, 0 resumed, 9 rounds on average); latency p50 3.5 ms, "
                     f"p99 {p99} ms")
         step = bench.combine([eap(6000, 0, 120.0), eap(6000, 0, 140.0)], 200, "peap", 60)
-        self.assertEqual(step["eap"], {"started": 12000, "accepted": 12000, "rejected": 0, "failed": 0, "rounds": 9,
+        self.assertEqual(step["eap"], {"started": 12000, "accepted": 12000, "rejected": 0, "failed": 0, "resumed": 0, "rounds": 9,
                                        "p50_ms": 3.5, "p99_ms": 140.0, "rps": 200.0})
         self.assertEqual(step["rps"], 200.0)
         self.assertEqual(bench.verdict(step, 500.0), ([], False))
@@ -339,6 +339,15 @@ class RadsecTest(unittest.TestCase):
         reasons, limited = bench.verdict(failed, 500.0)
         self.assertIn("10 EAP logins failed, 0 rejected", reasons)
         self.assertFalse(limited)
+
+    @unittest.skipUnless(subprocess.run(["openssl", "version"], capture_output=True).returncode == 0, "no openssl")
+    def test_throwaway_certificates_last_two_days_and_a_stale_directory_is_recognised(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            self.assertTrue(bench.expires_within(d, 60), "no certificate at all")
+            bench.certificates(d)
+            self.assertFalse(bench.expires_within(d, 86_400), "valid for another day")
+            self.assertTrue(bench.expires_within(d, 3 * 86_400), "but not for three")
 
     def test_udp_generators_are_unchanged(self):
         line = " ".join(self.generator_commands("accounting")[0])

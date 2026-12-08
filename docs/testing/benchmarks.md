@@ -23,6 +23,7 @@ The image is `radiusward:dev` (`--image` or `RADIUSWARD_IMAGE` for another). Res
 | `--max-generators` | `8` | a step short of its rate with latency fine is repeated with up to this many |
 | `--resolution` | `0.1` | bisect between the last good and the failed step down to this share of the rate |
 | `--workloads` | `accounting,access,mix,radsec,radsec-access,eap-tls,peap,ttls,teap,peap-resumed` | which ladders; the RadSec and EAP ones only against the compose stack |
+| `--certificates DIR` | | only write fresh throwaway certificates (valid two days) into `DIR` for `RADSEC_CERTS` / `EAP_CERTS`, then exit; a given `RADSEC_CERTS` that expires within a day stops a run |
 | `--eap-steps` | `50,100,200,400,800,1600` | EAP workloads: target logins per second (`--quick`: `50,200,800`) |
 | `--radsec-connections` | `4` | RadSec workloads: TLS connections per generator and RADIUS server |
 | `--storm-connections` | `16` | reconnect storm: TLS connections per generator and RADIUS server (with 4 generators and 2 servers: 128) |

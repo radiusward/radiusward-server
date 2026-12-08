@@ -74,6 +74,10 @@ r.accepted();                                                     // or rejected
 r.response().orElseThrow().string(25);                            // the Accept's reply items
 r.msk().equals(r.serverMsk());                                    // the keys a Wi-Fi access point gets
 r.serverProved();  r.cryptoBound();                               // MS-CHAPv2's proof, PEAP's crypto-binding
+
+// a device roaming back: logins sharing a TLS context and the server's address resume the session
+EapLogin again = EapLogin.peap("alice", "secret").tlsContext(sslContext, "radius.example.org", 1812);
+client.eap(again).resumed();                                      // the second time: no certificate work, no inner check
 ```
 
 | Login | Methods |

@@ -27,6 +27,7 @@ public final class EapResult {
     private final byte[] serverMsk;
     private final boolean serverProved;
     private final boolean cryptoBound;
+    private final boolean resumed;
 
     EapResult(
             Outcome outcome,
@@ -35,7 +36,8 @@ public final class EapResult {
             byte[] msk,
             byte[] serverMsk,
             boolean serverProved,
-            boolean cryptoBound) {
+            boolean cryptoBound,
+            boolean resumed) {
         this.outcome = outcome;
         this.response = response;
         this.rounds = rounds;
@@ -43,6 +45,15 @@ public final class EapResult {
         this.serverMsk = serverMsk;
         this.serverProved = serverProved;
         this.cryptoBound = cryptoBound;
+        this.resumed = resumed;
+    }
+
+    /**
+     * Whether the TLS-based method resumed an earlier session (a shared {@link EapLogin#tlsContext}): no certificate
+     * work; PEAP and TTLS also skip their inner method. {@code false} for the other methods.
+     */
+    public boolean resumed() {
+        return resumed;
     }
 
     public Outcome outcome() {
@@ -95,6 +106,6 @@ public final class EapResult {
 
     @Override
     public String toString() {
-        return "EapResult[" + outcome + ", rounds=" + rounds + "]";
+        return "EapResult[" + outcome + ", rounds=" + rounds + (resumed ? ", resumed" : "") + "]";
     }
 }

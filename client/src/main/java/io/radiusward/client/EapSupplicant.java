@@ -178,7 +178,7 @@ final class EapSupplicant {
                 ? peap.serverProved
                 : ttls != null ? ttls.serverProved : pwd != null ? pwd.serverProved : sim != null && sim.serverProved;
         boolean bound = peap != null ? peap.boundMsk != null : teap != null && teap.bindings > 0;
-        return new EapResult(outcome, response, rounds, msk, serverMsk, proved, bound);
+        return new EapResult(outcome, response, rounds, msk, serverMsk, proved, bound, tls != null && tls.resumed());
     }
 
     /** MS-MPPE-Recv-Key and MS-MPPE-Send-Key of the Accept, decrypted (RFC 2548 §2.4): the MSK's two halves. */
