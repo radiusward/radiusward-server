@@ -109,6 +109,10 @@ class MassExpiryIT {
                     Duration.ofSeconds(60),
                     "every session closed in the cluster",
                     () -> node.stats().activeSessions() == 0);
+            // no accounting after the sweeps: the lag still counts their closures, which the sink has not written
+            assertThat(exportLag(node))
+                    .as("export lag with %d closures unwritten", SESSIONS)
+                    .isPositive();
             FaultySink.hold = false;
 
             LocalCluster.await(
@@ -117,9 +121,19 @@ class MassExpiryIT {
                     () -> FaultySink.idleClosed.get() == SESSIONS + 1);
             assertThat(node.stats().activeSessions()).as("no session left").isZero();
             System.out.printf("%d sessions expired; largest batch %d rows%n", SESSIONS, FaultySink.largestBatch.get());
+            LocalCluster.await(Duration.ofSeconds(30), "export lag 0 once all is written", () -> exportLag(node) == 0);
             assertThat(FaultySink.largestBatch.get())
                     .as("one batch: its rows, and at most one more sweep's closures")
                     .isLessThanOrEqualTo(BATCH_ROWS + AccountingStateMachine.SWEEP_MAX_IDLE);
         }
+    }
+
+    /** The exporting member's {@code radiusward_export_lag_bytes}. */
+    private static long exportLag(ClusterNode node) {
+        return node.metrics()
+                .lines()
+                .filter(l -> l.startsWith("radiusward_export_lag_bytes{"))
+                .mapToLong(l -> (long) Double.parseDouble(l.substring(l.lastIndexOf(' ') + 1)))
+                .sum();
     }
 }

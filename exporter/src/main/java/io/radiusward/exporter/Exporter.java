@@ -132,7 +132,8 @@ public final class Exporter implements AutoCloseable {
     }
 
     /**
-     * The sinks in {@code /state}: lease, positions, lag behind the member's applied log position, rows and errors.
+     * The sinks in {@code /state}: lease, positions, lag behind the member's last entry with rows for the sinks (its
+     * accounting and the sweeps that closed sessions), rows and errors.
      */
     public void writeState(JsonWriter json, long lastPosition) {
         json.object("export");
@@ -158,7 +159,7 @@ public final class Exporter implements AutoCloseable {
     /**
      * The sinks in {@code /metrics} (docs/operations/monitoring.md), labelled with the member and the sink.
      *
-     * @param lastPosition the member's applied log position, for the lag
+     * @param lastPosition the log position of the member's last entry with rows for the sinks, for the lag
      * @param nowMillis wall-clock time, for the age of the newest exported entry
      */
     public void writeMetrics(PrometheusWriter w, String member, long lastPosition, long nowMillis) {

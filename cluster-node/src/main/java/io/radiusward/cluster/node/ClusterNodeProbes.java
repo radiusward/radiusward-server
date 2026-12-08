@@ -122,7 +122,7 @@ final class ClusterNodeProbes {
         }
         Exporter e = exporter.get();
         if (e != null) {
-            e.writeState(json, s.lastPosition());
+            e.writeState(json, s.exportPosition());
         }
         return json.finish();
     }
@@ -179,7 +179,7 @@ final class ClusterNodeProbes {
                 .sample(NonBlockingQueueFullPolicy.dropped());
         Exporter e = exporter.get();
         if (e != null) {
-            e.writeMetrics(w, member, s.lastPosition(), System.currentTimeMillis());
+            e.writeMetrics(w, member, s.exportPosition(), System.currentTimeMillis());
         }
         JvmMetrics.write(w);
         return w.finish();
