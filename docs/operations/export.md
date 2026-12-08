@@ -59,7 +59,7 @@ radiusward admin verify-export --config /etc/radiusward/cluster.properties --sin
 
 | Situation | What happens | What to do |
 |---|---|---|
-| database down | ACKs continue, lag grows, the log is kept for the sink | fix the database; the backlog drains on its own (alert `RadiuswardExportLagWarning` at 2 h) |
+| database down | ACKs continue, lag grows, the log is kept for the sink; the exporter tries again after 100 ms, doubling up to every 5 s | fix the database; within about 5 s the backlog drains on its own (alert `RadiuswardExportLagWarning` at 2 h) |
 | required sink over `maxLag` | new accounting is not acknowledged (`EXPORT_LAG`), NAS devices retry and buffer | fix the sink; ACKs resume once it is below `maxLag` (alert `RadiuswardExportBlocking`) |
 | optional sink over `maxLag` | detached: ACKs continue, the log is no longer held for it | after repair it re-attaches by itself if the log still holds its position; otherwise `admin resync` to the oldest position on disk (`radiusward_log_start_bytes`) and fill the gap from elsewhere |
 | exporting member fails | another member takes the lease after the lease timeout (10 s) and continues from the checkpoint | nothing |

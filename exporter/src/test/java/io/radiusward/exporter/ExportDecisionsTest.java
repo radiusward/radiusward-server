@@ -71,4 +71,17 @@ class ExportDecisionsTest {
         assertThat(ExportDecisions.leaseStale(10_000_000_000L, 0, 10_000)).isFalse();
         assertThat(ExportDecisions.leaseStale(10_000_000_001L, 0, 10_000)).isTrue();
     }
+
+    @org.junit.jupiter.api.Test
+    void aFailingSinkIsTriedAgainAtLeastEveryFiveSeconds() {
+        long pause = ExportDecisions.RETRY_MIN_MS;
+        java.util.List<Long> pauses = new java.util.ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            pauses.add(pause);
+            pause = ExportDecisions.nextRetry(pause);
+        }
+        org.assertj.core.api.Assertions.assertThat(pauses)
+                .containsExactly(100L, 200L, 400L, 800L, 1_600L, 3_200L, 5_000L, 5_000L, 5_000L, 5_000L);
+        org.assertj.core.api.Assertions.assertThat(ExportDecisions.nextRetry(0)).isEqualTo(200);
+    }
 }
