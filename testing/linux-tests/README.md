@@ -22,6 +22,7 @@ LINUX_TESTS_ARGS="-Dradiusward.outage.minutes=3 -Dradiusward.purge.minutes=8" sc
 | `PartitionIT` | leader cut off from both followers (iptables) | minority never acknowledges; old leader rejoins as follower; nothing lost |
 | `DiskFullIT` | leader's data directory (tmpfs) filled under load | not ready below `cluster.disk.min.free`; full disk stops the member; replacement catches up; nothing lost |
 | `OverloadIT` | 2M sessions, 48k requests/s offered, 1 GiB members (exporting to PostgreSQL), 384 MiB RADIUS servers | no OOM kill, memory below the limits, RADIUS servers shed load, consistent afterwards |
+| `IdleExpiryIT` | 2M sessions opened in ~3 minutes and left alone, 3-minute idle timeout, 1 GiB members exporting to PostgreSQL (ADR 0072) | every session closed by bounded sweeps, no member stops or is OOM-killed, memory below the limits, export caught up, 2M closed sessions in PostgreSQL |
 | `FailoverTimingIT` | leader `kill -9` at ~2k requests/s | 0 retransmissions, worst ACK < 3 s |
 | `ComposeSmokeIT` | the shipped `deploy/compose` stack | healthy, both RADIUS servers acknowledge, `/metrics` |
 | `MonitoringConfigIT` | `promtool` on `deploy/monitoring` | alert rules and scrape config valid |

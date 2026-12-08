@@ -53,7 +53,7 @@ Status: ✅ covered · 🔜 planned (phase).
 | Devices behind NAT reuse Acct-Session-Ids | separate sessions per device (`identity`) | `LocalClusterIT` (50 APs, 10 ids), `UdpAgentTest`, `EventKeysTest` | ✅ |
 | session capacity reached | new sessions rejected (no ACK), Stops still applied | `AccountingStateMachineTest.capacity` | ✅ |
 | lost Stop | session removed after the idle timeout (per NAS entry or default); exported stop time = last event | `AccountingStateMachineTest`, `SnapshotAndReplayTest`, `BatchBuilderTest` | ✅ |
-| many sessions idle at once (a site gone dark, the cluster down longer than the idle timeout) | at most 10,000 closed per sweep, the next sweep 100 ms later; exporter batches stay below their rows plus one sweep, also through a backlog | `BoundedSweepTest`, `MassExpiryIT` | ✅ |
+| many sessions idle at once (a site gone dark, the cluster down longer than the idle timeout) | at most 10,000 closed per sweep, the next sweep 100 ms later; exporter batches stay below their rows plus one sweep, also through a backlog | `BoundedSweepTest`, `MassExpiryIT`; 2M sessions in 1 GiB containers: linux `IdleExpiryIT` | ✅ |
 | duplicates in any position | never change the result | `DuplicatesPropertyTest` (jqwik) | ✅ |
 | pending table or ring full | packet dropped, counted; NAS retransmits | `UdpAgentTest.fullPendingTableDrops` | ✅ |
 | logging ring full | log events dropped and counted, caller never blocks | `NonBlockingLoggingIT` | ✅ |
