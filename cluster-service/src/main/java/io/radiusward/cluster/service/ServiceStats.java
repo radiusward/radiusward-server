@@ -34,8 +34,9 @@ public final class ServiceStats {
     private static final int ACTIVE_VERSION = 17;
     private static final int LOWEST_SUPPORTED_VERSION = 18;
     private static final int VERSION_HELD = 19;
+    private static final int EXPORT_POSITION = 20;
 
-    private final AtomicLongArray values = new AtomicLongArray(20);
+    private final AtomicLongArray values = new AtomicLongArray(21);
     /** Log position each member reported for itself; -1 = never reported (indexed by member id). */
     private final AtomicLongArray memberPositions = new AtomicLongArray(ExportState.MAX_MEMBERS);
 
@@ -207,6 +208,19 @@ public final class ServiceStats {
 
     public long lastPosition() {
         return values.getAcquire(POSITION);
+    }
+
+    /**
+     * Log position of the last entry that gives the sinks rows: an accounting entry, or a sweep that closed sessions
+     * (lost Stops). A sink whose checkpoint is here has written everything; the export lag is measured to it. Kept by
+     * each member for what it shows, not replicated: the export-lag rule still counts accounting entries only.
+     */
+    public long exportPosition() {
+        return values.getAcquire(EXPORT_POSITION);
+    }
+
+    void exportPosition(long position) {
+        values.setRelease(EXPORT_POSITION, position);
     }
 
     public long term() {

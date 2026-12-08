@@ -48,6 +48,13 @@ public final class AccountingService implements ClusteredService {
     static final long SWEEP_AGAIN_MS = 100;
 
     private final long sweepIntervalMs;
+
+    /**
+     * Log position of the last entry with rows for the sinks: accounting entries and sweeps that closed sessions. Only
+     * shown (sink reports, the exporter's lag), never decides anything, so it may stay out of the replicated state.
+     */
+    private long rowsPosition;
+
     private final ServiceStats stats = new ServiceStats();
     /** Identity setting per NAS entry as first seen (ADR 0019); not replicated state, only for the mismatch counter. */
     private final org.agrona.collections.Int2IntHashMap identityByNas =
@@ -337,7 +344,7 @@ public final class AccountingService implements ClusteredService {
         io.radiusward.protocol.SinkReportEncoder.SinksEncoder sinks = sinkReportEncoder
                 .wrapAndApplyHeader(sinkBuffer, 0, headerEncoder)
                 .correlationId(correlationId)
-                .logPosition(export.lastCommandPosition())
+                .logPosition(Math.max(export.lastCommandPosition(), rowsPosition)) // also the sweeps' closures
                 .sinksCount(export.count());
         byte[] name = new byte[ExportState.NAME_LENGTH];
         for (int i = 0; i < export.count(); i++) {
@@ -416,7 +423,11 @@ public final class AccountingService implements ClusteredService {
 
     @Override
     public void onTimerEvent(long correlationId, long timestamp) {
+        long expiredBefore = machine.expired();
         if (applier.onTimer(correlationId, timestamp)) {
+            if (machine.expired() > expiredBefore) {
+                rowsPosition = Math.max(rowsPosition, cluster.logPosition()); // closures for the sinks to write
+            }
             // a sweep that reached its limit of idle sessions continues soon, not after the whole interval (ADR 0072)
             scheduleSweepAt(timestamp + (machine.sweepIncomplete() ? SWEEP_AGAIN_MS : sweepIntervalMs));
             publishStats(stats.lastPosition());
@@ -459,6 +470,8 @@ public final class AccountingService implements ClusteredService {
     }
 
     private void publishStats(long position) {
+        rowsPosition = Math.max(rowsPosition, position);
+        stats.exportPosition(rowsPosition);
         stats.update(
                 machine.applied(),
                 machine.duplicates(),

@@ -63,7 +63,7 @@ Names carry the unit (`_bytes`, `_seconds`); counters end in `_total`. Members a
 | Metric | Type | Meaning |
 |---|---|---|
 | `radiusward_export_exporting{sink}` | gauge | 1 on the member holding the sink's lease |
-| `radiusward_export_lag_bytes{sink}` | gauge | accounting log not yet written by the sink, up to the last accounting entry: closures of sessions by the idle sweep after it are not counted, so after a mass expiry with no traffic it can read 0 seconds before the last closures are written |
+| `radiusward_export_lag_bytes{sink}` | gauge | log not yet written by the sink, up to its last entry with rows: accounting, and the idle sweeps that closed sessions (since 2026-12-09; before, only accounting, so after a mass expiry without traffic it read 0 while closures were still being written). `admin sinks` shows the same lag |
 | `radiusward_export_lag_seconds{sink}` | gauge | age of the newest exported entry while behind (exporting member) |
 | `radiusward_export_detached{sink}` | gauge | 1 when an optional sink has been detached |
 | `radiusward_export_epoch{sink}` | gauge | lease epoch; increases with every handover |

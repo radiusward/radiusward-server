@@ -43,6 +43,11 @@ minutes of a 2-hour timeout; the idle tests close a few sessions.
   10,000 closures per sweep entry.
 - Sessions of a mass expiry close up to about 20 s later per 2M than before; their stop time is unchanged (the last
   event, as before).
+- The export lag (`radiusward_export_lag_bytes`, `admin sinks`) counts the sweeps' closures too (2026-12-09): each
+  member keeps the position of its last entry with rows for the sinks, accounting or a sweep that closed sessions,
+  for what it shows; the export-lag rule (`EXPORT_LAG`) still counts accounting entries only, in the replicated
+  state, so no state version. Before, a mass expiry without traffic showed a lag of 0 while its closures were still
+  being written.
 - Tests: `BoundedSweepTest` (10,000 + 10,000 + 5,000 closures over three sweeps, tombstones not counted, version 8
   unchanged, two machines on the same log agree) and `MassExpiryIT` (25,000 sessions idle before the first sweep,
   exported through a backlog: the largest batch 10,000 rows; 25,000 without the cluster's limit, 25,001 without the
