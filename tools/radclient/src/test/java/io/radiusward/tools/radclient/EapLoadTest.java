@@ -136,7 +136,7 @@ class EapLoadTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"eap-tls", "peap", "ttls"})
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"eap-tls", "peap", "ttls", "teap"})
     void resumedLoginsResumeTheirSessions(String method) {
         long before = resumptions();
         Run full = load(method);
