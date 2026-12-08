@@ -14,6 +14,7 @@ import io.radiusward.protocol.LeaseResult;
 import java.time.Duration;
 import java.util.concurrent.locks.LockSupport;
 import org.agrona.CloseHelper;
+import org.agrona.DirectBuffer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -60,6 +61,25 @@ final class SinkRunner implements Runnable {
     private volatile long lastRenewedNs;
     private long backoffMs = 100;
     private long nextFlushNs;
+
+    /** The log entries to the replica, stopping a poll once the batch has its rows. */
+    private final ClusterLogReader.Listener feed = new ClusterLogReader.Listener() {
+        @Override
+        public void onSessionMessage(long position, long timestamp, DirectBuffer buffer, int offset, int length) {
+            replica.onSessionMessage(position, timestamp, buffer, offset, length);
+        }
+
+        @Override
+        public void onTimer(long position, long correlationId, long timestamp) {
+            replica.onTimer(position, correlationId, timestamp);
+        }
+
+        @Override
+        public boolean full() {
+            return builder.rows() >= config.batchRows();
+        }
+    };
+
     private volatile boolean leaseLost;
     private volatile LeaseClient.Ack pendingResync;
 
@@ -245,7 +265,7 @@ final class SinkRunner implements Runnable {
         }
         int fragments = 0;
         if (builder.rows() < config.batchRows()) {
-            fragments = reader.poll(replica, 256);
+            fragments = reader.poll(feed, 256);
             if (fragments > 0 && builder.rows() > 0 && batchStartedNs == 0) {
                 batchStartedNs = now;
             }

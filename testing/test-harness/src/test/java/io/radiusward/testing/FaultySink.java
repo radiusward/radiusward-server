@@ -26,6 +26,11 @@ public final class FaultySink implements AccountingSink {
     static final AtomicInteger opened = new AtomicInteger();
     static final AtomicInteger written = new AtomicInteger();
     static final AtomicLong position = new AtomicLong(-1);
+    static final AtomicInteger largestBatch = new AtomicInteger();
+    /** While true, a write waits: the log goes on, the exporter falls behind. */
+    static volatile boolean hold;
+
+    static final AtomicInteger idleClosed = new AtomicInteger();
 
     static void reset() {
         fenceNext.set(0);
@@ -35,6 +40,9 @@ public final class FaultySink implements AccountingSink {
         opened.set(0);
         written.set(0);
         position.set(-1);
+        largestBatch.set(0);
+        hold = false;
+        idleClosed.set(0);
     }
 
     @Override
@@ -62,7 +70,17 @@ public final class FaultySink implements AccountingSink {
             failed.incrementAndGet();
             throw new IOException("injected write failure");
         }
-        written.addAndGet(batch.events().size() + batch.sessions().size());
+        while (hold) {
+            java.util.concurrent.locks.LockSupport.parkNanos(10_000_000);
+        }
+        int rows = batch.events().size() + batch.sessions().size();
+        written.addAndGet(rows);
+        largestBatch.accumulateAndGet(rows, Math::max);
+        for (io.radiusward.export.SessionSnapshot s : batch.sessions()) {
+            if (s.closeCause() == io.radiusward.export.SessionSnapshot.CloseCause.IDLE_TIMEOUT) {
+                idleClosed.incrementAndGet();
+            }
+        }
         position.set(batch.toPosition());
     }
 

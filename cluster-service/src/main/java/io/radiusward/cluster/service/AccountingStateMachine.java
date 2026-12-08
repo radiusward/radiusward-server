@@ -40,9 +40,18 @@ public final class AccountingStateMachine {
      * the first release (no gate yet): 2 export sinks, 3 late Start merged, 4 old Interim stale, 5 idle timeout per
      * NAS entry = {@link StateVersions#BASELINE}. From 6 on, new rules check {@link #atLeast(int)}: 6 users and
      * devices of sessions, {@code AuthReservation} (simultaneous use); 7 identifying attributes and first event of
-     * sessions.
+     * sessions; 8 SIM sequence numbers (ADR 0061); 9 at most {@link #SWEEP_MAX_IDLE} idle sessions closed per sweep
+     * (ADR 0072).
      */
-    public static final int STATE_VERSION = 8;
+    public static final int STATE_VERSION = 9;
+
+    /**
+     * Idle sessions one sweep closes at most (state version 9, ADR 0072); the rest wait for the next sweep, which the
+     * service then schedules after {@code AccountingService.SWEEP_AGAIN_MS}. Each closed session is a row for every
+     * sink, written in one batch with the sweep, so this bounds what a mass expiry asks of an exporter's heap and how
+     * long one sweep holds the service.
+     */
+    public static final int SWEEP_MAX_IDLE = 10_000;
 
     /** {@link #reserve} results, matching the protocol's {@code ReservationResult}. */
     public static final int RESERVATION_GRANTED = 0;
@@ -167,6 +176,7 @@ public final class AccountingStateMachine {
     private long stale;
     private long rejected;
     private long expired;
+    private boolean sweepIncomplete;
     private long digest;
     private boolean timerScheduled;
     private boolean created;
@@ -525,21 +535,31 @@ public final class AccountingStateMachine {
 
     /**
      * Housekeeping, run from a cluster timer: removes stopped sessions whose tombstone expired, idle active
-     * sessions, and expired exact keys. Iterates slots in order, so it is deterministic.
+     * sessions, and expired exact keys. Iterates slots in order, so it is deterministic. From state version 9 it closes
+     * at most {@link #SWEEP_MAX_IDLE} idle sessions, the lowest slots first, and {@link #sweepIncomplete()} tells the
+     * service to sweep again soon.
      *
      * @return number of sessions removed
      */
     public int sweep(long now) {
         int nowSeconds = seconds(now);
         int idleBefore = seconds(now - settings.idleTimeoutMs());
+        int maxIdle = atLeast(9) ? SWEEP_MAX_IDLE : Integer.MAX_VALUE;
+        int closedIdle = 0;
         int removed = 0;
+        sweepIncomplete = false;
         for (int slot = 0, end = store.highWater(); slot < end; slot++) {
             byte state = store.state(slot);
             int idle = store.idleMinutes(slot);
             int before = idle == 0 ? idleBefore : nowSeconds - idle * 60; // per NAS entry, else the default
-            if ((state == SessionStore.STOPPED && store.tombstoneUntil(slot) <= nowSeconds)
-                    || (state == SessionStore.ACTIVE && store.lastSeen(slot) <= before)) {
+            boolean idleActive = state == SessionStore.ACTIVE && store.lastSeen(slot) <= before;
+            if (idleActive && closedIdle == maxIdle) {
+                sweepIncomplete = true; // left for the next sweep
+                continue;
+            }
+            if ((state == SessionStore.STOPPED && store.tombstoneUntil(slot) <= nowSeconds) || idleActive) {
                 if (state == SessionStore.ACTIVE) {
+                    closedIdle++;
                     expired++;
                     if (sessionListener != null) {
                         sessionListener.onSessionClosed(slot, SessionListener.CAUSE_IDLE_TIMEOUT, now);
@@ -763,6 +783,14 @@ public final class AccountingStateMachine {
     /** Active sessions removed by the idle timeout. */
     public long expired() {
         return expired;
+    }
+
+    /**
+     * Whether the last {@link #sweep} left idle sessions for the next one (state version 9): the service schedules it
+     * after {@code AccountingService.SWEEP_AGAIN_MS} instead of the sweep interval.
+     */
+    public boolean sweepIncomplete() {
+        return sweepIncomplete;
     }
 
     /** Running hash over every state change; equal on all replicas that applied the same log. */

@@ -44,6 +44,9 @@ public final class AccountingService implements ClusteredService {
 
     private final AccountingStateMachine machine;
     private final LogApplier applier;
+    /** How soon a sweep that left idle sessions for later runs again (state version 9, ADR 0072). */
+    static final long SWEEP_AGAIN_MS = 100;
+
     private final long sweepIntervalMs;
     private final ServiceStats stats = new ServiceStats();
     /** Identity setting per NAS entry as first seen (ADR 0019); not replicated state, only for the mismatch counter. */
@@ -402,7 +405,11 @@ public final class AccountingService implements ClusteredService {
     }
 
     private void scheduleSweep(long now) {
-        while (!cluster.scheduleTimer(LogApplier.SWEEP_TIMER_ID, now + sweepIntervalMs)) {
+        scheduleSweepAt(now + sweepIntervalMs);
+    }
+
+    private void scheduleSweepAt(long deadline) {
+        while (!cluster.scheduleTimer(LogApplier.SWEEP_TIMER_ID, deadline)) {
             idleStrategy.idle();
         }
     }
@@ -410,7 +417,8 @@ public final class AccountingService implements ClusteredService {
     @Override
     public void onTimerEvent(long correlationId, long timestamp) {
         if (applier.onTimer(correlationId, timestamp)) {
-            scheduleSweep(timestamp);
+            // a sweep that reached its limit of idle sessions continues soon, not after the whole interval (ADR 0072)
+            scheduleSweepAt(timestamp + (machine.sweepIncomplete() ? SWEEP_AGAIN_MS : sweepIntervalMs));
             publishStats(stats.lastPosition());
         }
     }
