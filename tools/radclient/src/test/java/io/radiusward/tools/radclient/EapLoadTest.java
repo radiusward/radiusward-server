@@ -29,8 +29,8 @@ import org.junit.jupiter.api.io.TempDir;
 class EapLoadTest {
 
     private static final Pattern SUMMARY = Pattern.compile(
-            "eap: started (\\d+), accepted (\\d+), rejected (\\d+), failed (\\d+) in .* \\((\\d+) logins/s, .*, (\\d+)"
-                    + " rounds on average\\)");
+            "eap: started (\\d+), accepted (\\d+), rejected (\\d+), failed (\\d+) in [\\d.]+s \\((\\d+) logins/s,"
+                    + " [^,]+, (\\d+) rounds on average\\)");
 
     @TempDir
     static Path dir;
@@ -152,6 +152,29 @@ class EapLoadTest {
                     .as("a resumed PEAP login also skips its inner method: %s / %s", full.out(), resumed.out())
                     .isLessThan(full.rounds());
         }
+    }
+
+    @Test
+    void settingsCompareTheSecretByContentAndNeverPrintIt() {
+        java.util.function.Function<byte[], EapLoad.Settings> settings = secret -> new EapLoad.Settings(
+                List.of(new java.net.InetSocketAddress("127.0.0.1", 1812)),
+                secret,
+                List.of("load"),
+                "load",
+                List.of(EapLoad.Method.PEAP),
+                10,
+                java.time.Duration.ofSeconds(1),
+                java.time.Duration.ofSeconds(1),
+                0,
+                2,
+                false,
+                null,
+                "load");
+        EapLoad.Settings a = settings.apply("testing123".getBytes(StandardCharsets.US_ASCII));
+        EapLoad.Settings b = settings.apply("testing123".getBytes(StandardCharsets.US_ASCII));
+        assertThat(a).isEqualTo(b).hasSameHashCodeAs(b);
+        assertThat(a).isNotEqualTo(settings.apply("other".getBytes(StandardCharsets.US_ASCII)));
+        assertThat(a.toString()).contains("PEAP").doesNotContain("testing123").doesNotContain("[B@");
     }
 
     @Test

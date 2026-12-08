@@ -65,7 +65,39 @@ final class EapLoad {
             int threads,
             boolean resume,
             SSLContext tls,
-            String certificateIdentity) {}
+            String certificateIdentity) {
+
+        // a record with an array: compared and hashed by its contents, printed without the shared secret
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Settings s
+                    && servers.equals(s.servers)
+                    && java.util.Arrays.equals(secret, s.secret)
+                    && users.equals(s.users)
+                    && password.equals(s.password)
+                    && methods.equals(s.methods)
+                    && rate == s.rate
+                    && duration.equals(s.duration)
+                    && timeout.equals(s.timeout)
+                    && retries == s.retries
+                    && threads == s.threads
+                    && resume == s.resume
+                    && tls == s.tls
+                    && certificateIdentity.equals(s.certificateIdentity);
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hash(
+                    servers, java.util.Arrays.hashCode(secret), users, methods, rate, threads, resume);
+        }
+
+        @Override
+        public String toString() {
+            return "EapLoad.Settings[servers=" + servers + ", methods=" + methods + ", rate=" + rate + ", duration="
+                    + duration + ", threads=" + threads + ", resume=" + resume + "]";
+        }
+    }
 
     record Result(
             long started,
