@@ -55,6 +55,13 @@ session snapshots only, and each record is decoded once.
   the Acct-Session-Id. Reusing them means keeping one per active session on the exporting member, tens of MB at the
   500,000 sessions the large profile carries, for about 1 MiB/s less garbage: not worth it unless a measurement says
   otherwise.
+- **The JSON attributes, measured with vendor attributes (2026-12-09).** Every measurement above used a load with only
+  attributes that have a column, so the JSON of the rest was empty. `radclient load --vendor cisco-bng` adds a dozen
+  Cisco AVPairs (synthetic, sized like a broadband gateway's accounting): 521 bytes of JSON per event in PostgreSQL.
+  At 2,000 accounting requests/s in `sessions+events` with `attributes=json`, the exporter thread allocated 1,133 MiB
+  per 45 s instead of 101 MiB (11×), with 6 young collections instead of none and about 2.6× its CPU samples; most of
+  it is `Attributes.json`: a name string per attribute, a string and a builder per value, a map of lists to group
+  them. A byte-level JSON writer (the one X2 left for a measurement) is worth its code for such traffic: next step.
 
 ## Alternatives
 - **Cache the decoded values inside the records** (a lazy field): the records are public Java records; a new

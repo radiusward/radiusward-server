@@ -548,4 +548,57 @@ class RadClientTest {
                     .isInstanceOf(UsageException.class);
         }
     }
+
+    @Test
+    void loadAddsAVendorPresetPerNas() throws Exception {
+        try (LoopbackResponder server = new LoopbackResponder(SECRET, 0)) {
+            int code = run(
+                    "load",
+                    "--server",
+                    server.address(),
+                    "--secret",
+                    "testing123",
+                    "--nas",
+                    "2",
+                    "--sessions",
+                    "10",
+                    "--rate",
+                    "100",
+                    "--duration",
+                    "1s",
+                    "--interim",
+                    "1s",
+                    "--vendor",
+                    "cisco-bng,mikrotik");
+            assertThat(code).isZero();
+            assertThat(server.requests).isNotEmpty();
+            int cisco = 0;
+            int mikrotik = 0;
+            for (byte[] data : server.requests) {
+                io.radiusward.radius.codec.RadiusPacket p = new io.radiusward.radius.codec.RadiusPacket();
+                assertThat(p.wrap(new org.agrona.concurrent.UnsafeBuffer(data), 0, data.length))
+                        .isEqualTo(io.radiusward.radius.codec.DecodeStatus.OK);
+                String nas = p.string(32); // NAS-Identifier
+                io.radiusward.radius.codec.AttributeCursor c = new io.radiusward.radius.codec.AttributeCursor();
+                boolean hasCisco = c.wrap(p).find(9, 1); // Cisco-AVPair
+                boolean hasMikrotik = c.wrap(p).find(14988, 8); // Mikrotik-Rate-Limit
+                if (nas.equals("nas0")) {
+                    assertThat(hasCisco).as("nas0: the first preset").isTrue();
+                    assertThat(hasMikrotik).isFalse();
+                    assertThat(data.length).as("a dozen AVPairs").isGreaterThan(450);
+                    cisco++;
+                } else {
+                    assertThat(nas).isEqualTo("nas1");
+                    assertThat(hasMikrotik).as("nas1: the second preset").isTrue();
+                    assertThat(hasCisco).isFalse();
+                    mikrotik++;
+                }
+            }
+            assertThat(cisco).isPositive();
+            assertThat(mikrotik).isPositive();
+        }
+        assertThat(run("load", "--server", "127.0.0.1:1", "--secret", "s", "--vendor", "nokia"))
+                .as("unknown preset")
+                .isEqualTo(RadClient.EXIT_USAGE);
+    }
 }

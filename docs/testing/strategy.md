@@ -277,8 +277,10 @@ Colima VM; a backlog of ~75k events (15k sessions, 20 s at 3k/s) built with Post
 | `sessions+events`, typed columns only | ~18.5k events/s | + 74,883 events | ~300 B | ~740 B |
 
 - Every variant drains 6–9× faster than this intake, and far faster than the reference load (8.3k/s worst case).
-- The load generator only sends attributes that have typed columns, so the residual JSON is empty here and costs
-  nothing; its real cost needs vendor captures (P2.8). Raw bytes add ~80 B per event.
+- The load generator only sends attributes that have typed columns, so the residual JSON is empty in the variants above
+  and costs nothing. Since 2026-12-09 a fifth variant adds `radclient load --vendor cisco-bng` (a dozen synthetic Cisco
+  AVPairs, about 520 bytes of JSON per event); real captures (P2.8) would be better still. Raw bytes add ~80 B per
+  event.
 - Session rows include index and dead-tuple overhead from updates (every session was updated ~5 times).
 - Since 2026-12-08 the backlog is 90 s of intake (about 95 MB of log) and the drain is timed by the exporting
   member's own counters, read every ~100 ms from inside its container, from its first rows written to a lag of 0;

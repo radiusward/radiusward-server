@@ -31,7 +31,8 @@ class ExportThroughputIT {
 
     private static final Duration INTAKE = Duration.ofSeconds(90);
 
-    private record Variant(String name, String mode, String attributes) {}
+    /** {@code vendor}: the load's NAS add these presets' attributes ({@code radclient load --vendor}), else none. */
+    private record Variant(String name, String mode, String attributes, String vendor) {}
 
     /** One reading of the exporting member's counters, with the time it was taken. */
     private record Sample(long nanos, double rows, double lagBytes) {}
@@ -50,20 +51,23 @@ class ExportThroughputIT {
         List<String> table = new ArrayList<>(); // rows of the variants measured, reported even if a later one fails
         try {
             List<Variant> variants = List.of(
-                    new Variant("sessions", "sessions", "json"),
-                    new Variant("events, residual json", "sessions+events", "json"),
-                    new Variant("events, raw bytes", "sessions+events", "raw"),
-                    new Variant("events, typed columns only", "sessions+events", "none"));
+                    new Variant("sessions", "sessions", "json", null),
+                    new Variant("events, residual json", "sessions+events", "json", null),
+                    new Variant("events, raw bytes", "sessions+events", "raw", null),
+                    new Variant("events, typed columns only", "sessions+events", "none", null),
+                    // the load above has only attributes with columns: an empty residual; real gateways send many
+                    new Variant("events, residual json, vendor attributes", "sessions+events", "json", "cisco-bng"));
             for (Variant v : variants) {
                 try (ContainerCluster cluster = new ContainerCluster(
-                        "export-throughput-" + v.mode().replace('+', '-') + "-" + v.attributes(),
+                        "export-throughput-" + v.mode().replace('+', '-') + "-" + v.attributes()
+                                + (v.vendor() == null ? "" : "-" + v.vendor()),
                         ContainerCluster.Options.defaults()
                                 .postgres(true)
                                 .env("RADIUSWARD_SINK_PG_MODE", v.mode())
                                 .env("RADIUSWARD_SINK_PG_ATTRIBUTES", v.attributes()))) {
                     cluster.start();
                     cluster.stopPostgres();
-                    LoadResult load = cluster.load(10, 15_000, 3000, INTAKE, "/tmp/acks.csv");
+                    LoadResult load = cluster.load(10, 15_000, 3000, INTAKE, "/tmp/acks.csv", 0, v.vendor());
                     assertThat(load.failed()).isZero();
                     ContainerCluster.SinkRow sink = cluster.sinks().get("pg");
                     long backlog = sink.lagBytes();

@@ -810,13 +810,21 @@ final class ContainerCluster implements AutoCloseable {
 
     /** As above, numbering sessions from {@code firstSession} (distinct sessions for consecutive loads). */
     LoadResult load(int nas, int sessions, int rate, Duration duration, String ackLog, int firstSession) {
-        return Reports.step(
-                "load: " + sessions + " sessions, " + rate + "/s for " + duration.toSeconds() + " s",
-                () -> runLoad(nas, sessions, rate, duration, ackLog, firstSession));
+        return load(nas, sessions, rate, duration, ackLog, firstSession, null);
     }
 
-    private LoadResult runLoad(int nas, int sessions, int rate, Duration duration, String ackLog, int firstSession) {
-        ExecResult r = radiusward(
+    /** As above, every NAS adding the attributes of {@code vendor} presets ({@code radclient load --vendor}). */
+    LoadResult load(
+            int nas, int sessions, int rate, Duration duration, String ackLog, int firstSession, String vendor) {
+        return Reports.step(
+                "load: " + sessions + " sessions, " + rate + "/s for " + duration.toSeconds() + " s"
+                        + (vendor == null ? "" : ", vendor " + vendor),
+                () -> runLoad(nas, sessions, rate, duration, ackLog, firstSession, vendor));
+    }
+
+    private LoadResult runLoad(
+            int nas, int sessions, int rate, Duration duration, String ackLog, int firstSession, String vendor) {
+        List<String> args = new ArrayList<>(List.of(
                 "radclient",
                 "load",
                 "--server",
@@ -837,7 +845,11 @@ final class ContainerCluster implements AutoCloseable {
                 "--first-session",
                 Integer.toString(firstSession),
                 "--ack-log",
-                ackLog);
+                ackLog));
+        if (vendor != null) {
+            args.addAll(List.of("--vendor", vendor));
+        }
+        ExecResult r = radiusward(args.toArray(String[]::new));
         System.out.println(r.getStdout());
         Reports.attach("radclient load", r.getStdout());
         return LoadResult.parse(r.getStdout());

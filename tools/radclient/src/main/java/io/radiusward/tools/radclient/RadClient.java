@@ -92,6 +92,27 @@ public final class RadClient {
                             "Cisco.AVPair=connect-progress=Call Up",
                             "Cisco.NAS-Port=0/1/0/100")),
             Map.entry("juniper", List.of("Service-Type=Login-User", "Juniper.Local-User-Name=super-user")),
+            // synthetic, sized like a broadband gateway's accounting: a dozen Cisco AVPairs (about 450 bytes), the
+            // kind of attributes without a column of their own that the sinks keep as JSON
+            Map.entry(
+                    "cisco-bng",
+                    List.of(
+                            "NAS-Port-Type=Virtual",
+                            "NAS-Port-Id=0/1/0/100.200",
+                            "Called-Station-Id=bng-01",
+                            "Cisco.NAS-Port=0/1/0/100.200",
+                            "Cisco.AVPair=connect-progress=Call Up",
+                            "Cisco.AVPair=client-mac-address=0011.2233.4455",
+                            "Cisco.AVPair=dhcp-client-id=01001122334455",
+                            "Cisco.AVPair=dhcp-vendor-class=MSFT 5.0",
+                            "Cisco.AVPair=parent-session-id=0000A1B2C3D4E5F6",
+                            "Cisco.AVPair=nas-tx-speed=1000000000",
+                            "Cisco.AVPair=nas-rx-speed=1000000000",
+                            "Cisco.AVPair=ip:vrf-id=INTERNET",
+                            "Cisco.AVPair=subscriber:service-name=INTERNET-100M",
+                            "Cisco.AVPair=accounting-list=default",
+                            "Cisco.AVPair=acct-policy-in=IN-100M",
+                            "Cisco.AVPair=acct-policy-out=OUT-100M")),
             Map.entry(
                     "juniper-erx",
                     List.of(
@@ -317,6 +338,7 @@ public final class RadClient {
                 .sharedSessionIds(o.flag("shared-session-ids"))
                 .transport(transport)
                 .reconnectAt(o.has("reconnect-at") ? o.duration("reconnect-at", null) : null)
+                .nasAttributes(vendorBlocks(o))
                 .build();
         LoadGenerator.Result result = new LoadGenerator(settings, out).run();
         boolean accessOk = true;
@@ -337,6 +359,29 @@ public final class RadClient {
             }
         }
         return result.failed() == 0 && accessOk ? EXIT_OK : EXIT_TIMEOUT;
+    }
+
+    /**
+     * {@code load --vendor a,b}: each preset's attributes encoded once, for the load generator to add to every request
+     * of a NAS (NAS i gets preset i modulo their number); none without {@code --vendor}.
+     */
+    static List<byte[]> vendorBlocks(Options o) throws IOException {
+        if (!o.has("vendor")) {
+            return List.of();
+        }
+        Dictionary dictionary = o.dictionary();
+        List<byte[]> blocks = new ArrayList<>();
+        for (String name : Units.list(o.value("vendor"))) {
+            List<String> preset = VENDOR_PRESETS.get(name.toLowerCase(Locale.ROOT));
+            if (preset == null) {
+                throw new UsageException("unknown vendor preset " + name + "; known: " + VENDOR_PRESETS.keySet());
+            }
+            PacketBuilder builder = new PacketBuilder(dictionary, 0);
+            preset.forEach(builder::add);
+            byte[] packet = builder.build(new byte[] {0});
+            blocks.add(java.util.Arrays.copyOfRange(packet, RadiusPacket.HEADER_LENGTH, packet.length));
+        }
+        return blocks;
     }
 
     /**
@@ -602,6 +647,7 @@ public final class RadClient {
                                    [--rate 1000] [--duration 60s] [--interim 10s] [--timeout 3s] [--retries 3]
                                    [--retry-other-server] [--no-stop] [--ack-log acks.csv]
                                    [--first-session 0]  (number sessions from here; parallel generators)
+                   [--vendor cisco-bng,mikrotik,...]  (each NAS adds a vendor preset's attributes, round-robin)
                                    [--shared-session-ids]  (same Acct-Session-Ids on every simulated NAS)
                                    [--access-rate n [--auth-server host:port,...] [--auth-users a,b] [--auth-password p]
                                     [--auth-methods pap,chap,mschapv2] [--reject-ratio 0.05]]  (Access-Requests too)

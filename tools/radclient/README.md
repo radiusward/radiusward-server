@@ -84,7 +84,12 @@ generators in parallel need distinct `--first-session` values.
 With `--access-rate`, `load` also sends that many Access-Requests per second for the same duration, round-robin over
 `--auth-users` (default `load`), all with `--auth-password` (default `load`), and over `--auth-methods`; a
 `--reject-ratio` share (default 5 %) carries a wrong password, so rejects appear too. They go to `--auth-server`, by
-default the accounting servers' hosts on port 1812. `--sessions 0` sends Access-Requests only. The summary line
+default the accounting servers' hosts on port 1812. `--sessions 0` sends Access-Requests only.
+
+`--vendor cisco-bng,mikrotik,...` adds a vendor preset's attributes to every accounting request of a NAS (NAS *i* gets
+the *i*-th preset, round-robin), encoded once: the presets of `acct --vendor`, and `cisco-bng`, a dozen synthetic Cisco
+AVPairs sized like a broadband gateway's accounting (about 450 bytes), to load the sinks' JSON of attributes without a
+column of their own. The summary line
 `access:` counts accepts, rejects, challenges, timeouts and unexpected answers (a wrong password accepted or a right
 one rejected); either of the last two makes the exit code non-zero.
 

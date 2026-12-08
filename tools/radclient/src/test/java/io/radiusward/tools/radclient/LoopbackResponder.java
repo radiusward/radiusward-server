@@ -35,6 +35,8 @@ final class LoopbackResponder implements AutoCloseable {
     private final int dropFirst;
     private final String password;
     final AtomicInteger received = new AtomicInteger();
+    /** The first requests received, as they came. */
+    final java.util.List<byte[]> requests = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     LoopbackResponder(byte[] secret, int dropFirst) throws IOException {
         this(secret, dropFirst, null);
@@ -71,6 +73,9 @@ final class LoopbackResponder implements AutoCloseable {
                 in.flip();
                 byte[] data = new byte[in.remaining()];
                 in.get(data);
+                if (requests.size() < 200) {
+                    requests.add(data);
+                }
                 if (n <= dropFirst) {
                     continue;
                 }
