@@ -30,7 +30,7 @@ LINUX_TESTS_ARGS="-Dradiusward.outage.minutes=3 -Dradiusward.purge.minutes=8" sc
 | `KafkaExportFailoverIT` | the member exporting to Kafka killed under load (the release's plug-in zip on the members, a Kafka container) | ACKs continue, another member takes the sink with a newer epoch, every acknowledged session in Kafka and equal to the cluster (`verify-export` through the plug-in) |
 | `ExportLagBlockIT` | required sink, `maxLag` 30 s, PostgreSQL down | `EXPORT_LAG` stops ACKs, they resume after catch-up, nothing acknowledged missing |
 | `DetachIT` | optional sink, `maxLag` 20 s | detached without blocking ACKs, re-attaches, the lease stays put |
-| `ExportThroughputIT` | backlog drain per storage variant | faster than intake; rows/s and bytes per row |
+| `ExportThroughputIT` | backlog of 90 s at 3k requests/s per storage variant, drain timed from the first rows written by the exporter's own counters | log drains faster than it grew; rows/s, MB/s, bytes per row |
 | `PurgeIT` | steady load (`radiusward.purge.minutes`, default 60), snapshots every minute | archive bounded, nothing acknowledged missing |
 | `SystemdFailoverIT` | systemd as PID 1, the shipped units: leader's member SIGKILLed, a follower stopped and started, a RADIUS server reloaded, another stopped (drain) | `Restart=on-failure` brings the member back, a stop ends `inactive`, the draining RADIUS server is not ready, nothing acknowledged missing, every unit `active` again |
 

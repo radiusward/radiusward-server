@@ -574,6 +574,19 @@ final class ContainerCluster implements AutoCloseable {
         return radiusward("probe", "http://" + m.ip() + ":9090/metrics").getStdout();
     }
 
+    /**
+     * {@code /metrics} of a member read from inside its container with bash, no JVM started: fast enough (tens of
+     * milliseconds) to time what happens within seconds; empty if the member does not answer.
+     */
+    String quickMetrics(Member m) {
+        ExecResult r = exec(
+                m.container(),
+                "bash",
+                "-c",
+                "exec 3<>/dev/tcp/127.0.0.1/9090 && printf 'GET /metrics HTTP/1.0\\r\\n\\r\\n' >&3 && cat <&3");
+        return r.getExitCode() == 0 ? r.getStdout() : "";
+    }
+
     /** Sum of one metric family's samples in a {@code /metrics} text. */
     static double metric(String metrics, String family) {
         double sum = 0;
