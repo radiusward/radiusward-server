@@ -57,6 +57,7 @@ final class TlsPeer {
             UnaryOperator<byte[]> tunnel,
             int version) {
         this.version = version;
+        this.startedMillis = System.currentTimeMillis();
         engine = peerHost == null ? context.createSSLEngine() : context.createSSLEngine(peerHost, peerPort);
         engine.setUseClientMode(true);
         if (protocol != null) {
@@ -82,6 +83,17 @@ final class TlsPeer {
     }
 
     /** Whether the handshake finished. */
+    /** When this peer was made: a session created before it was resumed, not negotiated now. */
+    private final long startedMillis;
+
+    /**
+     * Whether the handshake resumed an earlier session: its session is older than this exchange, as the RADIUS server
+     * tells (ADR 0035).
+     */
+    boolean resumed() {
+        return established() && engine.getSession().getCreationTime() < startedMillis;
+    }
+
     boolean established() {
         return engine.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING
                 && engine.getSession().isValid();

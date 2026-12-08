@@ -65,7 +65,7 @@ LOAD = re.compile(r"^load: sent (\d+), acked (\d+), failed (\d+), retransmission
                   r" latency p50 ([\d.]+) ms, p99 ([\d.]+) ms, max ([\d.]+) ms")
 STORM = re.compile(r"^load: every connection open again after ([\d.]+) ms")
 EAP = re.compile(r"^eap: started (\d+), accepted (\d+), rejected (\d+), failed (\d+) in ([\d.]+)s \(([\d.]+) logins/s,"
-                 r" [^,]+, (\d+) rounds on average\); latency p50 ([\d.]+) ms, p99 ([\d.]+) ms")
+                 r" (\d+) resumed, (\d+) rounds on average\); latency p50 ([\d.]+) ms, p99 ([\d.]+) ms")
 ACCESS = re.compile(r"^access: sent (\d+) \((\d+) with a wrong password\), accepted (\d+), rejected (\d+), challenged (\d+),"
                     r" timeouts (\d+), unexpected (\d+); latency p50 ([\d.]+) ms, p99 ([\d.]+) ms")
 
@@ -376,6 +376,12 @@ def ssm_run(instance, command, timeout):
     return "ssm: no result in time"
 
 
+def expires_within(directory, seconds):
+    """Whether the servers' certificate in `directory` is missing or expires within `seconds`."""
+    pem = os.path.join(directory, "server.pem")
+    return not os.path.exists(pem) or run(["openssl", "x509", "-checkend", str(seconds), "-noout", "-in", pem]).returncode != 0
+
+
 def certificates(directory):
     """A throwaway CA, the RADIUS servers' certificate and a NAS client certificate (P-256, two days), PEM, the keys
     PKCS#8 and readable by the containers' user. Returns the directory."""
@@ -520,8 +526,8 @@ def combine(outputs, target, workload, seconds):
         step["eap"] = {
             "started": int(sum(e[0] for e in eaps)), "accepted": int(sum(e[1] for e in eaps)),
             "rejected": int(sum(e[2] for e in eaps)), "failed": int(sum(e[3] for e in eaps)),
-            "rounds": round(statistics.median(e[6] for e in eaps)),
-            "p50_ms": round(statistics.median(e[7] for e in eaps), 1), "p99_ms": round(max(e[8] for e in eaps), 1),
+            "resumed": int(sum(e[6] for e in eaps)), "rounds": round(statistics.median(e[7] for e in eaps)),
+            "p50_ms": round(statistics.median(e[8] for e in eaps), 1), "p99_ms": round(max(e[9] for e in eaps), 1),
             "rps": round(answered / seconds, 1)}
         rps += step["eap"]["rps"]
         p99s.append(step["eap"]["p99_ms"])
@@ -852,7 +858,14 @@ def main():
     p.add_argument("--generator-hosts", type=lambda v: v.split(","), default=None,
                    help="where the generators run, round robin: 'local' or EC2 instance ids (through SSM)")
     p.add_argument("--label", action="append", default=[], help="key=value recorded in the environment")
+    p.add_argument("--certificates", metavar="DIR",
+                   help="only write fresh throwaway certificates (valid two days) into DIR, for RADSEC_CERTS or EAP_CERTS")
     args = p.parse_args()
+    if args.certificates:
+        directory = os.path.abspath(certificates(args.certificates))
+        print(f"throwaway certificates in {directory} (valid two days):\n"
+              f"  export RADSEC_CERTS={directory} EAP_CERTS={directory}")
+        return
     global STACK, ARGS
     ARGS = args
     if args.target:
@@ -880,7 +893,11 @@ def main():
     args.radsec_certs = None
     if any(w in RADSEC_WORKLOADS or w in EAP_WORKLOADS for w in workloads):
         # absolute: compose resolves a relative path from deploy/compose, not from here
-        args.radsec_certs = os.path.abspath(os.environ.get("RADSEC_CERTS") or certificates(os.path.join(args.out, "radsec")))
+        given = os.environ.get("RADSEC_CERTS")
+        if given and expires_within(given, 86_400):  # the throwaway ones last two days: a stale one fails every TLS step
+            sys.exit(f"RADSEC_CERTS={given}: the servers' certificate is missing or expires within a day; make new ones"
+                     f" with scripts/bench.py --certificates {given}")
+        args.radsec_certs = os.path.abspath(given or certificates(os.path.join(args.out, "radsec")))
         os.environ["RADSEC_CERTS"] = args.radsec_certs
         if any(w in RADSEC_WORKLOADS for w in workloads):
             EXTRA_FILES.append(RADSEC_FILE)

@@ -95,8 +95,9 @@ TEAP with Basic-Password-Auth. `--eap-threads` (default 32) run them side by sid
 `--tls-ca`; EAP-TLS presents `--tls-cert` and `--tls-key` with the identity `--eap-tls-identity` (default the first
 user). `--eap-resume` shares one TLS session cache, so later logins resume earlier sessions as roaming devices do
 (EAP-TLS, PEAP, TTLS and TEAP; PEAP and TTLS then also skip their inner method, TEAP runs it again). The summary line `eap:` counts started,
-accepted, rejected and failed logins, the logins per second, the average rounds and the latency of a whole login, and
-names the first failure; a failed or rejected login makes the exit code non-zero.
+accepted, rejected and failed logins, the logins per second, how many resumed a session (a session older than the
+login, as the RADIUS server tells; the round count shows it only for PEAP and TTLS, which also skip their inner method),
+the average rounds and the latency of a whole login, and names the first failure; a failed or rejected login makes the exit code non-zero.
 
 ```bash
 radclient load --server 127.0.0.1:1813 --secret testing123 --sessions 0 --access-rate 100 --duration 60s \

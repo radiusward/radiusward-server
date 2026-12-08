@@ -30,7 +30,7 @@ class EapLoadTest {
 
     private static final Pattern SUMMARY = Pattern.compile(
             "eap: started (\\d+), accepted (\\d+), rejected (\\d+), failed (\\d+) in [\\d.]+s \\((\\d+) logins/s,"
-                    + " [^,]+, (\\d+) rounds on average\\)");
+                    + " (\\d+) resumed, (\\d+) rounds on average\\)");
 
     @TempDir
     static Path dir;
@@ -66,7 +66,8 @@ class EapLoadTest {
         return Files.writeString(file, "-----BEGIN " + type + "-----\n" + body + "\n-----END " + type + "-----\n");
     }
 
-    private record Run(int exit, String out, long started, long accepted, long rejected, long failed, long rounds) {}
+    private record Run(
+            int exit, String out, long started, long accepted, long rejected, long failed, long resumed, long rounds) {}
 
     private static Run load(String methods, String... extra) {
         List<String> args = new ArrayList<>(List.of(
@@ -112,7 +113,8 @@ class EapLoadTest {
                 Long.parseLong(m.group(2)),
                 Long.parseLong(m.group(3)),
                 Long.parseLong(m.group(4)),
-                Long.parseLong(m.group(6)));
+                Long.parseLong(m.group(6)),
+                Long.parseLong(m.group(7)));
     }
 
     @Test
@@ -123,7 +125,9 @@ class EapLoadTest {
         assertThat(r.rejected()).as(r.out()).isZero();
         assertThat(r.failed()).as(r.out()).isZero();
         assertThat(r.exit()).isZero();
-        assertThat(r.out()).contains("full handshakes");
+        assertThat(r.resumed())
+                .as("no --eap-resume: every login a full handshake")
+                .isZero();
     }
 
     /** The RADIUS server's TLS resumptions so far ({@code radiusward_server_eap_tls_resumptions_total}). */
@@ -143,10 +147,13 @@ class EapLoadTest {
         assertThat(resumptions()).as("full handshakes: nothing resumed").isEqualTo(before);
         Run resumed = load(method, "--eap-resume");
         assertThat(resumed.accepted()).as(resumed.out()).isEqualTo(resumed.started());
-        assertThat(resumed.out()).contains("resumed when possible");
-        assertThat(resumptions() - before)
+        assertThat(full.resumed()).isZero();
+        assertThat(resumed.resumed())
                 .as("all but each thread's first login resume its session: %s", resumed.out())
-                .isGreaterThanOrEqualTo(resumed.accepted() - 4 * 2);
+                .isGreaterThanOrEqualTo(resumed.accepted() - 4);
+        assertThat(resumptions() - before)
+                .as("the RADIUS server counts the same resumptions the load reports: %s", resumed.out())
+                .isEqualTo(resumed.resumed());
         if (method.equals("peap")) {
             assertThat(resumed.rounds())
                     .as("a resumed PEAP login also skips its inner method: %s / %s", full.out(), resumed.out())

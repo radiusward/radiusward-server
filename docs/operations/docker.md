@@ -123,8 +123,9 @@ With a locally built image, the zip is in `sinks/kafka/target/` after `./mvnw in
 TLS on ports 2083 (server-a) and 2084 (server-b) of this machine, with client certificates required
 ([config/radsec.properties](../../deploy/compose/config/radsec.properties); every NAS on the compose network allowed,
 shared secret `radsec`). `RADSEC_CERTS` names a directory with `ca.pem`, `server.pem` and `server.key` (PEM, the key
-PKCS#8 and readable by the container's user, uid 10001); the benchmark harness makes throwaway ones. On Colima the
-directory must be under the home directory, which is what the VM shares.
+PKCS#8 and readable by the container's user, uid 10001); `scripts/bench.py --certificates certs` makes throwaway ones
+(valid two days; the harness refuses a `RADSEC_CERTS` that expires within a day). On Colima the directory must be under
+the home directory, which is what the VM shares.
 
 ```bash
 RADSEC_CERTS=$PWD/certs docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.radsec.yaml up -d --wait
@@ -136,7 +137,7 @@ radclient load --server 127.0.0.1:2083 --secret radsec --transport radsec \
 
 [`compose.eap.yaml`](../../deploy/compose/compose.eap.yaml) turns on the TLS-based EAP methods (EAP-TLS, PEAP, TTLS,
 TEAP) on both RADIUS servers with the certificates in `EAP_CERTS` (`ca.pem`, `server.pem`, `server.key`, as for
-RadSec; the benchmark uses the same throwaway ones). EAP-TLS accepts any client certificate of that CA, its name as
+RadSec; `scripts/bench.py --certificates certs` makes throwaway ones, the benchmark uses the same). EAP-TLS accepts any client certificate of that CA, its name as
 the user. `radclient load --auth-methods peap,...` runs EAP logins against it
 ([tools/radclient](../../tools/radclient/README.md)).
 
