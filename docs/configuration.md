@@ -55,7 +55,7 @@ System properties: `radiusward.log.dir` (also write a rolling file), `radiusward
 | `service.tombstone` | `1h` | how long a stopped session is kept to recognise retransmitted Stops and late Interims; an Interim for an unknown session with an Event-Timestamp older than this is stale and creates no session |
 | `service.idle.timeout` | `2h` | remove sessions with no event for this long (lost Stop), unless their NAS entry sets `nas.<name>.idle.timeout`; the exported stop time is the session's last event |
 | `service.exact.key.window` | `15m` | remember exact keys of events without progress values |
-| `service.sweep.interval` | `60s` | housekeeping timer |
+| `service.sweep.interval` | `60s` | housekeeping timer; a sweep closes at most 10,000 idle sessions and, when more are left, runs again 100 ms later (state version 9, [ADR 0072](adr/0072-bounded-sweep.md)) |
 
 ## Cluster backup
 

@@ -39,6 +39,11 @@ public final class ClusterLogReader implements AutoCloseable {
         void onSessionMessage(long position, long timestamp, DirectBuffer buffer, int offset, int length);
 
         void onTimer(long position, long correlationId, long timestamp);
+
+        /** Whether to stop this poll after the entry just delivered (a full batch); the next poll goes on from there. */
+        default boolean full() {
+            return false;
+        }
     }
 
     private static final String REPLAY_CHANNEL = "aeron:ipc?term-length=1m";
@@ -180,7 +185,8 @@ public final class ClusterLogReader implements AutoCloseable {
             }
             default -> {} // session open/close, leadership terms, cluster actions: no state for the service
         }
-        return ControlledFragmentHandler.Action.CONTINUE;
+        // one entry can bring many rows (a sweep closes up to SWEEP_MAX_IDLE sessions): stop once the batch is full
+        return listener.full() ? ControlledFragmentHandler.Action.BREAK : ControlledFragmentHandler.Action.CONTINUE;
     }
 
     @Override
