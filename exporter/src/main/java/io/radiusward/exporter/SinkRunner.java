@@ -59,7 +59,7 @@ final class SinkRunner implements Runnable {
     private long batchStartedNs;
     private long nextRenewNs;
     private volatile long lastRenewedNs;
-    private long backoffMs = 100;
+    private long backoffMs = ExportDecisions.RETRY_MIN_MS;
     private long nextFlushNs;
 
     /** The log entries to the replica, stopping a poll once the batch has its rows. */
@@ -142,7 +142,7 @@ final class SinkRunner implements Runnable {
                     } else {
                         standbyStep();
                     }
-                    backoffMs = 100;
+                    backoffMs = ExportDecisions.RETRY_MIN_MS;
                 } catch (FencedException e) {
                     LOG.warn("sink {}: {}; another member exports it now", config.name(), e.getMessage());
                     loseLease();
@@ -161,7 +161,7 @@ final class SinkRunner implements Runnable {
                         archive = null;
                     }
                     sleepMs(backoffMs);
-                    backoffMs = Math.min(backoffMs * 2, 30_000);
+                    backoffMs = ExportDecisions.nextRetry(backoffMs);
                 }
             }
         } catch (RuntimeException e) {

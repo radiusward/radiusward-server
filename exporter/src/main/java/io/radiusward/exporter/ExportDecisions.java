@@ -9,6 +9,21 @@ import io.radiusward.protocol.LeaseResult;
 /** The decisions a {@link SinkRunner} takes, free of I/O so every path can be tested on its own. */
 final class ExportDecisions {
 
+    /** The first pause after a sink failed; also the pause once it works again. */
+    static final long RETRY_MIN_MS = 100;
+
+    /**
+     * The longest pause between attempts at a failing sink. 30 s until 2026-12-08: after a database outage of a minute
+     * or more the export then resumed up to half a minute after the database was back (ExportThroughputIT: 23 to 27 s
+     * before the first rows). At 5 s it resumes within seconds, at one connection attempt every 5 s while it is down.
+     */
+    static final long RETRY_MAX_MS = 5_000;
+
+    /** The pause after the next failure: doubled, at most {@link #RETRY_MAX_MS}. */
+    static long nextRetry(long pauseMs) {
+        return Math.min(Math.max(pauseMs, RETRY_MIN_MS) * 2, RETRY_MAX_MS);
+    }
+
     private ExportDecisions() {}
 
     /** What a lease renewal answer means for the exporter. */
