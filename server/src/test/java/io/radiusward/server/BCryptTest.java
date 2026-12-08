@@ -80,6 +80,15 @@ class BCryptTest {
         assertThat(BCrypt.supports(good)).isTrue();
         assertThat(BCrypt.cost(good)).isEqualTo(6);
         assertThat(BCrypt.cost("$6$salt$hash")).isEqualTo(-1);
+        assertThat(BCrypt.cost("secret")).as("a cleartext, without the regex").isEqualTo(-1);
+        assertThat(BCrypt.cost(good + "x")).as("61 characters").isEqualTo(-1);
+        assertThat(BCrypt.cost("$2a$06" + good.substring(6, 59)))
+                .as("59 characters")
+                .isEqualTo(-1);
+        assertThat(BCrypt.cost("$2a_06" + good.substring(6)))
+                .as("no $ after the version")
+                .isEqualTo(-1);
+        assertThat(BCrypt.supports("x".repeat(60))).isFalse();
         assertThat(BCrypt.supports("$2x$06$DCq7YPn5Rq63x1Lad4cll.TV4S6ytwfsfvkgY8jIucDrjc8deX1s."))
                 .as("$2x$: the old sign-extension variant")
                 .isFalse();

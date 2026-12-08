@@ -6,7 +6,6 @@ package io.radiusward.server;
 
 import io.radiusward.auth.AttributeItem;
 import io.radiusward.auth.CredentialVerifier;
-import io.radiusward.auth.Md4;
 import io.radiusward.auth.StoreUnavailableException;
 import io.radiusward.eap.MsChap;
 import java.nio.charset.StandardCharsets;
@@ -133,7 +132,7 @@ final class InnerCredentials {
                 || !java.security.MessageDigest.isEqual(MsChap.challengeResponse(challenge, ntHash), ntResponse)) {
             return new EapMethod.Inner(AccessHandler.REJECT, null);
         }
-        return new EapMethod.Inner(AccessHandler.ACCEPT, Md4.digest(ntHash));
+        return new EapMethod.Inner(AccessHandler.ACCEPT, MsChap.ntHashHash(ntHash));
     }
 
     /** A password inside a tunnel (TTLS/PAP): the inner user looked up, then a verifier or the stored credentials. */

@@ -25,6 +25,8 @@ final class AuthRequest {
     /** What TOTP's append mode left of the PAP password (ADR 0053); {@code null}: the User-Password. */
     private byte[] papRemainder;
 
+    private final UnsafeBuffer papBuffer = new UnsafeBuffer(new byte[AccessRequests.MAX_PASSWORD]);
+
     AuthRequest(StoreAccessHandler.WorkerCache caches) {
         this.caches = caches;
     }
@@ -57,10 +59,11 @@ final class AuthRequest {
         if (papRemainder != null) {
             return papRemainder.clone();
         }
-        UnsafeBuffer buffer = new UnsafeBuffer(new byte[AccessRequests.MAX_PASSWORD]);
+        UnsafeBuffer buffer = papBuffer; // this worker's, wiped after each use
         int n = context.credentials()
                 .decryptUserPassword(context.request(), context.nas().secret(), buffer, 0);
         if (n < 0) {
+            Arrays.fill(buffer.byteArray(), (byte) 0);
             return null;
         }
         byte[] password = Arrays.copyOf(buffer.byteArray(), n);

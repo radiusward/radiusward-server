@@ -5,7 +5,6 @@
 package io.radiusward.server;
 
 import io.radiusward.auth.AttributeItem;
-import io.radiusward.auth.Md4;
 import io.radiusward.eap.EapPacket;
 import io.radiusward.eap.EapPwdKeys;
 import io.radiusward.eap.MsChap;
@@ -103,7 +102,7 @@ final class EapPwd implements EapMethod {
                 byte[] ntHash = MsChap.parseNtPassword(p.value());
                 if (ntHash != null) {
                     prep = PREP_MS;
-                    return Md4.digest(ntHash);
+                    return MsChap.ntHashHash(ntHash);
                 }
             }
         }

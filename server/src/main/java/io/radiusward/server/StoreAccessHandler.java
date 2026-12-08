@@ -49,7 +49,7 @@ final class StoreAccessHandler implements AccessHandler, AutoCloseable {
      * per worker and TTL); each map is bounded by {@code auth.cache.max}.
      */
     static final class WorkerCache {
-        final Object2ObjectHashMap<String, UserDirectory.Cached> users = new Object2ObjectHashMap<>();
+        final UserDirectory.UserCache users = new UserDirectory.UserCache();
         final Object2LongHashMap<String> verified = new Object2LongHashMap<>(Long.MIN_VALUE);
         final Object2ObjectHashMap<AttributeItem, ReplyEncoder.Encoded> encoded = new Object2ObjectHashMap<>();
         /** The passwords of a group's check items while it is evaluated, used up at once (UserDirectory.authorize). */

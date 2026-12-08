@@ -7,7 +7,6 @@ package io.radiusward.server;
 import static io.radiusward.radius.codec.attributes.Ietf.USER_NAME;
 
 import io.radiusward.auth.AttributeItem;
-import io.radiusward.auth.Md4;
 import io.radiusward.eap.MsChap;
 import io.radiusward.radius.codec.AccessRequests;
 import io.radiusward.radius.codec.AttributeCursor;
@@ -60,13 +59,14 @@ final class MsChapAuthenticator {
                         MsChap.challengeResponse(r.challenge(), ntHash), r.ntResponse())) {
             return false;
         }
-        succeeded(auth, r, Md4.digest(ntHash));
+        succeeded(auth, r, MsChap.ntHashHash(ntHash));
         return true;
     }
 
     /** The user's NT hash from its store: NT-Password, or the cleartext where the store allows it; {@code null}. */
     byte[] localNtHash(UserDirectory.Found found, List<AttributeItem> passwords) {
-        for (AttributeItem p : passwords) {
+        for (int i = 0, n = passwords.size(); i < n; i++) { // no iterator per request
+            AttributeItem p = passwords.get(i);
             if (p.attribute().equalsIgnoreCase("NT-Password")) {
                 byte[] ntHash = MsChap.parseNtPassword(p.value());
                 if (ntHash == null) {
@@ -175,7 +175,7 @@ final class MsChapAuthenticator {
         }
         RadiusPacketEncoder out = context.reply();
         byte[] secret = context.nas().secret();
-        byte[] authenticator = new byte[16];
+        byte[] authenticator = SCRATCH.get().authenticator;
         context.request().buffer().getBytes(context.request().authenticatorOffset(), authenticator);
         if (method == AccessRequests.METHOD_MS_CHAP2) {
             byte[] value = new byte[1 + MsChap.AUTHENTICATOR_RESPONSE_LENGTH];
@@ -196,23 +196,37 @@ final class MsChapAuthenticator {
     /** MS-MPPE-Send-Key and MS-MPPE-Recv-Key, encrypted with the NAS secret under two different salts (RFC 2548). */
     void writeMppeKeys(AccessContext context, byte[] sendKey, byte[] recvKey) {
         byte[] secret = context.nas().secret();
-        byte[] authenticator = new byte[16];
+        Scratch t = SCRATCH.get();
+        byte[] authenticator = t.authenticator;
         context.request().buffer().getBytes(context.request().authenticatorOffset(), authenticator);
         int salt = saltRandom.nextInt(0x8000) & ~1; // high bit set by salt()
         RadiusPacketEncoder out = context.reply();
         out.vendorAttribute(
                 Microsoft.VENDOR_ID,
                 Microsoft.MPPE_SEND_KEY,
-                MsChap.encryptKey(sendKey, secret, authenticator, salt(salt)));
+                MsChap.encryptKey(sendKey, secret, authenticator, salt(salt, t.sendSalt)));
         out.vendorAttribute(
                 Microsoft.VENDOR_ID,
                 Microsoft.MPPE_RECV_KEY,
-                MsChap.encryptKey(recvKey, secret, authenticator, salt(salt | 1)));
+                MsChap.encryptKey(recvKey, secret, authenticator, salt(salt | 1, t.recvSalt)));
     }
 
-    private static byte[] salt(int value) {
-        return new byte[] {(byte) (0x80 | (value >>> 8)), (byte) value};
+    private static byte[] salt(int value, byte[] into) {
+        into[0] = (byte) (0x80 | (value >>> 8));
+        into[1] = (byte) value;
+        return into;
     }
+
+    /** Buffers a worker reuses from request to request; nothing in them outlives a call. */
+    private static final class Scratch {
+        final AttributeCursor cursor = new AttributeCursor();
+        final byte[] authenticator = new byte[16];
+        final byte[] sendSalt = new byte[2];
+        final byte[] recvSalt = new byte[2];
+    }
+
+    @SuppressWarnings("java:S5164") // lives as long as the RADIUS server's fixed workers; holds no data between calls
+    private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
 
     /** MS-CHAP-Error "authentication failure" (E=691), no retry; the reason stays in the logs. */
     static void writeError(AccessContext context, int method) {
@@ -236,7 +250,7 @@ final class MsChapAuthenticator {
 
     /** The value of a Microsoft vendor attribute (RFC 2548), wherever in a Vendor-Specific it is, or {@code null}. */
     private static byte[] vendorValue(RadiusPacket request, int vendorType) {
-        AttributeCursor cursor = new AttributeCursor().wrap(request);
+        AttributeCursor cursor = SCRATCH.get().cursor.wrap(request);
         if (!cursor.find(Microsoft.VENDOR_ID, vendorType)) {
             return null;
         }
