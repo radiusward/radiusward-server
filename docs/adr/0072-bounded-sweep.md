@@ -46,5 +46,5 @@ minutes of a 2-hour timeout; the idle tests close a few sessions.
 - Tests: `BoundedSweepTest` (10,000 + 10,000 + 5,000 closures over three sweeps, tombstones not counted, version 8
   unchanged, two machines on the same log agree) and `MassExpiryIT` (25,000 sessions idle before the first sweep,
   exported through a backlog: the largest batch 10,000 rows; 25,000 without the cluster's limit, 25,001 without the
-  reader's). Nightly, linux `IdleExpiryIT`: 2M sessions in 1 GiB containers reach a 3-minute idle timeout together,
+  reader's). Nightly, linux `IdleExpiryIT`: 2M sessions in 1 GiB containers reach a 4-minute idle timeout together,
   no member stops, PostgreSQL ends with 2M closed sessions.

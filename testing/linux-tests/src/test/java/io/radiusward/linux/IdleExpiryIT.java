@@ -21,7 +21,7 @@ import org.testcontainers.containers.Container.ExecResult;
 
 /**
  * A mass expiry at the small profile's limits (ADR 0072): 2M sessions opened within about three minutes and then left
- * alone, as when a site goes dark, reach a 3-minute idle timeout together, with the exporter writing every closure to
+ * alone, as when a site goes dark, reach a 4-minute idle timeout together, with the exporter writing every closure to
  * PostgreSQL. Members limited to 1 GiB and one CPU with their 256 MiB heap. Before the bounded sweep, one sweep closed
  * hundreds of thousands of them at once and the exporting member ran out of heap, then the next one that took the
  * lease. Now nothing may stop or be OOM-killed, unreclaimable memory stays below the limit, and PostgreSQL ends with
@@ -43,7 +43,7 @@ class IdleExpiryIT {
     void twoMillionSessionsExpireTogetherWithoutAMemberFailing() {
         try (ContainerCluster cluster = new ContainerCluster(
                 "idle-expiry",
-                ContainerCluster.Options.defaults().postgres(true).env("RADIUSWARD_SERVICE_IDLE_TIMEOUT", "3m"))) {
+                ContainerCluster.Options.defaults().postgres(true).env("RADIUSWARD_SERVICE_IDLE_TIMEOUT", "4m"))) {
             cluster.start();
             List<ContainerCluster.Member> all = new ArrayList<>(cluster.nodes());
             all.addAll(cluster.radiusServers());
@@ -61,30 +61,36 @@ class IdleExpiryIT {
             });
 
             // Accounting-Starts only: no interim within the run, no Stop, so every session goes idle
+            // all generators at once on their own threads: the common pool has only a few on a CI runner, and
+            // generators taking turns would open the sessions too slowly for them to expire together
+            java.util.concurrent.ExecutorService generators =
+                    java.util.concurrent.Executors.newFixedThreadPool(GENERATORS);
             List<CompletableFuture<ExecResult>> loads = new ArrayList<>();
             for (int g = 0; g < GENERATORS; g++) {
                 int first = g * SESSIONS_EACH;
-                loads.add(CompletableFuture.supplyAsync(() -> cluster.radiusward(
-                        "radclient",
-                        "load",
-                        "--server",
-                        ContainerCluster.SERVERS,
-                        "--secret",
-                        ContainerCluster.SECRET,
-                        "--retry-other-server",
-                        "--nas",
-                        "100",
-                        "--sessions",
-                        Integer.toString(SESSIONS_EACH),
-                        "--first-session",
-                        Integer.toString(first),
-                        "--rate",
-                        Integer.toString(RATE_EACH),
-                        "--duration",
-                        "175s",
-                        "--interim",
-                        "900s",
-                        "--no-stop")));
+                loads.add(CompletableFuture.supplyAsync(
+                        () -> cluster.radiusward(
+                                "radclient",
+                                "load",
+                                "--server",
+                                ContainerCluster.SERVERS,
+                                "--secret",
+                                ContainerCluster.SECRET,
+                                "--retry-other-server",
+                                "--nas",
+                                "100",
+                                "--sessions",
+                                Integer.toString(SESSIONS_EACH),
+                                "--first-session",
+                                Integer.toString(first),
+                                "--rate",
+                                Integer.toString(RATE_EACH),
+                                "--duration",
+                                "175s",
+                                "--interim",
+                                "900s",
+                                "--no-stop"),
+                        generators));
             }
             long acked = 0;
             for (CompletableFuture<ExecResult> load : loads) {
@@ -96,6 +102,7 @@ class IdleExpiryIT {
                         .orElse(r.getStdout() + r.getStderr()));
                 acked += LoadResult.parse(r.getStdout()).acked();
             }
+            generators.shutdown();
             assertThat(acked).as("every Start acknowledged").isGreaterThanOrEqualTo(SESSIONS);
             ContainerCluster.Member leader = cluster.awaitLeader(Duration.ofSeconds(30));
             assertThat(Long.parseLong(cluster.state(leader).get("activeSessions")))
