@@ -19,7 +19,7 @@ permissions:
 jobs:
   bench:
     runs-on: ubuntu-24.04
-    timeout-minutes: 420   # ten workloads (five of them EAP) of up to 19 probes, failover, the reconnect storm and JMH
+    timeout-minutes: 420   # eleven workloads (five of them EAP) of up to 19 probes, failover, the reconnect storm and JMH
     steps:
       - uses: actions/checkout@v7
       - name: Free disk space

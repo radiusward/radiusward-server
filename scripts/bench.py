@@ -10,6 +10,7 @@ ceiling, optionally runs the JMH suite, and writes one JSON result. The RadSec w
 over TLS, RFC 6614) run against compose.radsec.yaml with throwaway certificates, and are followed by a reconnect storm:
 every RadSec connection closed and opened again at once under load. The EAP workloads (EAP-TLS, PEAP, TTLS, TEAP and
 PEAP resuming its sessions) run against compose.eap.yaml with the same certificates, in logins per second.
+The accounting-vendor workload is the accounting load with a Cisco BNG's vendor attributes on every record.
 
   scripts/bench.py                          # full ladder on this machine
   scripts/bench.py --quick                  # short steps, for a first look
@@ -40,9 +41,12 @@ EAP_FILE = os.path.join(ROOT, "deploy/compose/compose.eap.yaml")
 # EAP logins over UDP: the method radclient load runs, and whether the sessions are resumed
 EAP_WORKLOADS = {"eap-tls": ("eap-tls", False), "peap": ("peap", False), "ttls": ("ttls", False),
                  "teap": ("teap", False), "peap-resumed": ("peap", True)}
-# session ids are 32-bit: each workload its own 400M (probes 20M, generators 2M within); the failover 2000M
-FIRST_SESSION = {"accounting": 0, "access": 400_000_000, "mix": 800_000_000, "radsec": 1_200_000_000,
-                 "radsec-access": 1_600_000_000, **{w: 1_800_000_000 for w in EAP_WORKLOADS}}  # EAP: no sessions
+# session ids are 32-bit: each accounting workload its own 400M (probes 20M, generators 2M within), the failover 2000M;
+# the workloads without accounting (authentication, EAP) number no sessions and share one range
+FIRST_SESSION = {"accounting": 0, "accounting-vendor": 400_000_000, "mix": 800_000_000, "radsec": 1_200_000_000,
+                 **{w: 1_600_000_000 for w in ("access", "radsec-access", *EAP_WORKLOADS)}}
+# accounting whose every NAS adds the attributes a Cisco BNG sends (radclient load --vendor): realistic packet sizes
+VENDOR_WORKLOADS = {"accounting-vendor": "cisco-bng"}
 STORM_FIRST_SESSION = 2_100_000_000
 EXTRA_FILES = []                           # compose.radsec.yaml once a RadSec workload runs
 # the compose plugin (GitHub runners, Docker Desktop) or the standalone docker-compose (e.g. Colima)
@@ -443,8 +447,10 @@ def generators(workload, rate, seconds, count, image, first_session, interim, co
                      "--tls-cert", "/eap/client.pem", "--tls-key", "/eap/client.key", "--eap-threads", "32"]
             if resume:
                 args += ["--eap-resume"]
-        elif workload in ("accounting", "radsec"):
+        elif workload in ("accounting", "radsec", *VENDOR_WORKLOADS):
             args += ["--sessions", str(per * interim), "--rate", str(per), "--interim", f"{interim}s", "--no-stop"]
+            if workload in VENDOR_WORKLOADS:
+                args += ["--vendor", VENDOR_WORKLOADS[workload]]
         elif workload in ("access", "radsec-access"):
             # no wrong passwords: rejects are held back auth.reject.delay (1 s) on purpose and would set the p99
             args += ["--sessions", "0", "--access-rate", str(per), "--auth-methods", "pap,chap,mschapv2",
@@ -830,7 +836,7 @@ def main():
                    help="a step short of its rate with latency fine is repeated with up to this many")
     p.add_argument("--resolution", type=float, default=0.1,
                    help="bisect between the last good and the failed step down to this share of the rate")
-    p.add_argument("--workloads", default="accounting,access,mix,radsec,radsec-access,eap-tls,peap,ttls,teap,peap-resumed",
+    p.add_argument("--workloads", default="accounting,accounting-vendor,access,mix,radsec,radsec-access,eap-tls,peap,ttls,teap,peap-resumed",
                    help="of accounting, access, mix, radsec, radsec-access, eap-tls, peap, ttls, teap, peap-resumed")
     p.add_argument("--eap-steps", default="50,100,200,400,800,1600",
                    help="EAP workloads: logins per second (a login is several round trips and a TLS handshake)")
