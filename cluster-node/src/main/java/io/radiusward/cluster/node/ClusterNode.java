@@ -338,6 +338,11 @@ public final class ClusterNode implements AutoCloseable {
         return accepted;
     }
 
+    /** This member's exporter, {@code null} without sinks or before it started. */
+    public Exporter exporter() {
+        return exporter;
+    }
+
     public ServiceStats stats() {
         return service.stats();
     }

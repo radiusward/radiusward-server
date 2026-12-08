@@ -35,6 +35,10 @@ without duplicates, and without RADIUS logic in every sink plug-in.
 - Measured: the replica reaches the cluster's digest on every member, through failovers; replay + apply
   0.9–3.6 M commands/s. Lease handover under load: no gap, no duplicate in PostgreSQL (`PostgresExportIT`).
 - Memory: the replica costs about the cluster's own session state (~77 bytes per session) per member.
+- The lease is renewed whatever the sink does (a database outage is no reason to move it), but not when the member
+  cannot read the log: if the archive closes the exporter's control session, the archive client stays closed, so the
+  exporter steps back, connects again with a new client and asks for the lease again (2026-12-08; found when an
+  exporter kept a closed client for eight hours after an election and nobody exported).
 - A sink plug-in shares the member's JVM; built-in sinks are tested, third-party plug-ins run on trust. A
   sidecar container in the member's pod (same `/dev/shm`, same archive) is possible later without redesign.
 - Upgrades: protocol and snapshot format version 2. All members must run it before an exporter is enabled — an

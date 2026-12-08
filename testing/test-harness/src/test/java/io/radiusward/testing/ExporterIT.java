@@ -210,6 +210,76 @@ class ExporterIT {
         }
     }
 
+    @Test
+    void aLostArchiveConnectionIsMadeAgain() throws Exception {
+        FaultySink.reset();
+        // only member 2 exports, so it can be made a follower and the leader stopped under it
+        SinkConfig sink = new SinkConfig(
+                "faulty",
+                "faulty",
+                true,
+                0,
+                Duration.ofHours(4).toMillis(),
+                false,
+                10,
+                20,
+                2000,
+                Map.of("mode", "sessions+events"));
+        try (LocalCluster cluster = LocalCluster.builder(dir.toFile())
+                .members(3)
+                .radiusServers(1)
+                .export(id -> id == 2 ? new ExportConfig(List.of(sink), null, null) : ExportConfig.NONE)
+                .start()) {
+            cluster.awaitLeader();
+            if (leader(cluster) == 2) {
+                cluster.stopNode(2);
+                cluster.awaitLeader();
+                cluster.startNode(2);
+            }
+            cluster.awaitServersConnected();
+            ClusterNode exporting = cluster.node(2);
+            FakeNas nas = new FakeNas();
+            try {
+                int port = cluster.radiusServer(0).radiusPort();
+                nas.ack(port, AccountingRequest.request(1, 1, "s-1", 0));
+                LocalCluster.await(
+                        Duration.ofSeconds(30),
+                        "member 2 exports, caught up",
+                        () -> caughtUp(exporting) && exporting.stateJson().contains("\"exporting\":true"));
+
+                // The archive closed the exporter's control session (seen while it was busy in an election) and the
+                // election ends the replay: reading the log again needs a new archive client. Before, the exporter
+                // kept the closed one, failed on every retry and renewed its lease, so nobody exported.
+                exporting.exporter().closeArchiveClients();
+                cluster.stopNode(leader(cluster));
+                cluster.awaitLeader();
+                cluster.awaitServersConnected();
+                int written = FaultySink.written.get();
+                for (int i = 2; i <= 5; i++) {
+                    nas.ack(port, AccountingRequest.request(i, 3, "s-1", 60 * i));
+                }
+                LocalCluster.await(
+                        Duration.ofSeconds(60),
+                        "member 2 exports again, caught up",
+                        () -> caughtUp(exporting)
+                                && exporting.stateJson().contains("\"exporting\":true")
+                                && FaultySink.written.get() > written);
+            } finally {
+                nas.close();
+            }
+        }
+    }
+
+    private static int leader(LocalCluster cluster) {
+        for (int i = 0; i < 3; i++) {
+            ClusterNode n = cluster.node(i);
+            if (n != null && "LEADER".equals(n.stats().role())) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     private static boolean caughtUp(ClusterNode node) {
         String state = node.stateJson();
         Matcher checkpoint = Pattern.compile("\"clusterCheckpoint\":(\\d+)").matcher(state);

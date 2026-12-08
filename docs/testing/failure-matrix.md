@@ -78,6 +78,7 @@ Status: ✅ covered · 🔜 planned (phase).
 | same batch written twice / out of order | no change; sessions only move forward | `PostgresSinkTest` | ✅ |
 | out-of-order Interims, Accounting-On/Off | session rows equal the cluster's sessions | `BatchBuilderTest`, `PostgresExportIT`, `admin verify-export` | ✅ |
 | exporter reads during an election | never past the commit position; restarts the replay when the recording is extended | `LogReplicaSpikeIT` | ✅ |
+| the archive closes the exporter's control session (seen while busy in an election) | the exporter steps back, connects to the archive with a new client and takes the lease again; before 2026-12-08 it kept the closed client, failed on every retry and kept renewing its lease, so nobody exported | `ExporterIT.aLostArchiveConnectionIsMadeAgain` | ✅ |
 | re-export a range | `admin resync`; idempotent, same rows | `PostgresExportIT`, `ExportStateTest` | ✅ |
 | three members migrate the schema at once | migrated once; `validate` refuses a changed or missing schema; `none` runs no DDL | `PostgresSinkTest` | ✅ |
 | log grows without bound | purged below second-latest snapshot / slowest required sink / slowest member; a stopped member still catches up | `LogPurgeIT`, linux `PurgeIT` | ✅ |
