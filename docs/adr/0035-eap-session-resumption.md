@@ -32,6 +32,11 @@ wpa_supplicant's TTLS even skips its inner phase when the session is resumed.
   - A password change is not noticed until the session expires.
 - **Crypto-binding on fast reconnect**: no inner method ran, so IPMK and CMK are the tunnel key itself (bytes 0–40
   and 40–60). That is how wpa_supplicant derives them; PRF+ over an inner key would not verify.
+- **TLS 1.3 tickets before success** (2026-12-08): TLS 1.3 sends its session tickets after the handshake, and an
+  EAP-Success carries no TLS data. When a method succeeds in the same message that ends the handshake (TTLS with an
+  inner PAP sent together with the client's Finished, a resumed TTLS tunnel), the tickets go to the peer first and the
+  success follows its acknowledgement: one more round for such a login, without which the peer could never resume.
+  wpa_supplicant waits for the server's tickets anyway; a peer that does not (the published supplicant) did not resume.
 - **A failed conversation invalidates its session**, so a peer cannot resume a session whose inner method or
   certificate check failed.
 

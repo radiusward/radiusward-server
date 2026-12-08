@@ -41,7 +41,19 @@
             <artifactId>radiusward-client</artifactId>
         </dependency>
         <dependency>
-            <!-- TestPki: certificates for the RadSec load tests -->
+            <!-- a RADIUS server with EAP for the EAP load test (EapTestServer) -->
+            <groupId>io.radiusward</groupId>
+            <artifactId>radiusward-server</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.radiusward</groupId>
+            <artifactId>radiusward-store-file</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <!-- TestPki: certificates for the RadSec load tests; EapTestServer -->
             <groupId>io.radiusward</groupId>
             <artifactId>radiusward-server</artifactId>
             <type>test-jar</type>

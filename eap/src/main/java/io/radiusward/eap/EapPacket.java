@@ -45,23 +45,34 @@ public record EapPacket(int code, int identifier, int type, byte[] data) {
      */
     public static EapPacket from(RadiusPacket request) {
         DirectBuffer b = request.buffer();
-        byte[] joined = new byte[MAX_LENGTH];
-        int n = 0;
+        int n = 0; // first the length, so the packet is copied once into an array of its size
         for (int pos = request.attributesOffset(); pos + 2 <= request.attributesEnd(); ) {
             int length = b.getByte(pos + 1) & 0xFF;
             if (length < 2) {
                 return null;
             }
             if ((b.getByte(pos) & 0xFF) == EAP_MESSAGE) {
-                if (n + length - 2 > MAX_LENGTH) {
+                n += length - 2;
+                if (n > MAX_LENGTH) {
                     return null;
                 }
-                b.getBytes(pos + 2, joined, n, length - 2);
-                n += length - 2;
             }
             pos += length;
         }
-        return n == 0 ? null : parse(Arrays.copyOf(joined, n));
+        if (n == 0) {
+            return null;
+        }
+        byte[] joined = new byte[n];
+        int at = 0;
+        for (int pos = request.attributesOffset(); pos + 2 <= request.attributesEnd(); ) {
+            int length = b.getByte(pos + 1) & 0xFF;
+            if ((b.getByte(pos) & 0xFF) == EAP_MESSAGE) {
+                b.getBytes(pos + 2, joined, at, length - 2);
+                at += length - 2;
+            }
+            pos += length;
+        }
+        return parse(joined);
     }
 
     public static EapPacket parse(byte[] p) {

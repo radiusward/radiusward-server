@@ -9,6 +9,7 @@ scripts/bench.py --quick              # 20 s steps up to 4000/s, no failover: a 
 scripts/bench.py --jmh                # also the JMH micro-benchmarks (testing/benchmarks)
 scripts/bench.py --external --workloads accounting --steps 1000,2000   # against a stack that already runs
 scripts/bench.py --workloads radsec,radsec-access --no-failover        # RadSec only, with the reconnect storm
+scripts/bench.py --workloads peap,eap-tls,peap-resumed --no-failover   # EAP logins only
 ```
 
 The image is `radiusward:dev` (`--image` or `RADIUSWARD_IMAGE` for another). Results land in
@@ -21,7 +22,8 @@ The image is `radiusward:dev` (`--image` or `RADIUSWARD_IMAGE` for another). Res
 | `--generators` | `4` | radclient containers per step |
 | `--max-generators` | `8` | a step short of its rate with latency fine is repeated with up to this many |
 | `--resolution` | `0.1` | bisect between the last good and the failed step down to this share of the rate |
-| `--workloads` | `accounting,access,mix,radsec,radsec-access` | which ladders; the RadSec ones only against the compose stack |
+| `--workloads` | `accounting,access,mix,radsec,radsec-access,eap-tls,peap,ttls,teap,peap-resumed` | which ladders; the RadSec and EAP ones only against the compose stack |
+| `--eap-steps` | `50,100,200,400,800,1600` | EAP workloads: target logins per second (`--quick`: `50,200,800`) |
 | `--radsec-connections` | `4` | RadSec workloads: TLS connections per generator and RADIUS server |
 | `--storm-connections` | `16` | reconnect storm: TLS connections per generator and RADIUS server (with 4 generators and 2 servers: 128) |
 | `--no-storm` | | skip the reconnect storm |
@@ -95,6 +97,13 @@ and the harness waits until every member is ready again.
   and a NAS certificate, made with `openssl` in `<out>/radsec`, or `RADSEC_CERTS`). A request is not resent on its
   connection (RFC 6613 §2.6.1): one without an answer within the timeout fails the step. The RADIUS server's RadSec
   agent does its record encryption on one thread, so its ceiling may lie below UDP's; these ladders say where.
+- **EAP** (`eap-tls`, `peap`, `ttls`, `teap`, `peap-resumed`): ladders of whole EAP logins per second over UDP
+  (`radclient load --auth-methods`, 32 logins at a time per generator), against the stack with
+  [`compose.eap.yaml`](../../deploy/compose/compose.eap.yaml) and the RadSec certificates. A login is a TLS handshake
+  and several round trips (7–9), so these ceilings are logins, not requests, and lie far below the others. A failed or
+  rejected login fails the step. `peap-resumed` shares the TLS session cache: devices that roam back resume their
+  session and skip the key exchange and the inner MS-CHAPv2. The load generators are JDK clients and offer the
+  post-quantum hybrid key exchange (X25519MLKEM768) that JDK 25 prefers; devices that do not cost the server less.
 - **Reconnect storm**: RadSec accounting at half its ceiling over `--storm-connections` connections per generator and
   server, every one closed and opened again at once halfway through (`--reconnect-at`), as when every NAS reconnects
   after a RADIUS server restart. It records how long until each generator's connections were all open again (the

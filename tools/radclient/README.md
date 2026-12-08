@@ -88,6 +88,21 @@ default the accounting servers' hosts on port 1812. `--sessions 0` sends Access-
 `access:` counts accepts, rejects, challenges, timeouts and unexpected answers (a wrong password accepted or a right
 one rejected); either of the last two makes the exit code non-zero.
 
+With TLS-based EAP methods in `--auth-methods` (`eap-tls`, `peap`, `ttls`, `teap`; not mixed with the others) the
+`--access-rate` counts whole EAP logins instead, over UDP: each runs Access-Requests and Access-Challenges until the
+Accept or Reject, with the published supplicant (`radiusward-client`), PEAP with MS-CHAPv2 inside, TTLS with PAP,
+TEAP with Basic-Password-Auth. `--eap-threads` (default 32) run them side by side, each with its own socket. They trust
+`--tls-ca`; EAP-TLS presents `--tls-cert` and `--tls-key` with the identity `--eap-tls-identity` (default the first
+user). `--eap-resume` shares one TLS session cache, so later logins resume earlier sessions as roaming devices do
+(EAP-TLS, PEAP and TTLS; the RADIUS server does not resume TEAP). The summary line `eap:` counts started,
+accepted, rejected and failed logins, the logins per second, the average rounds and the latency of a whole login, and
+names the first failure; a failed or rejected login makes the exit code non-zero.
+
+```bash
+radclient load --server 127.0.0.1:1813 --secret testing123 --sessions 0 --access-rate 100 --duration 60s \
+    --auth-methods peap,eap-tls --tls-ca certs/ca.pem --tls-cert certs/client.pem --tls-key certs/client.key
+```
+
 `--transport radsec` (RFC 6614) or `--transport tcp` (RFC 6613) sends both over long-lived streams instead of UDP:
 `--connections` per server in all (default 2), each with its own 256 identifiers. Over RadSec authentication and
 accounting go to the same port (2083, the shared secret `radsec` by RFC 6614), over TCP to ports 1812 and 1813; when

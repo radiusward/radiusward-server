@@ -73,6 +73,9 @@ public final class EapLogin {
     SimCard card;
     String realm;
     int fragmentSize = 1000;
+    SSLContext context;
+    String peerHost;
+    int peerPort = -1;
 
     private EapLogin(Method method, String user, String password) {
         this.method = method;
@@ -176,6 +179,19 @@ public final class EapLogin {
         return this;
     }
 
+    /**
+     * A TLS context to use instead of one made from {@link #trust} and {@link #clientCertificate}: several logins with
+     * the same one share its session cache. With {@code peerHost} and {@code peerPort} (the server's, as the cache
+     * knows it) a later login resumes the session of an earlier one, as a device does when it roams back; without,
+     * every login makes a full handshake.
+     */
+    public EapLogin tlsContext(SSLContext context, String peerHost, int peerPort) {
+        this.context = context;
+        this.peerHost = peerHost;
+        this.peerPort = peerPort;
+        return this;
+    }
+
     /** {@code TLSv1.2} or {@code TLSv1.3}; default: what both sides prefer. */
     public EapLogin tlsProtocol(String protocol) {
         this.tlsProtocol = protocol;
@@ -211,6 +227,9 @@ public final class EapLogin {
 
     /** The TLS context: the trusted CAs (or any), and the client certificate if there is one. */
     SSLContext sslContext() {
+        if (context != null) {
+            return context;
+        }
         if (trusted == null || trusted.isEmpty()) {
             throw new IllegalStateException(method
                     + " needs trust(...): the CA of the server's certificate, or a self-signed certificate itself");

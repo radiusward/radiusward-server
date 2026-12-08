@@ -133,7 +133,14 @@ final class EapSupplicant {
                 default -> null;
             };
             int version = login.method == EapLogin.Method.TEAP ? TeapTlv.VERSION : 0;
-            tls = new TlsPeer(login.sslContext(), login.tlsProtocol, login.fragmentSize, tunnel, version);
+            tls = new TlsPeer(
+                    login.sslContext(),
+                    login.peerHost,
+                    login.peerPort,
+                    login.tlsProtocol,
+                    login.fragmentSize,
+                    tunnel,
+                    version);
         }
         return tls;
     }

@@ -27,6 +27,8 @@ final class PeapInner implements UnaryOperator<byte[]> {
     private final Supplier<TlsPeer> tls;
     private byte[] challengeHash;
     private byte[] ntResponse;
+    /** Whether an inner method ran; not on a fast reconnect, where a resumed session goes straight to the result. */
+    private boolean innerRan;
 
     PeapInner(EapLogin login, Supplier<TlsPeer> tls) {
         this.login = login;
@@ -45,6 +47,7 @@ final class PeapInner implements UnaryOperator<byte[]> {
         if (tlv != null && tlv.code() == EapPacket.CODE_REQUEST && tlv.type() == TLV) {
             return result(tlv);
         }
+        innerRan = true;
         int type = in[0] & 0xFF;
         int wanted = login.inner == EapLogin.Inner.GTC ? EapPacket.TYPE_GTC : EapPacket.TYPE_MSCHAPV2;
         if (type == EapPacket.TYPE_IDENTITY) {
@@ -120,8 +123,10 @@ final class PeapInner implements UnaryOperator<byte[]> {
                 byte[] isk = login.inner == EapLogin.Inner.MSCHAPV2 && ntResponse != null
                         ? PeapCryptoBinding.msChapV2Isk(Md4.digest(MsChap.ntHash(login.password)), ntResponse)
                         : new byte[32];
+                byte[] tunnelKey = tls.get().msk(EapPacket.TYPE_PEAP, "client EAP encryption");
+                // a fast reconnect (no inner method) binds the tunnel key alone, as the server and wpa_supplicant do
                 PeapCryptoBinding cb =
-                        new PeapCryptoBinding(tls.get().msk(EapPacket.TYPE_PEAP, "client EAP encryption"), isk);
+                        innerRan ? new PeapCryptoBinding(tunnelKey, isk) : PeapCryptoBinding.fastReconnect(tunnelKey);
                 answer = cb.answer(binding);
                 if (answer == null) {
                     throw new IllegalStateException("the server's PEAP crypto-binding does not verify");

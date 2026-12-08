@@ -38,6 +38,12 @@ abstract class TlsTunnel implements EapMethod {
     private byte[] outgoing;
     private int sent;
     private boolean finished;
+    /**
+     * A success held back until the peer has the session ticket sent with it: TLS 1.3 sends tickets after the handshake,
+     * and an EAP-Success carries no TLS data, so a peer told of success at once could never resume.
+     */
+    private Step afterTicket;
+
     private byte[] msk;
     private byte[] retryData; // a message whose inner check could not be answered: only its retransmission may come
     private long startedAt; // wall clock: a session created before it was resumed (ADR 0035)
@@ -252,6 +258,11 @@ abstract class TlsTunnel implements EapMethod {
             }
             outgoing = null; // our last message is through; what comes now answers it
             if (finished && payload == 0) {
+                if (afterTicket != null) { // the peer has the ticket: the success held back for it
+                    Step success = afterTicket;
+                    afterTicket = null;
+                    return success;
+                }
                 return settled(onAck(credentials));
             }
         }
@@ -276,7 +287,7 @@ abstract class TlsTunnel implements EapMethod {
                 if (resumed) {
                     config.context().resumed();
                     if (succeedsOnResumption()) {
-                        return Step.succeeded(msk);
+                        return successAfter(Step.succeeded(msk), out); // TTLS's fast reconnect, a ticket first
                     }
                 }
                 byte[] first = resumed ? onResumed() : null;
@@ -299,8 +310,11 @@ abstract class TlsTunnel implements EapMethod {
                 retryData = data.clone();
                 return step;
             }
-            if (out.size() == 0 || step.done()) {
+            if (out.size() == 0) {
                 return step;
+            }
+            if (step.done()) {
+                return successAfter(step, out); // e.g. TTLS with PAP: the inner method done with the client's Finished
             }
             // handshake records (e.g. a session ticket) and the method's answer go out together
             out.writeBytes(outgoing);
@@ -311,6 +325,19 @@ abstract class TlsTunnel implements EapMethod {
         if (out.size() == 0 && finished) {
             return Step.next(new byte[] {flags(0)}); // nothing to say after the handshake: the client's turn
         }
+        return send(out.toByteArray());
+    }
+
+    /**
+     * {@code step} as it is, unless it is a success and {@code out} holds TLS records the handshake produced after it
+     * ended (TLS 1.3's session tickets): then those go to the peer first and the success follows its acknowledgement,
+     * so the peer can resume the session later (ADR 0035). A failure drops them, as it ends the session.
+     */
+    private Step successAfter(Step step, ByteArrayOutputStream out) {
+        if (!step.success() || out.size() == 0) {
+            return step;
+        }
+        afterTicket = step;
         return send(out.toByteArray());
     }
 
@@ -352,7 +379,7 @@ abstract class TlsTunnel implements EapMethod {
 
     private void wrapApplication(byte[] plain, ByteArrayOutputStream out) throws SSLException {
         ByteBuffer in = ByteBuffer.wrap(plain);
-        ByteBuffer net = ByteBuffer.allocate(engine.getSession().getPacketBufferSize());
+        ByteBuffer net = Buffers.of().net(engine.getSession().getPacketBufferSize());
         do {
             net.clear();
             engine.wrap(in, net);
@@ -384,8 +411,9 @@ abstract class TlsTunnel implements EapMethod {
     private void drive(byte[] message, ByteArrayOutputStream out, ByteArrayOutputStream application)
             throws SSLException {
         ByteBuffer in = ByteBuffer.wrap(message);
-        ByteBuffer app = ByteBuffer.allocate(engine.getSession().getApplicationBufferSize());
-        ByteBuffer net = ByteBuffer.allocate(engine.getSession().getPacketBufferSize());
+        Buffers buffers = Buffers.of();
+        ByteBuffer app = buffers.app(engine.getSession().getApplicationBufferSize());
+        ByteBuffer net = buffers.net(engine.getSession().getPacketBufferSize());
         while (true) {
             SSLEngineResult result;
             switch (engine.getHandshakeStatus()) {
@@ -395,7 +423,7 @@ abstract class TlsTunnel implements EapMethod {
                 }
                 case NEED_WRAP -> {
                     net.clear();
-                    result = engine.wrap(ByteBuffer.allocate(0), net);
+                    result = engine.wrap(buffers.empty, net);
                     net.flip();
                     out.write(net.array(), 0, net.limit());
                 }
@@ -457,6 +485,39 @@ abstract class TlsTunnel implements EapMethod {
             return engine.getSession().getPeerPrincipal().getName();
         } catch (javax.net.ssl.SSLPeerUnverifiedException e) {
             return null;
+        }
+    }
+
+    /**
+     * A worker's TLS buffers, reused for every record it wraps or unwraps: before, each call allocated two of about
+     * 16 KiB, some 780 KiB per PEAP login. Only used within one call (their contents go to the caller's streams), so a
+     * conversation that moves to another worker finds nothing of its own in them. Sized for the largest session yet.
+     */
+    private static final class Buffers {
+        // lives as long as the RADIUS server's fixed workers; holds no data between calls
+        @SuppressWarnings("java:S5164")
+        private static final ThreadLocal<Buffers> OF = ThreadLocal.withInitial(Buffers::new);
+
+        final ByteBuffer empty = ByteBuffer.allocate(0);
+        private ByteBuffer net = ByteBuffer.allocate(0);
+        private ByteBuffer app = ByteBuffer.allocate(0);
+
+        static Buffers of() {
+            return OF.get();
+        }
+
+        ByteBuffer net(int size) {
+            if (net.capacity() < size) {
+                net = ByteBuffer.allocate(size);
+            }
+            return net.clear();
+        }
+
+        ByteBuffer app(int size) {
+            if (app.capacity() < size) {
+                app = ByteBuffer.allocate(size);
+            }
+            return app.clear();
         }
     }
 }

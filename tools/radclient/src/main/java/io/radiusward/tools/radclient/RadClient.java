@@ -255,8 +255,12 @@ public final class RadClient {
         for (String server : Units.list(o.required("server"))) {
             servers.add(Options.parse(new String[] {"load", "--server", server}).server(defaultPort));
         }
-        AccessLoad.Settings access = accessLoad(o, servers, transport);
+        EapLoad.Settings eap = eapLoad(o, servers, transport);
+        AccessLoad.Settings access = eap == null ? accessLoad(o, servers, transport) : null;
         int sessions = o.has("sessions") ? Integer.parseInt(o.value("sessions")) : 1000;
+        if (eap != null && sessions == 0 && transport.stream()) {
+            transport = Transport.UDP; // no accounting to send: no streams for it
+        }
         if (access != null && transport.stream()) {
             if (sessions == 0) {
                 transport = Transport.UDP; // no accounting to send: the Access-Requests keep every stream
@@ -282,6 +286,20 @@ public final class RadClient {
                         }
                     },
                     "access-load");
+            accessThread.start();
+        } else if (eap != null) {
+            accessThread = new Thread(
+                    () -> {
+                        try {
+                            accessOutcome.set(new EapLoad(eap, out).run());
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            accessOutcome.set(e);
+                        } catch (RuntimeException e) {
+                            accessOutcome.set(e);
+                        }
+                    },
+                    "eap-load");
             accessThread.start();
         }
         LoadGenerator.Settings settings = LoadGenerator.Settings.builder(servers, o.secret())
@@ -311,12 +329,84 @@ public final class RadClient {
             }
             if (accessOutcome.get() instanceof AccessLoad.Result r) {
                 accessOk = r.timeouts() == 0 && r.unexpected() == 0;
+            } else if (accessOutcome.get() instanceof EapLoad.Result r) {
+                accessOk = r.failed() == 0 && r.rejected() == 0;
             } else {
                 err.println("radclient: access load failed: " + accessOutcome.get());
                 accessOk = false;
             }
         }
         return result.failed() == 0 && accessOk ? EXIT_OK : EXIT_TIMEOUT;
+    }
+
+    /**
+     * The EAP logins of {@code load}: {@code --access-rate} logins a second when {@code --auth-methods} names
+     * TLS-based EAP methods ({@code eap-tls}, {@code peap}, {@code ttls}, {@code teap}; not mixed with the others), to
+     * the servers of the Access-Request mix over UDP; {@code null} otherwise. They trust {@code --tls-ca}; EAP-TLS
+     * presents {@code --tls-cert} and {@code --tls-key}.
+     */
+    static EapLoad.Settings eapLoad(Options o, List<InetSocketAddress> accountingServers, Transport transport) {
+        if (!o.has("access-rate")) {
+            return null;
+        }
+        List<String> names = Units.list(o.value("auth-methods", "pap,chap,mschapv2"));
+        List<EapLoad.Method> methods = new ArrayList<>();
+        for (String n : names) {
+            EapLoad.Method m = EapLoad.Method.parse(n);
+            if (m != null) {
+                methods.add(m);
+            }
+        }
+        if (methods.isEmpty()) {
+            return null;
+        }
+        if (methods.size() != names.size()) {
+            throw new UsageException(
+                    "--auth-methods: EAP methods (eap-tls, peap, ttls, teap) cannot be mixed with others");
+        }
+        if (transport.kind() == Transport.Kind.TCP) {
+            throw new UsageException("EAP load goes over UDP or alongside RadSec accounting, not TCP");
+        }
+        if (!o.has("tls-ca")) {
+            throw new UsageException("EAP methods need --tls-ca, the CA of the server's certificate");
+        }
+        if (methods.contains(EapLoad.Method.EAP_TLS) && !(o.has("tls-cert") && o.has("tls-key"))) {
+            throw new UsageException("eap-tls needs --tls-cert and --tls-key, the client's certificate and key");
+        }
+        AccessLoad.Settings plain = accessLoad(o, accountingServers, Transport.UDP, false);
+        int threads;
+        try {
+            threads = Integer.parseInt(o.value("eap-threads", "32"));
+        } catch (NumberFormatException e) {
+            throw new UsageException("--eap-threads must be a number");
+        }
+        if (threads < 1) {
+            throw new UsageException("--eap-threads must be at least 1");
+        }
+        javax.net.ssl.SSLContext tls;
+        try {
+            tls = io.radiusward.units.Pem.clientContext(
+                    "TLS",
+                    o.has("tls-cert") ? Path.of(o.value("tls-cert")) : null,
+                    o.has("tls-key") ? Path.of(o.value("tls-key")) : null,
+                    Path.of(o.value("tls-ca")));
+        } catch (IOException | java.security.GeneralSecurityException e) {
+            throw new UsageException("--tls-*: " + e.getMessage());
+        }
+        return new EapLoad.Settings(
+                plain.servers(),
+                plain.secret(),
+                plain.users(),
+                plain.password(),
+                List.copyOf(methods),
+                plain.rate(),
+                plain.duration(),
+                plain.timeout(),
+                plain.retries(),
+                threads,
+                o.flag("eap-resume"),
+                tls,
+                o.value("eap-tls-identity", plain.users().get(0)));
     }
 
     /**
@@ -333,6 +423,11 @@ public final class RadClient {
      * {@code --connections} between them when they share the servers.
      */
     static AccessLoad.Settings accessLoad(Options o, List<InetSocketAddress> accountingServers, Transport transport) {
+        return accessLoad(o, accountingServers, transport, true);
+    }
+
+    private static AccessLoad.Settings accessLoad(
+            Options o, List<InetSocketAddress> accountingServers, Transport transport, boolean plainMethods) {
         if (!o.has("access-rate")) {
             return null;
         }
@@ -351,8 +446,10 @@ public final class RadClient {
             }
         }
         List<Credentials.Method> methods = new ArrayList<>();
-        for (String m : Units.list(o.value("auth-methods", "pap,chap,mschapv2"))) {
-            methods.add(method(m));
+        if (plainMethods) {
+            for (String m : Units.list(o.value("auth-methods", "pap,chap,mschapv2"))) {
+                methods.add(method(m));
+            }
         }
         List<String> users = Units.list(o.value("auth-users", "load"));
         if (users.isEmpty()) {
@@ -508,6 +605,8 @@ public final class RadClient {
                                    [--shared-session-ids]  (same Acct-Session-Ids on every simulated NAS)
                                    [--access-rate n [--auth-server host:port,...] [--auth-users a,b] [--auth-password p]
                                     [--auth-methods pap,chap,mschapv2] [--reject-ratio 0.05]]  (Access-Requests too)
+                    [--auth-methods eap-tls,peap,ttls,teap --tls-ca ca.pem [--tls-cert c.pem --tls-key k.pem]
+                     [--eap-threads 32] [--eap-resume] [--eap-tls-identity name]]  (EAP logins instead, over UDP)
                                    [--transport udp|tcp|radsec [--connections 2]  (long-lived streams per server in all)
                                     [--tls-cert c.pem --tls-key k.pem --tls-ca ca.pem]  (RadSec, port 2083 by default)
                                     [--reconnect-at 30s]]  (every connection closed and reopened at once: a storm)
@@ -522,7 +621,13 @@ public final class RadClient {
         private final Map<String, List<String>> values = new java.util.HashMap<>();
 
         private static final List<String> FLAGS = List.of(
-                "message-authenticator", "retry-other-server", "no-stop", "fixture", "anonymise", "shared-session-ids");
+                "message-authenticator",
+                "retry-other-server",
+                "no-stop",
+                "fixture",
+                "anonymise",
+                "shared-session-ids",
+                "eap-resume");
 
         private Options(String command) {
             this.command = command;

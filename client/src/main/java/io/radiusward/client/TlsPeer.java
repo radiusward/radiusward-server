@@ -44,8 +44,20 @@ final class TlsPeer {
 
     /** {@code version}: the method's version in the low flag bits of every answer (TEAP 1; PEAP and TTLS 0). */
     TlsPeer(SSLContext context, String protocol, int fragmentSize, UnaryOperator<byte[]> tunnel, int version) {
+        this(context, null, -1, protocol, fragmentSize, tunnel, version);
+    }
+
+    /** As above; with the peer's host and port the context's session cache can resume an earlier session with it. */
+    TlsPeer(
+            SSLContext context,
+            String peerHost,
+            int peerPort,
+            String protocol,
+            int fragmentSize,
+            UnaryOperator<byte[]> tunnel,
+            int version) {
         this.version = version;
-        engine = context.createSSLEngine();
+        engine = peerHost == null ? context.createSSLEngine() : context.createSSLEngine(peerHost, peerPort);
         engine.setUseClientMode(true);
         if (protocol != null) {
             engine.setEnabledProtocols(new String[] {protocol});

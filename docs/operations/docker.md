@@ -132,6 +132,18 @@ radclient load --server 127.0.0.1:2083 --secret radsec --transport radsec \
     --tls-cert certs/client.pem --tls-key certs/client.key --tls-ca certs/ca.pem --rate 500 --duration 30s
 ```
 
+## EAP
+
+[`compose.eap.yaml`](../../deploy/compose/compose.eap.yaml) turns on the TLS-based EAP methods (EAP-TLS, PEAP, TTLS,
+TEAP) on both RADIUS servers with the certificates in `EAP_CERTS` (`ca.pem`, `server.pem`, `server.key`, as for
+RadSec; the benchmark uses the same throwaway ones). EAP-TLS accepts any client certificate of that CA, its name as
+the user. `radclient load --auth-methods peap,...` runs EAP logins against it
+([tools/radclient](../../tools/radclient/README.md)).
+
+```bash
+EAP_CERTS=$PWD/certs docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.eap.yaml up -d --wait
+```
+
 ## Backup
 
 `docker compose -f deploy/compose/compose.yaml --profile backup up -d` adds a continuous backup outside the cluster
