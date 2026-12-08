@@ -46,78 +46,85 @@ class ExportThroughputIT {
 
     @Test
     void backlogDrainsFasterThanIntake() {
-        List<Variant> variants = List.of(
-                new Variant("sessions", "sessions", "json"),
-                new Variant("events, residual json", "sessions+events", "json"),
-                new Variant("events, raw bytes", "sessions+events", "raw"),
-                new Variant("events, typed columns only", "sessions+events", "none"));
-        List<String> table = new ArrayList<>();
-        for (Variant v : variants) {
-            try (ContainerCluster cluster = new ContainerCluster(
-                    "export-throughput-" + v.mode().replace('+', '-') + "-" + v.attributes(),
-                    ContainerCluster.Options.defaults()
-                            .postgres(true)
-                            .env("RADIUSWARD_SINK_PG_MODE", v.mode())
-                            .env("RADIUSWARD_SINK_PG_ATTRIBUTES", v.attributes()))) {
-                cluster.start();
-                cluster.stopPostgres();
-                LoadResult load = cluster.load(10, 15_000, 3000, INTAKE, "/tmp/acks.csv");
-                assertThat(load.failed()).isZero();
-                ContainerCluster.SinkRow sink = cluster.sinks().get("pg");
-                long backlog = sink.lagBytes();
-                ContainerCluster.Member exporting = cluster.nodes().get(sink.owner());
+        Results results = new Results("export throughput");
+        List<String> table = new ArrayList<>(); // rows of the variants measured, reported even if a later one fails
+        try {
+            List<Variant> variants = List.of(
+                    new Variant("sessions", "sessions", "json"),
+                    new Variant("events, residual json", "sessions+events", "json"),
+                    new Variant("events, raw bytes", "sessions+events", "raw"),
+                    new Variant("events, typed columns only", "sessions+events", "none"));
+            for (Variant v : variants) {
+                try (ContainerCluster cluster = new ContainerCluster(
+                        "export-throughput-" + v.mode().replace('+', '-') + "-" + v.attributes(),
+                        ContainerCluster.Options.defaults()
+                                .postgres(true)
+                                .env("RADIUSWARD_SINK_PG_MODE", v.mode())
+                                .env("RADIUSWARD_SINK_PG_ATTRIBUTES", v.attributes()))) {
+                    cluster.start();
+                    cluster.stopPostgres();
+                    LoadResult load = cluster.load(10, 15_000, 3000, INTAKE, "/tmp/acks.csv");
+                    assertThat(load.failed()).isZero();
+                    ContainerCluster.SinkRow sink = cluster.sinks().get("pg");
+                    long backlog = sink.lagBytes();
+                    ContainerCluster.Member exporting = cluster.nodes().get(sink.owner());
 
-                long postgresStarted = System.nanoTime();
-                cluster.startPostgres();
-                Sample first = null;
-                Sample last = sample(cluster, exporting);
-                long deadline = postgresStarted + Duration.ofMinutes(5).toNanos();
-                while (last.lagBytes() > 0 && System.nanoTime() < deadline) {
-                    ContainerCluster.sleep(100);
-                    last = sample(cluster, exporting);
-                    if (first == null && last.rows() > 0) {
-                        first = last; // the first batch is written: the reconnect is behind us
+                    long postgresStarted = System.nanoTime();
+                    cluster.startPostgres();
+                    Sample first = null;
+                    Sample last = sample(cluster, exporting);
+                    long deadline = postgresStarted + Duration.ofMinutes(5).toNanos();
+                    while (last.lagBytes() > 0 && System.nanoTime() < deadline) {
+                        ContainerCluster.sleep(100);
+                        last = sample(cluster, exporting);
+                        if (first == null && last.rows() > 0) {
+                            first = last; // the first batch is written: the reconnect is behind us
+                        }
                     }
-                }
-                assertThat(last.lagBytes())
-                        .as(v.name() + ": caught up within 5 minutes")
-                        .isZero();
-                assertThat(first).as(v.name() + ": rows written").isNotNull();
-                double seconds = Math.max(0.1, (last.nanos() - first.nanos()) / 1e9);
-                double rowsPerSecond = (last.rows() - first.rows()) / seconds;
-                double drainBytesPerSecond = first.lagBytes() / seconds;
-                double intakeBytesPerSecond = backlog / (double) INTAKE.toSeconds();
-                double reconnect = (first.nanos() - postgresStarted) / 1e9;
+                    assertThat(last.lagBytes())
+                            .as(v.name() + ": caught up within 5 minutes")
+                            .isZero();
+                    assertThat(first).as(v.name() + ": rows written").isNotNull();
+                    double seconds = Math.max(0.1, (last.nanos() - first.nanos()) / 1e9);
+                    double rowsPerSecond = (last.rows() - first.rows()) / seconds;
+                    double drainBytesPerSecond = first.lagBytes() / seconds;
+                    double intakeBytesPerSecond = backlog / (double) INTAKE.toSeconds();
+                    double reconnect = (first.nanos() - postgresStarted) / 1e9;
 
-                long sessions = Long.parseLong(cluster.psql("SELECT count(*) FROM accounting_session"));
-                long events = Long.parseLong(cluster.psql("SELECT count(*) FROM accounting_event"));
-                long eventBytes = Long.parseLong(cluster.psql("SELECT pg_total_relation_size('accounting_event')"
-                        + " + coalesce((SELECT sum(pg_total_relation_size(inhrelid)) FROM pg_inherits"
-                        + " WHERE inhparent = 'accounting_event'::regclass), 0)"));
-                long sessionBytes = Long.parseLong(cluster.psql("SELECT pg_total_relation_size('accounting_session')"));
-                table.add(String.format(
-                        "| %s | %.1f MB | %.1f s | %.1f s | %.0f rows/s | %.1f MB/s (%.1f×) | %d / %d | %s | %s |",
-                        v.name(),
-                        backlog / 1e6,
-                        reconnect,
-                        seconds,
-                        rowsPerSecond,
-                        drainBytesPerSecond / 1e6,
-                        drainBytesPerSecond / intakeBytesPerSecond,
-                        sessions,
-                        events,
-                        events == 0 ? "-" : (eventBytes / events) + " B",
-                        (sessionBytes / Math.max(1, sessions)) + " B"));
-                assertThat(drainBytesPerSecond)
-                        .as(v.name() + ": the log drains faster than it grew during the intake")
-                        .isGreaterThan(intakeBytesPerSecond);
-                assertThat(cluster.verifyExport("/tmp/acks.csv").getStdout()).contains("lost=0");
-                assertThat(sessions + events).isPositive();
+                    long sessions = Long.parseLong(cluster.psql("SELECT count(*) FROM accounting_session"));
+                    long events = Long.parseLong(cluster.psql("SELECT count(*) FROM accounting_event"));
+                    long eventBytes = Long.parseLong(cluster.psql("SELECT pg_total_relation_size('accounting_event')"
+                            + " + coalesce((SELECT sum(pg_total_relation_size(inhrelid)) FROM pg_inherits"
+                            + " WHERE inhparent = 'accounting_event'::regclass), 0)"));
+                    long sessionBytes =
+                            Long.parseLong(cluster.psql("SELECT pg_total_relation_size('accounting_session')"));
+                    table.add(String.format(
+                            "| %s | %.1f MB | %.1f s | %.1f s | %.0f rows/s | %.1f MB/s (%.1f×) | %d / %d | %s | %s |",
+                            v.name(),
+                            backlog / 1e6,
+                            reconnect,
+                            seconds,
+                            rowsPerSecond,
+                            drainBytesPerSecond / 1e6,
+                            drainBytesPerSecond / intakeBytesPerSecond,
+                            sessions,
+                            events,
+                            events == 0 ? "-" : (eventBytes / events) + " B",
+                            (sessionBytes / Math.max(1, sessions)) + " B"));
+                    assertThat(drainBytesPerSecond)
+                            .as(v.name() + ": the log drains faster than it grew during the intake")
+                            .isGreaterThan(intakeBytesPerSecond);
+                    assertThat(cluster.verifyExport("/tmp/acks.csv").getStdout())
+                            .contains("lost=0");
+                    assertThat(sessions + events).isPositive();
+                }
             }
+        } finally {
+            results.line("| variant | backlog | until the first rows | drain time | drain rate | log drained"
+                    + " (× intake) | sessions / events | bytes per event row | bytes per session row |");
+            results.line("|---|---|---|---|---|---|---|---|---|");
+            table.forEach(results::line);
+            results.attach();
         }
-        System.out.println("| variant | backlog | until the first rows | drain time | drain rate | log drained"
-                + " (× intake) | sessions / events | bytes per event row | bytes per session row |");
-        System.out.println("|---|---|---|---|---|---|---|---|---|");
-        table.forEach(System.out::println);
     }
 }
