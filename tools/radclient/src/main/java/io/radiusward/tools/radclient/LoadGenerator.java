@@ -58,7 +58,8 @@ public final class LoadGenerator {
             int firstSession,
             boolean sharedSessionIds,
             Transport transport,
-            Duration reconnectAt) {
+            Duration reconnectAt,
+            List<byte[]> nasAttributes) {
 
         /** Settings for these servers and shared secret, every other value at its default. */
         public static Builder builder(List<InetSocketAddress> servers, byte[] secret) {
@@ -78,6 +79,7 @@ public final class LoadGenerator {
             private boolean retryOtherServer = false;
             private boolean stopAtEnd = false;
             private Path ackLog = null;
+            private List<byte[]> nasAttributes = List.of();
             private int firstSession = 0;
             private boolean sharedSessionIds = false;
             private Transport transport = Transport.UDP;
@@ -172,6 +174,15 @@ public final class LoadGenerator {
                 return this;
             }
 
+            /**
+             * Encoded attributes (type, length, value, one after another) added to every request of a NAS: NAS
+             * {@code i} sends block {@code i % blocks.size()}, e.g. a vendor's attributes. None by default.
+             */
+            public Builder nasAttributes(List<byte[]> blocks) {
+                this.nasAttributes = List.copyOf(blocks);
+                return this;
+            }
+
             public Settings build() {
                 return new Settings(
                         servers,
@@ -189,7 +200,8 @@ public final class LoadGenerator {
                         firstSession,
                         sharedSessionIds,
                         transport,
-                        reconnectAt);
+                        reconnectAt,
+                        nasAttributes);
             }
         }
     }
@@ -210,12 +222,16 @@ public final class LoadGenerator {
     private final RadiusAuthenticator authenticator = new RadiusAuthenticator();
     private final RadiusPacketEncoder encoder = new RadiusPacketEncoder();
     private final UnsafeBuffer buffer = new UnsafeBuffer(new byte[RadiusPacket.MAX_LENGTH]);
+    /** {@link Settings#nasAttributes} wrapped once, copied into each request. */
+    private final List<UnsafeBuffer> nasAttributes;
+
     private long acked;
     private long failed;
     private final List<Long> latencies = new ArrayList<>();
 
     /** One request in flight. */
     private static final class Request extends RequestPorts.Outstanding {
+        int nasIndex;
         String device;
         String sessionId;
         int status;
@@ -231,6 +247,8 @@ public final class LoadGenerator {
     }
 
     public LoadGenerator(Settings settings, PrintStream out) {
+        this.nasAttributes =
+                settings.nasAttributes().stream().map(UnsafeBuffer::new).toList();
         this.settings = settings;
         this.out = out;
     }
@@ -399,6 +417,7 @@ public final class LoadGenerator {
         Request r = new Request();
         int session = settings.firstSession() + d.session();
         int nasIndex = session % settings.nas();
+        r.nasIndex = nasIndex;
         r.device = "nas" + nasIndex;
         r.sessionId = settings.sharedSessionIds()
                 ? String.format("%08X", session / settings.nas())
@@ -420,6 +439,10 @@ public final class LoadGenerator {
                 .uint32(55, 1_780_000_000L + r.sessionTime);
         if (r.status != 1) {
             encoder.uint32(46, r.sessionTime).uint32(42, octets & 0xFFFF_FFFFL).uint32(43, (octets * 4) & 0xFFFF_FFFFL);
+        }
+        if (!nasAttributes.isEmpty()) {
+            UnsafeBuffer block = nasAttributes.get(r.nasIndex % nasAttributes.size());
+            encoder.rawAttributes(block, 0, block.capacity());
         }
         int length = encoder.finish();
         authenticator.signAccountingRequest(buffer, 0, length, -1, settings.secret());
