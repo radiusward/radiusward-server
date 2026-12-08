@@ -310,8 +310,7 @@ public final class KafkaSink implements AccountingSink {
                         : e.sessionKey().toString();
                 RecordHeaders h = headers("event", e.logPosition());
                 h.add(EVENT_ID_HEADER, ascii(e.eventId().toString()));
-                sent.add(producer.send(
-                        new ProducerRecord<>(eventsTopic, null, key, utf8(ExportJson.event(e, attributes)), h)));
+                sent.add(producer.send(new ProducerRecord<>(eventsTopic, null, key, record(e), h)));
             }
         }
         for (SessionSnapshot s : batch.sessions()) {
@@ -319,7 +318,7 @@ public final class KafkaSink implements AccountingSink {
                     sessionsTopic,
                     null,
                     s.sessionKey().toString(),
-                    utf8(ExportJson.session(s, attributes)),
+                    record(s),
                     headers("session", s.projectionVersion()))));
         }
         return sent;
@@ -340,9 +339,19 @@ public final class KafkaSink implements AccountingSink {
         }
     }
 
-    private static byte[] utf8(String s) {
-        return s.getBytes(StandardCharsets.UTF_8);
+    /** An event's record value: written as bytes into the reused buffer, then the array the producer keeps. */
+    private byte[] record(ExportEvent e) {
+        ExportJson.event(recordBytes.reset(), e, attributes);
+        return recordBytes.toByteArray();
     }
+
+    private byte[] record(SessionSnapshot s) {
+        ExportJson.session(recordBytes.reset(), s, attributes);
+        return recordBytes.toByteArray();
+    }
+
+    /** One record at a time (ADR 0071 X4): no string per record, one copy into the value array. */
+    private final io.radiusward.export.JsonBytes recordBytes = new io.radiusward.export.JsonBytes();
 
     private static byte[] ascii(String s) {
         return s.getBytes(StandardCharsets.US_ASCII);

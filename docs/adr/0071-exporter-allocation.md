@@ -1,6 +1,7 @@
 # ADR 0071: Exporter allocation: bytes to the database
 
-Status: Accepted (2026-12-07), after measuring each step: X2 implemented; X1 and X3 implemented, measured and dropped.
+Status: Accepted (2026-12-07), after measuring each step: X2 implemented; X1 and X3 implemented, measured and dropped;
+X4 implemented (2026-12-09).
 Refines ADR 0017 and ADR 0018.
 
 ## Context
@@ -35,6 +36,17 @@ session snapshots only, and each record is decoded once.
   `raw`, the two IPv4 addresses as numbers and the terminate cause, decoded exactly as `common` decodes them, in one
   reused instance valid until the next call. The JSON attributes column is still one `String` per event, encoded into
   the same buffer: a byte-level JSON writer is left until a measurement shows it worth its code.
+- **X4 The attribute JSON as bytes (implemented, 2026-12-09).** Measured with vendor attributes (`radclient load
+  --vendor cisco-bng`, a dozen synthetic Cisco AVPairs, 521 bytes of JSON per event), the JSON X2 left as a string
+  per event cost the exporter 11× its allocation. `export-api` gains `JsonBytes` (UTF-8 in a buffer a sink reuses),
+  `Attributes.writeJson` and byte forms of the `ExportJson` records, the same bytes as the strings they replace:
+  names are cached per dictionary entry, quoted once; values go from the raw bytes (well-formed printable UTF-8 copied
+  with only quotes and backslashes escaped, else through the string as before); repeated attributes are grouped through
+  a reused index instead of a map of lists. The PostgreSQL sink copies the JSON bytes into its COPY data, the file sink
+  writes a batch's lines as bytes, the Kafka sink makes each record value from them. `Attributes.json` and the string
+  forms of `ExportJson` stay for plug-ins and return the same text. Measured the same way (2,000 accounting
+  requests/s, `sessions+events`, `attributes=json`): the exporter thread allocated 144 MiB per 45 s instead of 1,133
+  (−87 %), one young collection instead of 6; its CPU did not change measurably.
 - **X1 Decode each record once per batch (measured, dropped).** An identity cache of decoded values per batch, cleared
   by the exporter. It removed nothing in the default `sessions` mode (exporter allocation 787 → 784 MiB per 45 s at
   12,000 records/s) and 14 % in `sessions+events` (1,523 → 1,312 MiB), with no change in CPU, in return for a

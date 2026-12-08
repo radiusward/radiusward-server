@@ -137,4 +137,159 @@ class ExportJsonTest {
                         + ",\"last_received_at\":\"2026-01-01T00:00:00Z\",\"started_at\":null"
                         + ",\"stopped_at\":\"2026-01-01T00:00:00Z\"}");
     }
+
+    /** {@link ExportJson} before X4, built as a string: the reference for the bytes. */
+    private static String referenceEvent(io.radiusward.radius.dictionary.Dictionary dictionary, ExportEvent e) {
+        Attributes.Common c = ATTRIBUTES.common(e.rawAttributes());
+        StringBuilder out = new StringBuilder("{\"type\":\"event\",\"event_id\":\"")
+                .append(e.eventId())
+                .append('"');
+        f(out, "log_position", e.logPosition());
+        f(out, "committed_at", java.time.Instant.ofEpochMilli(e.commitTime()).toString());
+        f(out, "nas_id", e.nasId());
+        f(out, "nas_device", e.nasDevice());
+        f(out, "server_id", e.serverId());
+        f(out, "session_key", e.sessionKey() == null ? null : e.sessionKey().toString());
+        f(out, "acct_session_id", e.acctSessionId());
+        f(out, "status_type", e.statusType());
+        f(out, "outcome", e.outcome().name().toLowerCase(java.util.Locale.ROOT));
+        f(out, "session_seconds", e.sessionTime());
+        f(
+                out,
+                "source_event_at",
+                e.eventTimestamp() == null
+                        ? null
+                        : java.time.Instant.ofEpochSecond(e.eventTimestamp()).toString());
+        f(out, "input_octets", e.inputOctets());
+        f(out, "output_octets", e.outputOctets());
+        referenceCommon(out, c);
+        f(out, "attribute_format", Attributes.JSON_FORMAT);
+        String json = AttributesTest.reference(dictionary, e.rawAttributes(), Attributes.COMMON_NAMES);
+        return out.append(",\"attributes\":")
+                .append(json == null ? "null" : json)
+                .append('}')
+                .toString();
+    }
+
+    private static String referenceSession(SessionSnapshot s) {
+        StringBuilder out = new StringBuilder("{\"type\":\"session\",\"session_key\":\"")
+                .append(s.sessionKey())
+                .append('"');
+        f(out, "version", s.projectionVersion());
+        f(out, "nas_id", s.nasId());
+        f(out, "nas_device", s.nasDevice());
+        f(out, "acct_session_id", s.acctSessionId());
+        f(out, "state", s.state().name().toLowerCase(java.util.Locale.ROOT));
+        f(out, "close_cause", s.closeCause().name().toLowerCase(java.util.Locale.ROOT));
+        f(out, "status_type", s.statusType());
+        f(out, "session_seconds", s.sessionTime());
+        f(out, "input_octets", s.inputOctets());
+        f(out, "output_octets", s.outputOctets());
+        f(
+                out,
+                "last_received_at",
+                java.time.Instant.ofEpochMilli(s.lastReceivedAt()).toString());
+        f(
+                out,
+                "started_at",
+                s.startedAt() == null
+                        ? null
+                        : java.time.Instant.ofEpochMilli(s.startedAt()).toString());
+        f(
+                out,
+                "stopped_at",
+                s.stoppedAt() == null
+                        ? null
+                        : java.time.Instant.ofEpochMilli(s.stoppedAt()).toString());
+        if (s.rawAttributes() != null) {
+            referenceCommon(out, ATTRIBUTES.common(s.rawAttributes()));
+        }
+        return out.append('}').toString();
+    }
+
+    private static void referenceCommon(StringBuilder out, Attributes.Common c) {
+        f(out, "user_name", c.userName());
+        f(out, "framed_ip", c.framedIp());
+        f(out, "nas_ip", c.nasIp());
+        f(out, "calling_station_id", c.callingStationId());
+        f(out, "terminate_cause", c.terminateCause());
+        f(out, "acct_multi_session_id", c.acctMultiSessionId());
+    }
+
+    private static void f(StringBuilder out, String name, Object value) {
+        out.append(",\"").append(name).append("\":");
+        if (value == null) {
+            out.append("null");
+        } else if (value instanceof Number) {
+            out.append(value);
+        } else {
+            Json.quote(out, value.toString());
+        }
+    }
+
+    @Test
+    void recordBytesEqualTheStringsTheyReplace() {
+        io.radiusward.radius.dictionary.Dictionary dictionary = DictionaryLoader.loadBundled();
+        java.util.SplittableRandom random = new java.util.SplittableRandom(4627);
+        String[] texts = {null, "", "s-1", "a\"b\\c", "tab\there", "é€😀", "\u0001ctl", "bng-01:0/1/0/100"};
+        JsonBytes out = new JsonBytes();
+        for (int n = 0; n < 5_000; n++) {
+            UnsafeBuffer buffer = new UnsafeBuffer(new byte[RadiusPacket.MAX_LENGTH]);
+            RadiusPacketEncoder encoder = new RadiusPacketEncoder().wrap(buffer, 0);
+            encoder.header(RadiusCode.ACCOUNTING_REQUEST, 1);
+            encoder.attribute(1, ("user-" + n).getBytes(StandardCharsets.US_ASCII));
+            if (random.nextBoolean()) {
+                encoder.attribute(8, new byte[] {10, 0, (byte) (n >> 8), (byte) n});
+            }
+            for (int a = random.nextInt(6); a > 0; a--) {
+                encoder.vendorAttribute(9, 1, ("k" + a + "=v\"" + random.nextInt(99)).getBytes(StandardCharsets.UTF_8));
+            }
+            if (random.nextInt(4) == 0) {
+                encoder.attribute(25, new byte[] {(byte) random.nextInt(256), 0, 1});
+            }
+            int length = encoder.finish();
+            byte[] raw = random.nextInt(10) == 0
+                    ? null
+                    : Arrays.copyOfRange(buffer.byteArray(), RadiusPacket.HEADER_LENGTH, length);
+            ExportEvent e = new ExportEvent(
+                    new UUID(random.nextLong(), random.nextLong()),
+                    random.nextLong(1L << 40),
+                    random.nextLong(4_000_000_000_000L),
+                    random.nextInt(),
+                    random.nextInt(4),
+                    random.nextBoolean() ? null : new UUID(random.nextLong(), random.nextLong()),
+                    texts[random.nextInt(texts.length)],
+                    random.nextInt(9),
+                    ExportEvent.EventOutcome.values()[random.nextInt(ExportEvent.EventOutcome.values().length)],
+                    random.nextBoolean() ? null : random.nextLong(1L << 32),
+                    random.nextBoolean() ? null : random.nextLong(4_000_000_000L),
+                    random.nextLong(),
+                    random.nextLong(),
+                    raw,
+                    texts[random.nextInt(texts.length)]);
+            out.reset();
+            ExportJson.event(out, e, ATTRIBUTES);
+            assertThat(out.toByteArray())
+                    .isEqualTo(referenceEvent(dictionary, e).getBytes(StandardCharsets.UTF_8));
+            SessionSnapshot s = new SessionSnapshot(
+                    new UUID(random.nextLong(), random.nextLong()),
+                    random.nextLong(),
+                    random.nextInt(),
+                    texts[random.nextInt(texts.length)],
+                    SessionSnapshot.State.values()[random.nextInt(2)],
+                    SessionSnapshot.CloseCause.values()[random.nextInt(SessionSnapshot.CloseCause.values().length)],
+                    random.nextInt(9),
+                    random.nextBoolean() ? null : random.nextLong(1L << 32),
+                    random.nextLong(),
+                    random.nextLong(),
+                    random.nextLong(4_000_000_000_000L),
+                    random.nextBoolean() ? null : random.nextLong(4_000_000_000_000L),
+                    random.nextBoolean() ? null : random.nextLong(4_000_000_000_000L),
+                    raw,
+                    texts[random.nextInt(texts.length)]);
+            out.reset();
+            ExportJson.session(out, s, ATTRIBUTES);
+            assertThat(out.toByteArray()).isEqualTo(referenceSession(s).getBytes(StandardCharsets.UTF_8));
+        }
+    }
 }

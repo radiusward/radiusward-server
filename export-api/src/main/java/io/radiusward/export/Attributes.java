@@ -13,10 +13,8 @@ import io.radiusward.radius.codec.attributes.AccountingAttributeExtractor;
 import io.radiusward.radius.codec.attributes.AccountingFields;
 import io.radiusward.radius.dictionary.AttributeDef;
 import io.radiusward.radius.dictionary.Dictionary;
+import java.util.Arrays;
 import java.util.Base64;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import org.agrona.concurrent.UnsafeBuffer;
 
@@ -255,47 +253,135 @@ public final class Attributes {
 
     /** Canonical JSON of all attributes except {@code exclude} (by dictionary name); {@code null} if none remain. */
     public String json(byte[] attributes, Set<String> exclude) {
+        return writeJson(attributes, exclude, jsonText.reset()) ? jsonText.toString() : null;
+    }
+
+    private final JsonBytes jsonText = new JsonBytes();
+
+    /**
+     * The {@link #json} of {@code attributes} as UTF-8 bytes appended to {@code out}, the same bytes, without a string
+     * on the way (ADR 0071 X4): names come from a cache, values are written straight from the raw bytes, and repeated
+     * attributes are grouped through a reused index instead of a map of lists. Returns {@code false} and writes
+     * nothing when no attribute remains.
+     */
+    public boolean writeJson(byte[] attributes, Set<String> exclude, JsonBytes out) {
         if (attributes == null || attributes.length == 0) {
-            return null;
+            return false;
         }
         raw.wrap(attributes);
         cursor.wrap(raw, 0, attributes.length);
-        Map<String, List<String>> values = new LinkedHashMap<>();
+        int n = 0;
         while (cursor.next()) {
             AttributeDef def = AttributeText.definition(dictionary, cursor);
-            String name = AttributeText.name(def, cursor);
-            if (exclude.contains(name)) {
+            Name name = name(def, cursor.vendorId(), cursor.type());
+            if (exclude.contains(name.text)) {
                 continue;
             }
-            values.computeIfAbsent(name, k -> new java.util.ArrayList<>())
-                    .add(value(def, cursor.valueOffset(), cursor.valueLength()));
+            if (n == names.length) {
+                names = Arrays.copyOf(names, n * 2);
+                defs = Arrays.copyOf(defs, n * 2);
+                offsets = Arrays.copyOf(offsets, n * 2);
+                lengths = Arrays.copyOf(lengths, n * 2);
+            }
+            names[n] = name;
+            defs[n] = def;
+            offsets[n] = cursor.valueOffset();
+            lengths[n] = cursor.valueLength();
+            n++;
         }
-        if (values.isEmpty()) {
-            return null;
+        if (n == 0) {
+            return false;
         }
-        StringBuilder out = new StringBuilder(64 + attributes.length * 2);
-        out.append('{');
+        out.put('{');
         boolean first = true;
-        for (Map.Entry<String, List<String>> e : values.entrySet()) {
+        for (int i = 0; i < n; i++) {
+            Name key = names[i];
+            if (key == null) {
+                continue; // written with the first attribute of its name
+            }
             if (!first) {
-                out.append(',');
+                out.put(',');
             }
             first = false;
-            quote(out, e.getKey());
-            out.append(":[");
-            for (int i = 0; i < e.getValue().size(); i++) {
-                if (i > 0) {
-                    out.append(',');
+            out.put(key.quoted);
+            out.put(':');
+            out.put('[');
+            for (int j = i; j < n; j++) {
+                if (names[j] == key) { // names are interned: the same text is the same Name
+                    if (j > i) {
+                        out.put(',');
+                        names[j] = null;
+                    }
+                    value(defs[j], offsets[j], lengths[j], out);
                 }
-                out.append(e.getValue().get(i));
             }
-            out.append(']');
+            out.put(']');
         }
-        return out.append('}').toString();
+        out.put('}');
+        Arrays.fill(names, 0, n, null);
+        Arrays.fill(defs, 0, n, null);
+        return true;
     }
 
-    /** One value as a JSON fragment. */
-    private String value(AttributeDef def, int offset, int length) {
+    /** An attribute's JSON name: its text (for {@code exclude}) and itself quoted as UTF-8. */
+    private static final class Name {
+        final String text;
+        final byte[] quoted;
+
+        Name(String text) {
+            this.text = text;
+            JsonBytes b = new JsonBytes();
+            b.quoted(text);
+            this.quoted = b.toByteArray();
+        }
+    }
+
+    /** Unknown attributes' names cached at most this many; more (a peer sending junk) are made each time. */
+    private static final int MAX_UNKNOWN_NAMES = 4096;
+
+    private final java.util.IdentityHashMap<AttributeDef, Name> defNames = new java.util.IdentityHashMap<>();
+    private final org.agrona.collections.Long2ObjectHashMap<Name> unknownNames =
+            new org.agrona.collections.Long2ObjectHashMap<>();
+    private final java.util.HashMap<String, Name> namesByText = new java.util.HashMap<>();
+    private Name[] names = new Name[64];
+    private AttributeDef[] defs = new AttributeDef[64];
+    private int[] offsets = new int[64];
+    private int[] lengths = new int[64];
+
+    /** The attribute's name, one {@link Name} per text: {@link AttributeText#name}, cached. */
+    private Name name(AttributeDef def, int vendorId, int type) {
+        if (def != null) {
+            Name name = defNames.get(def);
+            if (name == null) {
+                name = intern(AttributeText.name(def, cursor));
+                defNames.put(def, name);
+            }
+            return name;
+        }
+        long key = ((long) vendorId << 8) | type;
+        Name name = unknownNames.get(key);
+        if (name == null) {
+            name = intern(AttributeText.name(null, cursor));
+            if (unknownNames.size() < MAX_UNKNOWN_NAMES) {
+                unknownNames.put(key, name);
+            }
+        }
+        return name;
+    }
+
+    private Name intern(String text) {
+        Name name = namesByText.get(text);
+        if (name == null) {
+            name = new Name(text);
+            if (namesByText.size() < MAX_UNKNOWN_NAMES * 2) {
+                namesByText.put(text, name);
+            }
+        }
+        return name;
+    }
+
+    /** One value as JSON: a dictionary value name or number, a dotted quad, a string, else {@code {"base64": ...}}. */
+    private void value(AttributeDef def, int offset, int length, JsonBytes out) {
         if (def != null) {
             switch (def.type()) {
                 case UINT8, UINT16, UINT32, BOOL, DATE, TIME_DELTA -> {
@@ -307,31 +393,142 @@ public final class Attributes {
                     };
                     if (v != AttributeValues.INVALID) {
                         String name = def.valueName(v);
-                        return name != null ? quoted(name) : Long.toString(v);
+                        if (name != null) {
+                            out.quoted(name);
+                        } else {
+                            out.number(v);
+                        }
+                        return;
                     }
                 }
                 case UINT64 -> {
                     if (length == 8) {
-                        return Long.toUnsignedString(AttributeValues.uint64(raw, offset, length));
+                        out.unsigned(AttributeValues.uint64(raw, offset, length));
+                        return;
                     }
                 }
                 case IPV4_ADDR -> {
                     long v = AttributeValues.ipv4(raw, offset, length);
                     if (v != AttributeValues.INVALID) {
-                        return quoted(AttributeValues.ipv4String(v));
+                        out.put('"');
+                        out.number((v >> 24) & 0xFF);
+                        out.put('.');
+                        out.number((v >> 16) & 0xFF);
+                        out.put('.');
+                        out.number((v >> 8) & 0xFF);
+                        out.put('.');
+                        out.number(v & 0xFF);
+                        out.put('"');
+                        return;
                     }
                 }
                 case STRING -> {
                     if (printable(offset, length)) {
-                        return quoted(AttributeValues.string(raw, offset, length));
+                        if (wellFormedUtf8(offset, length)) {
+                            quotedBytes(offset, length, out); // the bytes the decoded string would encode to
+                        } else {
+                            out.quoted(AttributeValues.string(raw, offset, length)); // U+FFFD where malformed
+                        }
+                        return;
                     }
                 }
                 default -> {}
             }
         }
-        byte[] bytes = new byte[length];
-        raw.getBytes(offset, bytes);
-        return "{\"base64\":\"" + Base64.getEncoder().encodeToString(bytes) + "\"}";
+        out.ascii("{\"base64\":\"");
+        base64(offset, length, out);
+        out.ascii("\"}");
+    }
+
+    /**
+     * Printable UTF-8 as a JSON string: only quotes and backslashes need escaping, since printable means no byte below
+     * 0x20 (and the JSON escapes of control characters are of those).
+     */
+    private void quotedBytes(int offset, int length, JsonBytes out) {
+        out.put('"');
+        for (int i = 0; i < length; i++) {
+            byte b = raw.getByte(offset + i);
+            if (b == '"' || b == '\\') {
+                out.put('\\');
+            }
+            out.put(b);
+        }
+        out.put('"');
+    }
+
+    /** Whether the bytes are well-formed UTF-8 (RFC 3629, as the JDK decodes: no overlong forms, surrogates, nor above U+10FFFF). */
+    private boolean wellFormedUtf8(int offset, int length) {
+        int end = offset + length;
+        int i = offset;
+        while (i < end) {
+            int b0 = raw.getByte(i) & 0xFF;
+            if (b0 < 0x80) {
+                i++;
+                continue;
+            }
+            int n;
+            if (b0 >= 0xC2 && b0 <= 0xDF) {
+                n = 2;
+            } else if (b0 >= 0xE0 && b0 <= 0xEF) {
+                n = 3;
+            } else if (b0 >= 0xF0 && b0 <= 0xF4) {
+                n = 4;
+            } else {
+                return false;
+            }
+            if (i + n > end) {
+                return false;
+            }
+            int b1 = raw.getByte(i + 1) & 0xFF;
+            boolean second = switch (b0) {
+                case 0xE0 -> b1 >= 0xA0 && b1 <= 0xBF;
+                case 0xED -> b1 >= 0x80 && b1 <= 0x9F;
+                case 0xF0 -> b1 >= 0x90 && b1 <= 0xBF;
+                case 0xF4 -> b1 >= 0x80 && b1 <= 0x8F;
+                default -> (b1 & 0xC0) == 0x80;
+            };
+            if (!second) {
+                return false;
+            }
+            for (int k = 2; k < n; k++) {
+                if ((raw.getByte(i + k) & 0xC0) != 0x80) {
+                    return false;
+                }
+            }
+            i += n;
+        }
+        return true;
+    }
+
+    private static final byte[] BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+            .getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+
+    /** Base64 with padding (RFC 4648 §4), as {@link Base64#getEncoder()} writes it. */
+    private void base64(int offset, int length, JsonBytes out) {
+        int i = 0;
+        for (; i + 3 <= length; i += 3) {
+            int v = (raw.getByte(offset + i) & 0xFF) << 16
+                    | (raw.getByte(offset + i + 1) & 0xFF) << 8
+                    | (raw.getByte(offset + i + 2) & 0xFF);
+            out.put(BASE64[v >>> 18]);
+            out.put(BASE64[(v >>> 12) & 0x3F]);
+            out.put(BASE64[(v >>> 6) & 0x3F]);
+            out.put(BASE64[v & 0x3F]);
+        }
+        int rest = length - i;
+        if (rest == 1) {
+            int v = (raw.getByte(offset + i) & 0xFF) << 16;
+            out.put(BASE64[v >>> 18]);
+            out.put(BASE64[(v >>> 12) & 0x3F]);
+            out.put('=');
+            out.put('=');
+        } else if (rest == 2) {
+            int v = (raw.getByte(offset + i) & 0xFF) << 16 | (raw.getByte(offset + i + 1) & 0xFF) << 8;
+            out.put(BASE64[v >>> 18]);
+            out.put(BASE64[(v >>> 12) & 0x3F]);
+            out.put(BASE64[(v >>> 6) & 0x3F]);
+            out.put('=');
+        }
     }
 
     private boolean printable(int offset, int length) {
@@ -342,15 +539,5 @@ public final class Attributes {
             }
         }
         return true;
-    }
-
-    private static String quoted(String s) {
-        StringBuilder out = new StringBuilder(s.length() + 2);
-        quote(out, s);
-        return out.toString();
-    }
-
-    private static void quote(StringBuilder out, String s) {
-        Json.quote(out, s);
     }
 }

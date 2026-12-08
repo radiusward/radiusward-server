@@ -205,6 +205,23 @@ final class CopyText {
         return (b & 0xC0) == 0x80;
     }
 
+    /**
+     * A column of UTF-8 bytes already well-formed (JSON from {@link io.radiusward.export.JsonBytes}), with COPY's
+     * escapes: the bytes {@link #text} writes for the same text as a string.
+     */
+    void utf8Text(byte[] utf8, int count) {
+        next();
+        room(count);
+        for (int i = 0; i < count; i++) {
+            byte b = utf8[i];
+            if (b >= 0) {
+                ascii(b);
+            } else {
+                put(b);
+            }
+        }
+    }
+
     /** A column known to need no escaping (a constant, hex digits); ASCII. */
     void raw(String ascii) {
         next();

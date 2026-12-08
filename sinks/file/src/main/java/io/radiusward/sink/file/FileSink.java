@@ -10,6 +10,7 @@ import io.radiusward.export.Batch;
 import io.radiusward.export.ExportEvent;
 import io.radiusward.export.ExportJson;
 import io.radiusward.export.FencedException;
+import io.radiusward.export.JsonBytes;
 import io.radiusward.export.SessionSnapshot;
 import io.radiusward.export.SinkContext;
 import io.radiusward.export.StorageMode;
@@ -40,6 +41,9 @@ public final class FileSink implements AccountingSink {
 
     private SinkContext context;
     private Attributes attributes;
+    /** A batch's lines, reused from batch to batch. */
+    private final JsonBytes lines = new JsonBytes();
+
     private Path dir;
     private Path positionFile;
     private long maxFileSize;
@@ -93,19 +97,18 @@ public final class FileSink implements AccountingSink {
         if (channel == null || channel.size() >= maxFileSize) {
             rotate(batch.fromPosition());
         }
-        StringBuilder out = new StringBuilder(
-                256 * (batch.events().size() + batch.sessions().size()) + 16);
+        JsonBytes out = lines.reset(); // the batch's lines as UTF-8, no string on the way (ADR 0071 X4)
         if (events) {
             for (ExportEvent e : batch.events()) {
                 ExportJson.event(out, e, attributes);
-                out.append('\n');
+                out.newline();
             }
         }
         for (SessionSnapshot s : batch.sessions()) {
             ExportJson.session(out, s, attributes);
-            out.append('\n');
+            out.newline();
         }
-        ByteBuffer bytes = ByteBuffer.wrap(out.toString().getBytes(StandardCharsets.UTF_8));
+        ByteBuffer bytes = ByteBuffer.wrap(out.bytes(), 0, out.length());
         while (bytes.hasRemaining()) {
             channel.write(bytes);
         }
