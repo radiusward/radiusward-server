@@ -89,11 +89,15 @@ default the accounting servers' hosts on port 1812. `--sessions 0` sends Access-
 one rejected); either of the last two makes the exit code non-zero.
 
 `--transport radsec` (RFC 6614) or `--transport tcp` (RFC 6613) sends both over long-lived streams instead of UDP:
-`--connections` per server (default 2), each with its own 256 identifiers; over RadSec authentication and accounting
-share the connections (port 2083, the shared secret `radsec` by RFC 6614), over TCP they go to ports 1812 and 1813.
-RadSec takes the client's certificate and key and the servers' CA as PEM files (`--tls-cert`, `--tls-key`,
-`--tls-ca`). A request is not sent again on its connection (RFC 6613 §2.6.1): a timeout counts it as failed. A
-connection the server drops is opened again and its requests in flight sent again. `--reconnect-at` closes and
+`--connections` per server in all (default 2), each with its own 256 identifiers. Over RadSec authentication and
+accounting go to the same port (2083, the shared secret `radsec` by RFC 6614), over TCP to ports 1812 and 1813; when
+both go to the same servers they split the connections, at least one each, and with `--sessions 0` the
+Access-Requests have them all. RadSec takes the client's certificate and key and the servers' CA as PEM files
+(`--tls-cert`, `--tls-key`, `--tls-ca`). A request is not sent again on its connection (RFC 6613 §2.6.1): a timeout
+counts it as failed. A connection the server drops is opened again after a pause, as a NAS would: 100 ms, doubled up
+to 5 s while the server keeps dropping it (a server at its connection limit closes new ones at once), back to 100 ms
+after an answer; its requests in flight go out again then, or count as failed once all their attempts' time has
+passed, so a run ends on time. New requests go to open connections first. `--reconnect-at` closes and
 reopens every connection at once at that time, as after a RADIUS server restart, and prints how long until every
 connection was open again: the reconnect storm.
 

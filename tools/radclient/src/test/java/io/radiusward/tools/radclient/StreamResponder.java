@@ -31,18 +31,31 @@ final class StreamResponder implements AutoCloseable {
     private final ServerSocket server;
     private final byte[] secret;
     private final int closeAfter;
+    private final int maxOpen;
+    private final AtomicInteger open = new AtomicInteger();
     private final Thread acceptor;
     private final List<Socket> sockets = new CopyOnWriteArrayList<>();
     final AtomicInteger connections = new AtomicInteger();
     final AtomicInteger received = new AtomicInteger();
+    /** Connections closed right after accepting: more were open than {@code maxOpen}. */
+    final AtomicInteger refused = new AtomicInteger();
 
     /**
      * @param tls the server's TLS context, {@code null} for plain TCP
      * @param closeAfter close the first connection after this many packets (0: never)
      */
     StreamResponder(byte[] secret, SSLContext tls, int closeAfter) throws IOException {
+        this(secret, tls, closeAfter, Integer.MAX_VALUE);
+    }
+
+    /**
+     * @param maxOpen connections served at once; a further one is closed right after accepting, as a RADIUS server at
+     *     its connection limit does
+     */
+    StreamResponder(byte[] secret, SSLContext tls, int closeAfter, int maxOpen) throws IOException {
         this.secret = secret;
         this.closeAfter = closeAfter;
+        this.maxOpen = maxOpen;
         InetAddress loopback = InetAddress.getLoopbackAddress();
         if (tls == null) {
             server = new ServerSocket(0, 50, loopback);
@@ -65,6 +78,12 @@ final class StreamResponder implements AutoCloseable {
             while (true) {
                 Socket socket = server.accept();
                 int n = connections.incrementAndGet();
+                if (open.get() >= maxOpen) {
+                    refused.incrementAndGet();
+                    socket.close();
+                    continue;
+                }
+                open.incrementAndGet();
                 sockets.add(socket);
                 Thread t = new Thread(() -> serve(socket, n == 1 ? closeAfter : 0), "stream-responder-" + n);
                 t.setDaemon(true);
@@ -107,6 +126,8 @@ final class StreamResponder implements AutoCloseable {
             // the client closed the connection
         } catch (IOException e) {
             // closed
+        } finally {
+            open.decrementAndGet();
         }
     }
 

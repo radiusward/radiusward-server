@@ -41,7 +41,13 @@ final class AccessLoad {
             Duration duration,
             Duration timeout,
             int retries,
-            Transport transport) {}
+            Transport transport) {
+
+        Settings withTransport(Transport t) {
+            return new Settings(
+                    servers, secret, users, password, methods, rate, rejectRatio, duration, timeout, retries, t);
+        }
+    }
 
     record Result(
             long sent,
@@ -121,6 +127,9 @@ final class AccessLoad {
                 }
                 ports.receive(this::answered);
                 ports.expire(System.nanoTime(), r -> timeouts++);
+            }
+            if (ports.reconnects() > 0) {
+                out.printf("access: %d streams dropped by the server and connected again%n", ports.reconnects());
             }
         }
         long[] sorted = latencies.stream().mapToLong(Long::longValue).sorted().toArray();
