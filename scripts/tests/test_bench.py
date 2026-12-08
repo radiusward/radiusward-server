@@ -313,6 +313,33 @@ class RadsecTest(unittest.TestCase):
         self.assertIn("--connections 16", line)
         self.assertIn("--reconnect-at 30s", line)
 
+    def test_eap_generators_log_in_over_udp_with_the_certificates(self):
+        line = " ".join(self.generator_commands("eap-tls")[0])
+        self.assertIn("-v /tmp/certs:/eap:ro", line)
+        self.assertIn("--server 172.28.0.20:1813,172.28.0.21:1813", line, "the logins go to port 1812 of these hosts")
+        self.assertIn("--sessions 0 --access-rate 500 --auth-methods eap-tls --tls-ca /eap/ca.pem", line)
+        self.assertIn("--tls-cert /eap/client.pem --tls-key /eap/client.key --eap-threads 32", line)
+        self.assertNotIn("--transport", line)
+        self.assertNotIn("--eap-resume", line)
+        line = " ".join(self.generator_commands("peap-resumed")[0])
+        self.assertIn("--auth-methods peap", line)
+        self.assertIn("--eap-resume", line)
+
+    def test_eap_logins_are_combined_and_a_failed_one_fails_the_step(self):
+        def eap(accepted, failed, p99):
+            return (f"eap: started {accepted + failed}, accepted {accepted}, rejected 0, failed {failed} in 60.0s "
+                    f"({accepted / 60:.0f} logins/s, full handshakes, 9 rounds on average); latency p50 3.5 ms, "
+                    f"p99 {p99} ms")
+        step = bench.combine([eap(6000, 0, 120.0), eap(6000, 0, 140.0)], 200, "peap", 60)
+        self.assertEqual(step["eap"], {"started": 12000, "accepted": 12000, "rejected": 0, "failed": 0, "rounds": 9,
+                                       "p50_ms": 3.5, "p99_ms": 140.0, "rps": 200.0})
+        self.assertEqual(step["rps"], 200.0)
+        self.assertEqual(bench.verdict(step, 500.0), ([], False))
+        failed = bench.combine([eap(5990, 10, 120.0)], 100, "peap", 60)
+        reasons, limited = bench.verdict(failed, 500.0)
+        self.assertIn("10 EAP logins failed, 0 rejected", reasons)
+        self.assertFalse(limited)
+
     def test_udp_generators_are_unchanged(self):
         line = " ".join(self.generator_commands("accounting")[0])
         self.assertIn("--server 172.28.0.20:1813,172.28.0.21:1813 --retry-other-server --secret testing123", line)

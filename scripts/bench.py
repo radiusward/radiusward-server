@@ -8,7 +8,8 @@ and a mix with radclient load generators in containers until p99 latency passes 
 target rate no longer arrives, samples every container's CPU and memory, kills the leader at 70 % of the accounting
 ceiling, optionally runs the JMH suite, and writes one JSON result. The RadSec workloads (accounting and authentication
 over TLS, RFC 6614) run against compose.radsec.yaml with throwaway certificates, and are followed by a reconnect storm:
-every RadSec connection closed and opened again at once under load.
+every RadSec connection closed and opened again at once under load. The EAP workloads (EAP-TLS, PEAP, TTLS, TEAP and
+PEAP resuming its sessions) run against compose.eap.yaml with the same certificates, in logins per second.
 
   scripts/bench.py                          # full ladder on this machine
   scripts/bench.py --quick                  # short steps, for a first look
@@ -35,9 +36,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COMPOSE_FILE = os.path.join(ROOT, "deploy/compose/compose.yaml")
 RADSEC_FILE = os.path.join(ROOT, "deploy/compose/compose.radsec.yaml")
 RADSEC_WORKLOADS = ("radsec", "radsec-access")
+EAP_FILE = os.path.join(ROOT, "deploy/compose/compose.eap.yaml")
+# EAP logins over UDP: the method radclient load runs, and whether the sessions are resumed
+EAP_WORKLOADS = {"eap-tls": ("eap-tls", False), "peap": ("peap", False), "ttls": ("ttls", False),
+                 "teap": ("teap", False), "peap-resumed": ("peap", True)}
 # session ids are 32-bit: each workload its own 400M (probes 20M, generators 2M within); the failover 2000M
 FIRST_SESSION = {"accounting": 0, "access": 400_000_000, "mix": 800_000_000, "radsec": 1_200_000_000,
-                 "radsec-access": 1_600_000_000}
+                 "radsec-access": 1_600_000_000, **{w: 1_800_000_000 for w in EAP_WORKLOADS}}  # EAP: no sessions
 STORM_FIRST_SESSION = 2_100_000_000
 EXTRA_FILES = []                           # compose.radsec.yaml once a RadSec workload runs
 # the compose plugin (GitHub runners, Docker Desktop) or the standalone docker-compose (e.g. Colima)
@@ -59,6 +64,8 @@ ATTEMPTS = RETRIES + 1
 LOAD = re.compile(r"^load: sent (\d+), acked (\d+), failed (\d+), retransmissions (\d+) in ([\d.]+)s \(([\d.]+) req/s\);"
                   r" latency p50 ([\d.]+) ms, p99 ([\d.]+) ms, max ([\d.]+) ms")
 STORM = re.compile(r"^load: every connection open again after ([\d.]+) ms")
+EAP = re.compile(r"^eap: started (\d+), accepted (\d+), rejected (\d+), failed (\d+) in ([\d.]+)s \(([\d.]+) logins/s,"
+                 r" [^,]+, (\d+) rounds on average\); latency p50 ([\d.]+) ms, p99 ([\d.]+) ms")
 ACCESS = re.compile(r"^access: sent (\d+) \((\d+) with a wrong password\), accepted (\d+), rejected (\d+), challenged (\d+),"
                     r" timeouts (\d+), unexpected (\d+); latency p50 ([\d.]+) ms, p99 ([\d.]+) ms")
 
@@ -410,6 +417,7 @@ def generators(workload, rate, seconds, count, image, first_session, interim, co
     per = max(1, rate // count)
     procs = []
     radsec = workload in RADSEC_WORKLOADS
+    eap = workload in EAP_WORKLOADS
     for g in range(count):
         if radsec:
             args = ["radclient", "load", "--server", ",".join(f"{gw}:2083" for gw in STACK.servers()),
@@ -423,7 +431,13 @@ def generators(workload, rate, seconds, count, image, first_session, interim, co
                     "--retry-other-server", "--secret", ARGS.secret]
         args += ["--nas", "20", "--duration", f"{seconds}s", "--timeout", "3s",
                  "--retries", str(RETRIES), "--first-session", str(first_session + g * 2_000_000)]
-        if workload in ("accounting", "radsec"):
+        if eap:  # logins instead of accounting, over UDP to the RADIUS servers' port 1812
+            method, resume = EAP_WORKLOADS[workload]
+            args += ["--sessions", "0", "--access-rate", str(per), "--auth-methods", method, "--tls-ca", "/eap/ca.pem",
+                     "--tls-cert", "/eap/client.pem", "--tls-key", "/eap/client.key", "--eap-threads", "32"]
+            if resume:
+                args += ["--eap-resume"]
+        elif workload in ("accounting", "radsec"):
             args += ["--sessions", str(per * interim), "--rate", str(per), "--interim", f"{interim}s", "--no-stop"]
         elif workload in ("access", "radsec-access"):
             # no wrong passwords: rejects are held back auth.reject.delay (1 s) on purpose and would set the p99
@@ -436,7 +450,8 @@ def generators(workload, rate, seconds, count, image, first_session, interim, co
         name = f"bench-gen-{g}"
         host = ARGS.generator_hosts[g % len(ARGS.generator_hosts)] if ARGS.generator_hosts else "local"
         network = "host" if STACK.remote else NETWORK
-        mounts = ["-v", f"{ARGS.radsec_certs}:/radsec:ro"] if radsec else []
+        mounts = (["-v", f"{ARGS.radsec_certs}:/radsec:ro"] if radsec
+                  else ["-v", f"{ARGS.radsec_certs}:/eap:ro"] if eap else [])
         docker = ["docker", "run", "--rm", "--name", name, "--network", network] + mounts + [image] + args
         if host == "local":
             run(["docker", "rm", "-f", name])
@@ -465,7 +480,7 @@ class Remote(threading.Thread):
 
 def combine(outputs, target, workload, seconds):
     """The generators' summaries as one step; the achieved rate counts answered requests over the step's length."""
-    loads, accesses, storms = [], [], []
+    loads, accesses, storms, eaps = [], [], [], []
     for out in outputs:
         for line in out.splitlines():
             if (m := STORM.match(line)):
@@ -474,6 +489,8 @@ def combine(outputs, target, workload, seconds):
                 loads.append([float(x) for x in m.groups()])
             if (m := ACCESS.match(line)):
                 accesses.append([float(x) for x in m.groups()])
+            if (m := EAP.match(line)):
+                eaps.append([float(x) for x in m.groups()])
     step = {"target_rps": target, "generators": len(outputs)}
     rps = 0.0
     p99s, p50s = [], []
@@ -498,12 +515,22 @@ def combine(outputs, target, workload, seconds):
         step["access"]["rps"] = round(answered / seconds, 1)
         rps += step["access"]["rps"]
         p99s.append(step["access"]["p99_ms"])
+    if eaps:  # rps counts logins (each a whole exchange of several requests)
+        answered = int(sum(e[1] + e[2] for e in eaps))
+        step["eap"] = {
+            "started": int(sum(e[0] for e in eaps)), "accepted": int(sum(e[1] for e in eaps)),
+            "rejected": int(sum(e[2] for e in eaps)), "failed": int(sum(e[3] for e in eaps)),
+            "rounds": round(statistics.median(e[6] for e in eaps)),
+            "p50_ms": round(statistics.median(e[7] for e in eaps), 1), "p99_ms": round(max(e[8] for e in eaps), 1),
+            "rps": round(answered / seconds, 1)}
+        rps += step["eap"]["rps"]
+        p99s.append(step["eap"]["p99_ms"])
     step["rps"] = round(rps, 1)
     step["p99_ms"] = max(p99s) if p99s else None
     if storms:  # each generator: from closing its connections until every one of them was open again
         step["reconnect_ms"] = {"max": round(max(storms)), "median": round(statistics.median(storms)),
                                 "generators": len(storms)}
-    if not loads and not accesses:
+    if not loads and not accesses and not eaps:
         step["error"] = "no generator summary: " + " | ".join(o.strip().splitlines()[-1] if o.strip() else "" for o in outputs)
     return step
 
@@ -581,6 +608,10 @@ def verdict(step, limit_ms):
         server = True
     if x.get("timeouts") or x.get("unexpected"):
         reasons.append(f"{x.get('timeouts', 0)} Access-Request timeouts, {x.get('unexpected', 0)} wrong answers")
+        server = True
+    e = step.get("eap", {})
+    if e.get("failed") or e.get("rejected"):
+        reasons.append(f"{e.get('failed', 0)} EAP logins failed, {e.get('rejected', 0)} rejected")
         server = True
     if step.get("p99_ms") is not None and step["p99_ms"] > limit_ms:
         reasons.append(f"p99 {step['p99_ms']} ms > {limit_ms} ms")
@@ -793,8 +824,10 @@ def main():
                    help="a step short of its rate with latency fine is repeated with up to this many")
     p.add_argument("--resolution", type=float, default=0.1,
                    help="bisect between the last good and the failed step down to this share of the rate")
-    p.add_argument("--workloads", default="accounting,access,mix,radsec,radsec-access",
-                   help="of accounting, access, mix, radsec, radsec-access")
+    p.add_argument("--workloads", default="accounting,access,mix,radsec,radsec-access,eap-tls,peap,ttls,teap,peap-resumed",
+                   help="of accounting, access, mix, radsec, radsec-access, eap-tls, peap, ttls, teap, peap-resumed")
+    p.add_argument("--eap-steps", default="50,100,200,400,800,1600",
+                   help="EAP workloads: logins per second (a login is several round trips and a TLS handshake)")
     p.add_argument("--radsec-connections", type=int, default=4,
                    help="RadSec workloads: TLS connections per generator and RADIUS server")
     p.add_argument("--storm-connections", type=int, default=16,
@@ -831,24 +864,30 @@ def main():
         STACK = LocalStack(args)
     if args.quick:
         args.steps, args.duration, args.pause, args.no_failover = "250,500,1000,2000,4000", 20, 5, True
+        args.eap_steps = "50,200,800"
     steps = [int(s) for s in args.steps.split(",")]
     workloads = args.workloads.split(",")
     unknown = [w for w in workloads if w not in FIRST_SESSION]
     if unknown:
         sys.exit(f"unknown workloads: {', '.join(unknown)}")
-    if STACK.remote and any(w in RADSEC_WORKLOADS for w in workloads):
-        log("the RadSec workloads need the compose stack: skipped")
-        workloads = [w for w in workloads if w not in RADSEC_WORKLOADS]
+    if STACK.remote and any(w in RADSEC_WORKLOADS or w in EAP_WORKLOADS for w in workloads):
+        log("the RadSec and EAP workloads need the compose stack: skipped")
+        workloads = [w for w in workloads if w not in RADSEC_WORKLOADS and w not in EAP_WORKLOADS]
     os.makedirs(args.out, exist_ok=True)
     os.environ["RADIUSWARD_IMAGE"] = args.image
     # a stack this harness started is recreated between workloads; one it was given (--external, ECS) is not
     args.reset = not args.external and not args.no_reset
     args.radsec_certs = None
-    if any(w in RADSEC_WORKLOADS for w in workloads):
+    if any(w in RADSEC_WORKLOADS or w in EAP_WORKLOADS for w in workloads):
         # absolute: compose resolves a relative path from deploy/compose, not from here
         args.radsec_certs = os.path.abspath(os.environ.get("RADSEC_CERTS") or certificates(os.path.join(args.out, "radsec")))
         os.environ["RADSEC_CERTS"] = args.radsec_certs
-        EXTRA_FILES.append(RADSEC_FILE)
+        if any(w in RADSEC_WORKLOADS for w in workloads):
+            EXTRA_FILES.append(RADSEC_FILE)
+    if any(w in EAP_WORKLOADS for w in workloads):
+        os.environ["EAP_CERTS"] = args.radsec_certs  # the same CA, server and client certificates
+        EXTRA_FILES.append(EAP_FILE)
+    eap_steps = [int(x) for x in args.eap_steps.split(",")]
 
     if not args.external:
         log(f"starting the compose stack ({args.image})")
@@ -857,7 +896,7 @@ def main():
         if r.returncode != 0:
             sys.exit("compose up failed:\n" + r.stdout + r.stderr)
     result = {"schema": 2, "environment": environment(args, args.image),
-              "settings": {"steps": steps, "duration_s": args.duration, "generators": args.generators,
+              "settings": {"steps": steps, "eap_steps": eap_steps, "duration_s": args.duration, "generators": args.generators,
                            "max_generators": args.max_generators, "resolution": args.resolution,
                            "p99_limit_ms": args.p99_limit, "interim_s": args.interim,
                            "radsec_connections": args.radsec_connections, "fresh_stack_per_workload": args.reset},
@@ -866,7 +905,8 @@ def main():
         for i, w in enumerate(workloads):
             if i > 0 and args.reset:  # a ladder ends by overloading the stack: the next one starts on a fresh one
                 STACK.reset()
-            result["workloads"][w] = ladder(w, steps, args, args.image, FIRST_SESSION[w])
+            result["workloads"][w] = ladder(w, eap_steps if w in EAP_WORKLOADS else steps, args, args.image,
+                                            FIRST_SESSION[w])
         ceiling = result["workloads"].get("accounting", {}).get("ceiling_rps", 0)
         if not args.no_failover:
             if args.reset:

@@ -22,7 +22,12 @@ WORKLOADS = [("accounting", "Accounting", "Start and Interim records of fresh se
              ("access", "Authentication", "Access-Requests with PAP, CHAP and MS-CHAPv2"),
              ("mix", "Mix", "70 % accounting, 30 % authentication"),
              ("radsec", "RadSec accounting", "the accounting load over long-lived TLS connections (RFC 6614)"),
-             ("radsec-access", "RadSec authentication", "Access-Requests over long-lived TLS connections (RFC 6614)")]
+             ("radsec-access", "RadSec authentication", "Access-Requests over long-lived TLS connections (RFC 6614)"),
+             ("eap-tls", "EAP-TLS", "logins per second (not requests): a TLS handshake with a client certificate"),
+             ("peap", "PEAP", "logins per second: a TLS handshake, then MS-CHAPv2 inside the tunnel"),
+             ("ttls", "TTLS", "logins per second: a TLS handshake, then PAP inside the tunnel"),
+             ("teap", "TEAP", "logins per second: a TLS handshake, then Basic-Password-Auth inside the tunnel"),
+             ("peap-resumed", "PEAP, resumed", "logins per second of devices resuming their TLS session (fast reconnect)")]
 COLORS = ["#2f6fdb", "#d9822b", "#1a7f37", "#8250df", "#cf222e", "#0a7ea4", "#9a6700"]
 
 
@@ -187,7 +192,7 @@ def throttle_note(step):
 
 
 def p50(step):
-    values = [step[k]["p50_ms"] for k in ("accounting", "access") if step.get(k, {}).get("p50_ms") is not None]
+    values = [step[k]["p50_ms"] for k in ("accounting", "access", "eap") if step.get(k, {}).get("p50_ms") is not None]
     return max(values) if values else None
 
 
@@ -202,7 +207,10 @@ def kpis(run):
              "access": ("Authentication", "Access-Requests with PAP, CHAP and MS-CHAPv2, decided by the RADIUS servers"),
              "mix": ("Mixed load", "70 % accounting, 30 % authentication"),
              "radsec": ("RadSec accounting", "accounting over TLS (RFC 6614), committed before each Accounting-Response"),
-             "radsec-access": ("RadSec authentication", "Access-Requests over TLS (RFC 6614)")}
+             "radsec-access": ("RadSec authentication", "Access-Requests over TLS (RFC 6614)"),
+             "peap": ("PEAP logins", "whole EAP logins (TLS handshake, MS-CHAPv2 inside), not single requests"),
+             "eap-tls": ("EAP-TLS logins", "whole EAP logins with a client certificate, not single requests"),
+             "peap-resumed": ("PEAP logins, resumed", "devices resuming their TLS session: no key exchange, no inner check")}
     for key, (title, what) in texts.items():
         w = run.get("workloads", {}).get(key)
         if not w or not w.get("ceiling_rps"):

@@ -1,0 +1,24 @@
+# Copyright 2026 The radiusward Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# The TLS-based EAP methods (EAP-TLS, PEAP, TTLS, TEAP) on both RADIUS servers, for trying them and for the EAP
+# benchmark. Needs a CA, the servers' certificate and key in $EAP_CERTS (ca.pem, server.pem, server.key; PEM, the key
+# PKCS#8 and readable by the container's user); scripts/bench.py creates throwaway ones, the same as for RadSec.
+# EAP-TLS accepts any client certificate of that CA, its name as the user (the users file has no per-user rules).
+#   EAP_CERTS=/path/to/certs docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.eap.yaml up -d --wait
+#   docker compose ... run --rm -v $EAP_CERTS:/eap:ro tools load --server server-a:1813 --secret testing123 --sessions 0 \
+#          --access-rate 100 --auth-methods peap --tls-ca /eap/ca.pem
+x-eap-env: &eap-env
+  RADIUSWARD_AUTH_EAP_METHODS: "peap, ttls, tls, teap"
+  RADIUSWARD_AUTH_EAP_TEAP_INNER: "basic, mschapv2, gtc"
+  RADIUSWARD_AUTH_EAP_TLS_CERTIFICATE: /etc/radiusward/eap/server.pem
+  RADIUSWARD_AUTH_EAP_TLS_KEY: /etc/radiusward/eap/server.key
+  RADIUSWARD_AUTH_EAP_TLS_CA: /etc/radiusward/eap/ca.pem
+  RADIUSWARD_AUTH_EAP_TLS_IDENTITY: certificate
+services:
+  server-a:
+    environment: *eap-env
+    volumes: ["${EAP_CERTS:?the directory with ca.pem, server.pem and server.key}:/etc/radiusward/eap:ro"]
+  server-b:
+    environment: *eap-env
+    volumes: ["${EAP_CERTS:?the directory with ca.pem, server.pem and server.key}:/etc/radiusward/eap:ro"]
