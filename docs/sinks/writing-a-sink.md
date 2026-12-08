@@ -23,7 +23,10 @@ public final class MySink implements AccountingSink {
 
 A `Batch` holds the log range (`fromPosition`, `toPosition`], the lease `epoch`, the applied events
 (`ExportEvent`) and at most one `SessionSnapshot` per session. `SinkContext.attributes()` decodes the raw
-attributes: `common(raw)` for typed columns, `json(raw, exclude)` for the canonical JSON.
+attributes: `common(raw)` for typed columns, `json(raw, exclude)` for the canonical JSON. A sink that writes bytes
+(a file, a message, a COPY stream) can use `writeJson(raw, exclude, out)` and `ExportJson.event(out, …)` /
+`session(out, …)` instead: the same JSON as UTF-8 in a `JsonBytes` it reuses, without a string per event
+([ADR 0071](../adr/0071-exporter-allocation.md) X4).
 
 ## The two rules
 

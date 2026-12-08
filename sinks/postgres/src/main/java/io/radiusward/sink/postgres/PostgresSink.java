@@ -73,6 +73,8 @@ public final class PostgresSink implements AccountingSink {
     private final Set<LocalDate> partitions = new HashSet<>();
     /** The COPY text of the batch being written, its buffer reused from batch to batch. */
     private final CopyText text = new CopyText();
+    /** The attribute JSON of one event at a time, reused. */
+    private final io.radiusward.export.JsonBytes json = new io.radiusward.export.JsonBytes();
 
     private long nextHousekeepingMs;
 
@@ -383,10 +385,12 @@ public final class PostgresSink implements AccountingSink {
             terminateCause(t, c);
             t.raw("0");
             t.number(Attributes.JSON_FORMAT);
-            t.text(
-                    attributeMode.startsWith("json")
-                            ? attributes.json(e.rawAttributes(), Attributes.COMMON_NAMES)
-                            : null);
+            if (attributeMode.startsWith("json")
+                    && attributes.writeJson(e.rawAttributes(), Attributes.COMMON_NAMES, json.reset())) {
+                t.utf8Text(json.bytes(), json.length()); // straight from the raw attributes (ADR 0071 X4)
+            } else {
+                t.text(null);
+            }
             t.text(attributeMode.equals("raw") ? "\\x" + HexFormat.of().formatHex(e.rawAttributes()) : null);
             t.text(e.nasDevice());
             text(t, raw, c, Attributes.Fields.MULTI_SESSION_ID);

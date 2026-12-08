@@ -246,4 +246,25 @@ class CopyTextTest {
         t.text("small");
         assertThat(t.text()).isEqualTo("small");
     }
+
+    @Test
+    void jsonBytesAreEscapedAsTheirStringIs() {
+        SplittableRandom random = new SplittableRandom(71);
+        char[] alphabet = {'{', '"', ':', '[', ']', ',', '\\', 'a', '0', ' ', 'é', '€', 'x'};
+        for (int i = 0; i < 5_000; i++) {
+            char[] chars = new char[random.nextInt(60)];
+            for (int j = 0; j < chars.length; j++) {
+                chars[j] = alphabet[random.nextInt(alphabet.length)];
+            }
+            String json = new String(chars);
+            byte[] utf8 = json.getBytes(StandardCharsets.UTF_8);
+            CopyText bytes = new CopyText().reset();
+            bytes.number(1);
+            bytes.utf8Text(utf8, utf8.length);
+            CopyText text = new CopyText().reset();
+            text.number(1);
+            text.text(json);
+            assertThat(bytes.text()).as(json).isEqualTo(text.text());
+        }
+    }
 }
