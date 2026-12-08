@@ -41,119 +41,131 @@ class IdleExpiryIT {
 
     @Test
     void twoMillionSessionsExpireTogetherWithoutAMemberFailing() {
-        try (ContainerCluster cluster = new ContainerCluster(
-                "idle-expiry",
-                ContainerCluster.Options.defaults().postgres(true).env("RADIUSWARD_SERVICE_IDLE_TIMEOUT", "4m"))) {
-            cluster.start();
-            List<ContainerCluster.Member> all = new ArrayList<>(cluster.nodes());
-            all.addAll(cluster.radiusServers());
-            Map<String, Long> maxUnreclaimable = new HashMap<>();
-            AtomicBoolean running = new AtomicBoolean(true);
-            CompletableFuture<Void> sampler = CompletableFuture.runAsync(() -> {
-                while (running.get()) {
-                    for (ContainerCluster.Member m : all) {
-                        if (cluster.running(m)) {
-                            maxUnreclaimable.merge(m.name(), cluster.memory(m).unreclaimable(), Math::max);
+        Results results = new Results("idle expiry");
+        try {
+            try (ContainerCluster cluster = new ContainerCluster(
+                    "idle-expiry",
+                    ContainerCluster.Options.defaults().postgres(true).env("RADIUSWARD_SERVICE_IDLE_TIMEOUT", "4m"))) {
+                cluster.start();
+                List<ContainerCluster.Member> all = new ArrayList<>(cluster.nodes());
+                all.addAll(cluster.radiusServers());
+                Map<String, Long> maxUnreclaimable = new HashMap<>();
+                AtomicBoolean running = new AtomicBoolean(true);
+                CompletableFuture<Void> sampler = CompletableFuture.runAsync(() -> {
+                    while (running.get()) {
+                        for (ContainerCluster.Member m : all) {
+                            if (cluster.running(m)) {
+                                maxUnreclaimable.merge(
+                                        m.name(), cluster.memory(m).unreclaimable(), Math::max);
+                            }
                         }
+                        ContainerCluster.sleep(2_000);
                     }
-                    ContainerCluster.sleep(2_000);
+                });
+
+                // Accounting-Starts only: no interim within the run, no Stop, so every session goes idle
+                // all generators at once on their own threads: the common pool has only a few on a CI runner, and
+                // generators taking turns would open the sessions too slowly for them to expire together
+                java.util.concurrent.ExecutorService generators =
+                        java.util.concurrent.Executors.newFixedThreadPool(GENERATORS);
+                List<CompletableFuture<ExecResult>> loads = new ArrayList<>();
+                for (int g = 0; g < GENERATORS; g++) {
+                    int first = g * SESSIONS_EACH;
+                    loads.add(CompletableFuture.supplyAsync(
+                            () -> cluster.radiusward(
+                                    "radclient",
+                                    "load",
+                                    "--server",
+                                    ContainerCluster.SERVERS,
+                                    "--secret",
+                                    ContainerCluster.SECRET,
+                                    "--retry-other-server",
+                                    "--nas",
+                                    "100",
+                                    "--sessions",
+                                    Integer.toString(SESSIONS_EACH),
+                                    "--first-session",
+                                    Integer.toString(first),
+                                    "--rate",
+                                    Integer.toString(RATE_EACH),
+                                    "--duration",
+                                    "175s",
+                                    "--interim",
+                                    "900s",
+                                    "--no-stop"),
+                            generators));
                 }
-            });
-
-            // Accounting-Starts only: no interim within the run, no Stop, so every session goes idle
-            // all generators at once on their own threads: the common pool has only a few on a CI runner, and
-            // generators taking turns would open the sessions too slowly for them to expire together
-            java.util.concurrent.ExecutorService generators =
-                    java.util.concurrent.Executors.newFixedThreadPool(GENERATORS);
-            List<CompletableFuture<ExecResult>> loads = new ArrayList<>();
-            for (int g = 0; g < GENERATORS; g++) {
-                int first = g * SESSIONS_EACH;
-                loads.add(CompletableFuture.supplyAsync(
-                        () -> cluster.radiusward(
-                                "radclient",
-                                "load",
-                                "--server",
-                                ContainerCluster.SERVERS,
-                                "--secret",
-                                ContainerCluster.SECRET,
-                                "--retry-other-server",
-                                "--nas",
-                                "100",
-                                "--sessions",
-                                Integer.toString(SESSIONS_EACH),
-                                "--first-session",
-                                Integer.toString(first),
-                                "--rate",
-                                Integer.toString(RATE_EACH),
-                                "--duration",
-                                "175s",
-                                "--interim",
-                                "900s",
-                                "--no-stop"),
-                        generators));
-            }
-            long acked = 0;
-            for (CompletableFuture<ExecResult> load : loads) {
-                ExecResult r = load.join();
-                System.out.println(r.getStdout()
-                        .lines()
-                        .filter(l -> l.startsWith("load:"))
-                        .findFirst()
-                        .orElse(r.getStdout() + r.getStderr()));
-                acked += LoadResult.parse(r.getStdout()).acked();
-            }
-            generators.shutdown();
-            assertThat(acked).as("every Start acknowledged").isGreaterThanOrEqualTo(SESSIONS);
-            ContainerCluster.Member leader = cluster.awaitLeader(Duration.ofSeconds(30));
-            assertThat(Long.parseLong(cluster.state(leader).get("activeSessions")))
-                    .as("all open before the first expires")
-                    .isEqualTo(SESSIONS);
-
-            // the idle timeout passes; sweeps close them in steps of 10,000
-            long deadline = System.nanoTime() + Duration.ofMinutes(10).toNanos();
-            long active;
-            do {
-                ContainerCluster.sleep(10_000);
-                leader = cluster.awaitLeader(Duration.ofSeconds(30));
-                active = Long.parseLong(cluster.state(leader).get("activeSessions"));
-                System.out.println("idle expiry: " + active + " sessions still active");
-            } while (active > 0 && System.nanoTime() < deadline);
-            assertThat(active).as("every session closed by the idle timeout").isZero();
-            // the export lag counts up to the last accounting entry, and the sweeps' closures come after it: wait for
-            // PostgreSQL itself (in Compose, 47,000 closures were still on their way when the lag already read 0)
-            cluster.awaitExportCaughtUp("pg", Duration.ofMinutes(5));
-            long closed = 0;
-            long pgDeadline = System.nanoTime() + Duration.ofMinutes(3).toNanos();
-            while (System.nanoTime() < pgDeadline) {
-                closed = Long.parseLong(
-                        cluster.psql("SELECT count(*) FROM accounting_session WHERE stopped_at IS NOT NULL"));
-                if (closed == SESSIONS) {
-                    break;
+                long acked = 0;
+                for (CompletableFuture<ExecResult> load : loads) {
+                    ExecResult r = load.join();
+                    results.line(r.getStdout()
+                            .lines()
+                            .filter(l -> l.startsWith("load:"))
+                            .findFirst()
+                            .orElse(r.getStdout() + r.getStderr()));
+                    acked += LoadResult.parse(r.getStdout()).acked();
                 }
-                System.out.println("idle expiry: " + closed + " sessions closed in PostgreSQL");
-                ContainerCluster.sleep(5_000);
-            }
-            running.set(false);
-            sampler.join();
+                generators.shutdown();
+                assertThat(acked).as("every Start acknowledged").isGreaterThanOrEqualTo(SESSIONS);
+                ContainerCluster.Member leader = cluster.awaitLeader(Duration.ofSeconds(30));
+                assertThat(Long.parseLong(cluster.state(leader).get("activeSessions")))
+                        .as("all open before the first expires")
+                        .isEqualTo(SESSIONS);
 
-            for (ContainerCluster.Member m : all) {
-                ContainerCluster.Memory mem = cluster.memory(m);
-                System.out.printf(
-                        "%s: max unreclaimable %d MiB; now %s%n", m.name(), maxUnreclaimable.get(m.name()) >> 20, mem);
-                assertThat(cluster.oomKilled(m)).as(m.name() + " OOM-killed").isFalse();
-                assertThat(cluster.running(m))
-                        .as(m.name() + " running (a heap OutOfMemoryError exits the JVM)")
-                        .isTrue();
-                assertThat(maxUnreclaimable.get(m.name()))
-                        .as(m.name() + " heap + native + /dev/shm")
-                        .isLessThan(mem.limit());
+                // the idle timeout passes; sweeps close them in steps of 10,000
+                long deadline = System.nanoTime() + Duration.ofMinutes(10).toNanos();
+                long active;
+                do {
+                    ContainerCluster.sleep(10_000);
+                    leader = cluster.awaitLeader(Duration.ofSeconds(30));
+                    active = Long.parseLong(cluster.state(leader).get("activeSessions"));
+                    results.line("idle expiry: " + active + " sessions still active");
+                } while (active > 0 && System.nanoTime() < deadline);
+                assertThat(active)
+                        .as("every session closed by the idle timeout")
+                        .isZero();
+                // the export lag counts up to the last accounting entry, and the sweeps' closures come after it: wait
+                // for
+                // PostgreSQL itself (in Compose, 47,000 closures were still on their way when the lag already read 0)
+                cluster.awaitExportCaughtUp("pg", Duration.ofMinutes(5));
+                long closed = 0;
+                long pgDeadline = System.nanoTime() + Duration.ofMinutes(3).toNanos();
+                while (System.nanoTime() < pgDeadline) {
+                    closed = Long.parseLong(
+                            cluster.psql("SELECT count(*) FROM accounting_session WHERE stopped_at IS NOT NULL"));
+                    if (closed == SESSIONS) {
+                        break;
+                    }
+                    results.line("idle expiry: " + closed + " sessions closed in PostgreSQL");
+                    ContainerCluster.sleep(5_000);
+                }
+                running.set(false);
+                sampler.join();
+
+                for (ContainerCluster.Member m : all) {
+                    ContainerCluster.Memory mem = cluster.memory(m);
+                    results.printf(
+                            "%s: max unreclaimable %d MiB; now %s%n",
+                            m.name(), maxUnreclaimable.get(m.name()) >> 20, mem);
+                    assertThat(cluster.oomKilled(m))
+                            .as(m.name() + " OOM-killed")
+                            .isFalse();
+                    assertThat(cluster.running(m))
+                            .as(m.name() + " running (a heap OutOfMemoryError exits the JVM)")
+                            .isTrue();
+                    assertThat(maxUnreclaimable.get(m.name()))
+                            .as(m.name() + " heap + native + /dev/shm")
+                            .isLessThan(mem.limit());
+                }
+                Map<String, String> state = cluster.state(leader);
+                results.line("idle expiry: leader " + state);
+                assertThat(Integer.parseInt(state.get("stateVersionActive")))
+                        .as("state version 9: the bounded sweep (ADR 0072)")
+                        .isGreaterThanOrEqualTo(9);
+                assertThat(closed).as("every session exported as closed").isEqualTo(SESSIONS);
             }
-            Map<String, String> state = cluster.state(leader);
-            System.out.println("idle expiry: leader " + state);
-            assertThat(Integer.parseInt(state.get("stateVersionActive")))
-                    .as("state version 9: the bounded sweep (ADR 0072)")
-                    .isGreaterThanOrEqualTo(9);
-            assertThat(closed).as("every session exported as closed").isEqualTo(SESSIONS);
+        } finally {
+            results.attach();
         }
     }
 }

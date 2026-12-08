@@ -280,6 +280,11 @@ Colima VM; a backlog of ~75k events (15k sessions, 20 s at 3k/s) built with Post
 - The load generator only sends attributes that have typed columns, so the residual JSON is empty here and costs
   nothing; its real cost needs vendor captures (P2.8). Raw bytes add ~80 B per event.
 - Session rows include index and dead-tuple overhead from updates (every session was updated ~5 times).
+- Since 2026-12-08 the backlog is 90 s of intake (about 95 MB of log) and the drain is timed by the exporting
+  member's own counters, read every ~100 ms from inside its container, from its first rows written to a lag of 0;
+  the time until the first rows (PostgreSQL starting, the exporter's reconnect back-off) is printed apart. Before,
+  the clock started with PostgreSQL over a 20 s backlog polled once a second, and the variants' 3 and 7 s drain times
+  swapped from night to night: the table above is from that method, the nightly run prints the new one.
 - Not yet measured: GIN and expression indexes, a separate payload table, binary `COPY` — left for Phase 3b,
   they matter only for attribute-heavy history.
 

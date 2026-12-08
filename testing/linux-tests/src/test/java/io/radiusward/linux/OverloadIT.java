@@ -39,91 +39,100 @@ class OverloadIT {
 
     @Test
     void smallProfileShedsLoadWithoutRunningOutOfMemory() {
-        try (ContainerCluster cluster = new ContainerCluster(
-                "overload", ContainerCluster.Options.defaults().postgres(true))) {
-            cluster.start();
-            List<ContainerCluster.Member> all = new ArrayList<>(cluster.nodes());
-            all.addAll(cluster.radiusServers());
-            Map<String, Long> maxUnreclaimable = new HashMap<>();
-            AtomicBoolean running = new AtomicBoolean(true);
-            CompletableFuture<Void> sampler = CompletableFuture.runAsync(() -> {
-                while (running.get()) {
-                    for (ContainerCluster.Member m : all) {
-                        if (cluster.running(m)) {
-                            maxUnreclaimable.merge(m.name(), cluster.memory(m).unreclaimable(), Math::max);
+        Results results = new Results("overload");
+        try {
+            try (ContainerCluster cluster = new ContainerCluster(
+                    "overload", ContainerCluster.Options.defaults().postgres(true))) {
+                cluster.start();
+                List<ContainerCluster.Member> all = new ArrayList<>(cluster.nodes());
+                all.addAll(cluster.radiusServers());
+                Map<String, Long> maxUnreclaimable = new HashMap<>();
+                AtomicBoolean running = new AtomicBoolean(true);
+                CompletableFuture<Void> sampler = CompletableFuture.runAsync(() -> {
+                    while (running.get()) {
+                        for (ContainerCluster.Member m : all) {
+                            if (cluster.running(m)) {
+                                maxUnreclaimable.merge(
+                                        m.name(), cluster.memory(m).unreclaimable(), Math::max);
+                            }
                         }
+                        ContainerCluster.sleep(2_000);
                     }
-                    ContainerCluster.sleep(2_000);
+                });
+
+                List<CompletableFuture<ExecResult>> loads = new ArrayList<>();
+                for (int g = 0; g < GENERATORS; g++) {
+                    int first = g * SESSIONS_EACH;
+                    loads.add(CompletableFuture.supplyAsync(() -> cluster.radiusward(
+                            "radclient",
+                            "load",
+                            "--server",
+                            ContainerCluster.SERVERS,
+                            "--secret",
+                            ContainerCluster.SECRET,
+                            "--nas",
+                            "100",
+                            "--sessions",
+                            Integer.toString(SESSIONS_EACH),
+                            "--first-session",
+                            Integer.toString(first),
+                            "--rate",
+                            Integer.toString(RATE_EACH),
+                            "--duration",
+                            "120s",
+                            "--interim",
+                            "60s",
+                            "--no-stop")));
                 }
-            });
+                long acked = 0;
+                for (CompletableFuture<ExecResult> load : loads) {
+                    ExecResult r = load.join();
+                    results.line(r.getStdout()
+                            .lines()
+                            .filter(l -> l.startsWith("load:"))
+                            .findFirst()
+                            .orElse(r.getStdout() + r.getStderr()));
+                    acked += LoadResult.parse(r.getStdout()).acked();
+                }
+                running.set(false);
+                sampler.join();
 
-            List<CompletableFuture<ExecResult>> loads = new ArrayList<>();
-            for (int g = 0; g < GENERATORS; g++) {
-                int first = g * SESSIONS_EACH;
-                loads.add(CompletableFuture.supplyAsync(() -> cluster.radiusward(
-                        "radclient",
-                        "load",
-                        "--server",
-                        ContainerCluster.SERVERS,
-                        "--secret",
-                        ContainerCluster.SECRET,
-                        "--nas",
-                        "100",
-                        "--sessions",
-                        Integer.toString(SESSIONS_EACH),
-                        "--first-session",
-                        Integer.toString(first),
-                        "--rate",
-                        Integer.toString(RATE_EACH),
-                        "--duration",
-                        "120s",
-                        "--interim",
-                        "60s",
-                        "--no-stop")));
+                results.line("overload: acked " + acked + " in total");
+                for (ContainerCluster.Member m : all) {
+                    ContainerCluster.Memory mem = cluster.memory(m);
+                    results.printf(
+                            "%s: max unreclaimable %d MiB; now %s%n",
+                            m.name(), maxUnreclaimable.get(m.name()) >> 20, mem);
+                    assertThat(cluster.oomKilled(m))
+                            .as(m.name() + " OOM-killed")
+                            .isFalse();
+                    assertThat(cluster.running(m)).as(m.name() + " running").isTrue();
+                    assertThat(maxUnreclaimable.get(m.name()))
+                            .as(m.name() + " heap + native + /dev/shm")
+                            .isLessThan(mem.limit());
+                }
+                long dropped = 0;
+                for (ContainerCluster.Member g : cluster.radiusServers()) {
+                    Map<String, String> s = cluster.state(g);
+                    results.line(g.name() + ": " + s);
+                    dropped += Long.parseLong(s.get("ring_full"))
+                            + Long.parseLong(s.get("pending_full"))
+                            + Long.parseLong(s.get("back_pressured"));
+                }
+                results.line("overload: RADIUS servers dropped or back-pressured " + dropped);
+                assertThat(dropped)
+                        .as("the RADIUS servers had to shed load, or this was no overload")
+                        .isPositive();
+                cluster.awaitConverged(Duration.ofSeconds(120));
+                Map<String, String> leader = cluster.state(cluster.awaitLeader(Duration.ofSeconds(5)));
+                results.line("overload: leader " + leader);
+                assertThat(Long.parseLong(leader.get("activeSessions"))).isPositive();
+                assertThat(Integer.parseInt(leader.get("stateVersionActive")))
+                        .as("state version 7: the sessions kept their CoA identities while measured (ADR 0036)")
+                        .isGreaterThanOrEqualTo(7);
             }
-            long acked = 0;
-            for (CompletableFuture<ExecResult> load : loads) {
-                ExecResult r = load.join();
-                System.out.println(r.getStdout()
-                        .lines()
-                        .filter(l -> l.startsWith("load:"))
-                        .findFirst()
-                        .orElse(r.getStdout() + r.getStderr()));
-                acked += LoadResult.parse(r.getStdout()).acked();
-            }
-            running.set(false);
-            sampler.join();
-
-            System.out.println("overload: acked " + acked + " in total");
-            for (ContainerCluster.Member m : all) {
-                ContainerCluster.Memory mem = cluster.memory(m);
-                System.out.printf(
-                        "%s: max unreclaimable %d MiB; now %s%n", m.name(), maxUnreclaimable.get(m.name()) >> 20, mem);
-                assertThat(cluster.oomKilled(m)).as(m.name() + " OOM-killed").isFalse();
-                assertThat(cluster.running(m)).as(m.name() + " running").isTrue();
-                assertThat(maxUnreclaimable.get(m.name()))
-                        .as(m.name() + " heap + native + /dev/shm")
-                        .isLessThan(mem.limit());
-            }
-            long dropped = 0;
-            for (ContainerCluster.Member g : cluster.radiusServers()) {
-                Map<String, String> s = cluster.state(g);
-                System.out.println(g.name() + ": " + s);
-                dropped += Long.parseLong(s.get("ring_full"))
-                        + Long.parseLong(s.get("pending_full"))
-                        + Long.parseLong(s.get("back_pressured"));
-            }
-            System.out.println("overload: RADIUS servers dropped or back-pressured " + dropped);
-            assertThat(dropped)
-                    .as("the RADIUS servers had to shed load, or this was no overload")
-                    .isPositive();
-            cluster.awaitConverged(Duration.ofSeconds(120));
-            Map<String, String> leader = cluster.state(cluster.awaitLeader(Duration.ofSeconds(5)));
-            System.out.println("overload: leader " + leader);
-            assertThat(Long.parseLong(leader.get("activeSessions"))).isPositive();
-            assertThat(Integer.parseInt(leader.get("stateVersionActive")))
-                    .as("state version 7: the sessions kept their CoA identities while measured (ADR 0036)")
-                    .isGreaterThanOrEqualTo(7);
+        } finally {
+            results.attach();
         }
     }
 }
