@@ -197,6 +197,11 @@ public final class Exporter implements AutoCloseable {
         return runners.stream().map(SinkRunner::status).toList();
     }
 
+    /** For tests: closes every sink's archive client, as a lost connection to the member's archive leaves it. */
+    public void closeArchiveClients() {
+        runners.forEach(SinkRunner::closeArchive);
+    }
+
     @Override
     public void close() {
         runners.forEach(SinkRunner::stop);

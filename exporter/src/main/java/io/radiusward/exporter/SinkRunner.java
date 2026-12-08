@@ -45,7 +45,7 @@ final class SinkRunner implements Runnable {
     private volatile boolean running = true;
 
     private Aeron aeron;
-    private AeronArchive archive;
+    private volatile AeronArchive archive; // closed from a test with closeArchive()
     private ClusterLogReader reader;
     private StateMachineReplica replica;
     private BatchBuilder builder;
@@ -88,12 +88,7 @@ final class SinkRunner implements Runnable {
                     .errorHandler(LeaseClient.LOG_ERRORS)); // never Aeron's default, which exits the JVM
             lease = new LeaseClient(aeron, exporter.ingressEndpoints(), exporter.egressHost());
             renewalLease = new LeaseClient(aeron, exporter.ingressEndpoints(), exporter.egressHost());
-            archive = AeronArchive.connect(new AeronArchive.Context()
-                    .aeron(aeron)
-                    .controlRequestChannel(exporter.archiveControlChannel())
-                    .controlRequestStreamId(AeronArchive.Configuration.localControlStreamId())
-                    .controlResponseChannel(exporter.archiveControlChannel()));
-            reader = new ClusterLogReader(aeron, archive, exporter.clusterDir(), streamBase);
+            connectArchive();
             builder = new BatchBuilder(
                     config.name(), context.mode() == io.radiusward.export.StorageMode.SESSIONS_AND_EVENTS);
             renewals = new Thread(this::renewLoop, "exporter-" + config.name() + "-lease");
@@ -101,6 +96,9 @@ final class SinkRunner implements Runnable {
             renewals.start();
             while (running) {
                 try {
+                    if (archive == null) {
+                        connectArchive();
+                    }
                     if (owner && leaseLost) {
                         LOG.warn("sink {}: lease lost; another member exports it now", config.name());
                         loseLease();
@@ -132,6 +130,16 @@ final class SinkRunner implements Runnable {
                     status.error(e.toString());
                     LOG.error("sink {} failed, retrying in {} ms: {}", config.name(), backoffMs, e.toString());
                     closeSink();
+                    if (archive != null && archive.state() != AeronArchive.State.CONNECTED) {
+                        // this member cannot read the log any more: another one may export while it connects again
+                        LOG.warn(
+                                "sink {}: connection to the archive lost; stepping back to connect again",
+                                config.name());
+                        loseLease();
+                        CloseHelper.quietCloseAll(reader, archive);
+                        reader = null;
+                        archive = null;
+                    }
                     sleepMs(backoffMs);
                     backoffMs = Math.min(backoffMs * 2, 30_000);
                 }
@@ -145,6 +153,27 @@ final class SinkRunner implements Runnable {
             loseLease();
             closeSink();
             CloseHelper.quietCloseAll(lease, renewalLease, reader, archive, aeron);
+        }
+    }
+
+    /**
+     * Connects to the member's archive, through which the log is read. A lost connection (the archive closed the
+     * control session) leaves the client closed for good, so the export loop connects again with a new one.
+     */
+    private void connectArchive() {
+        archive = AeronArchive.connect(new AeronArchive.Context()
+                .aeron(aeron)
+                .controlRequestChannel(exporter.archiveControlChannel())
+                .controlRequestStreamId(AeronArchive.Configuration.localControlStreamId())
+                .controlResponseChannel(exporter.archiveControlChannel()));
+        reader = new ClusterLogReader(aeron, archive, exporter.clusterDir(), streamBase);
+    }
+
+    /** For tests: closes the archive client, as a lost connection to the archive leaves it. */
+    void closeArchive() {
+        AeronArchive a = archive;
+        if (a != null) {
+            a.close();
         }
     }
 
