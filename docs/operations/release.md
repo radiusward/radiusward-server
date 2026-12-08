@@ -81,6 +81,9 @@ credentials: `DOCKER_CONFIG=$(mktemp -d) docker pull ghcr.io/radiusward/radiuswa
 
 1. `main` is green (ci, the latest nightly linux-tests).
 2. Update `docs/plans/roadmap.md` if needed; the release notes are generated from the commits.
+   After the release (not before: the tag must exist), move the version in `README.md` (the latest release, the image,
+   the chart, the BOM) and `deploy/aws/terraform/README.md` (`?ref=`), and in the website's release setting and
+   commands, whose quickstart is run again against the new image.
 3. Tag and push (the version in the poms is set from the tag during the build):
 
    ```bash
