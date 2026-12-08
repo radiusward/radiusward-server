@@ -119,7 +119,20 @@ class IdleExpiryIT {
                 System.out.println("idle expiry: " + active + " sessions still active");
             } while (active > 0 && System.nanoTime() < deadline);
             assertThat(active).as("every session closed by the idle timeout").isZero();
+            // the export lag counts up to the last accounting entry, and the sweeps' closures come after it: wait for
+            // PostgreSQL itself (in Compose, 47,000 closures were still on their way when the lag already read 0)
             cluster.awaitExportCaughtUp("pg", Duration.ofMinutes(5));
+            long closed = 0;
+            long pgDeadline = System.nanoTime() + Duration.ofMinutes(3).toNanos();
+            while (System.nanoTime() < pgDeadline) {
+                closed = Long.parseLong(
+                        cluster.psql("SELECT count(*) FROM accounting_session WHERE stopped_at IS NOT NULL"));
+                if (closed == SESSIONS) {
+                    break;
+                }
+                System.out.println("idle expiry: " + closed + " sessions closed in PostgreSQL");
+                ContainerCluster.sleep(5_000);
+            }
             running.set(false);
             sampler.join();
 
@@ -140,10 +153,7 @@ class IdleExpiryIT {
             assertThat(Integer.parseInt(state.get("stateVersionActive")))
                     .as("state version 9: the bounded sweep (ADR 0072)")
                     .isGreaterThanOrEqualTo(9);
-            assertThat(Long.parseLong(
-                            cluster.psql("SELECT count(*) FROM accounting_session WHERE stopped_at IS NOT NULL")))
-                    .as("every session exported as closed")
-                    .isEqualTo(SESSIONS);
+            assertThat(closed).as("every session exported as closed").isEqualTo(SESSIONS);
         }
     }
 }
