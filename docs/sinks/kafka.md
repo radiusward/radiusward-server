@@ -104,7 +104,9 @@ raises it, and `kafka.compression.type` (`zstd`, `lz4`, `snappy`, `gzip`) compre
 **Topics:** with `create.topics = true` the sink creates the topics it writes to that do not exist yet, on every
 start: `radiusward.sessions` and `radiusward.checkpoints` compacted, the checkpoint topic with one partition, the
 events topic only with `mode = sessions+events`. Existing topics are left as they are. Without it the topics must
-exist, and a missing checkpoint topic stops the sink with a message saying so.
+exist, and a missing checkpoint topic stops the sink with a message saying so. A topic created just before the sink
+starts may take a moment to show in a broker's metadata: the sink waits up to 5 seconds for it before calling it
+missing.
 
 **Without transactions** (`transactions = false`): the sink keeps no position of its own and resumes from the
 cluster's checkpoint, so after a crash or a lease handover the last batches can arrive again. A batch counts as written once

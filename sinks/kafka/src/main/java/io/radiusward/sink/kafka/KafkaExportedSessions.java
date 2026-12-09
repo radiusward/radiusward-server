@@ -47,7 +47,7 @@ final class KafkaExportedSessions implements ExportedSessions {
         p.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
         p.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
         try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(p)) {
-            var info = consumer.partitionsFor(topic, TIMEOUT);
+            var info = KafkaSink.partitions(consumer, topic, KafkaSink.TOPIC_APPEARS);
             if (info == null || info.isEmpty()) {
                 throw new IllegalStateException("topic " + topic + " does not exist");
             }
