@@ -42,4 +42,19 @@ class TopicMetadataTest {
                 .isEmpty();
         assertThat(Duration.ofNanos(System.nanoTime() - start)).isGreaterThanOrEqualTo(Duration.ofMillis(300));
     }
+
+    @Test
+    void anInterruptedWaitEndsAtOnceAndKeepsTheInterrupt() {
+        MockConsumer<String, String> consumer = new MockConsumer<>("earliest");
+        Thread.currentThread().interrupt();
+        try {
+            long start = System.nanoTime();
+            assertThat(KafkaSink.partitions(consumer, "missing", Duration.ofSeconds(5)))
+                    .isEmpty();
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(1));
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted(); // clear it for the next test
+        }
+    }
 }
