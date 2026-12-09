@@ -14,9 +14,22 @@ import org.junit.jupiter.api.Test;
 /** The listener plays the NAS; a RadiusClient plays the RADIUS server that sends CoA and Disconnect. */
 class CoaListenerTest {
 
+    /**
+     * A server whose requests are answered: one attempt, with time to spare for a listener thread that has only just
+     * started (300 ms was missed on a busy machine).
+     */
     private static RadiusClient server(CoaListener nas, String secret) {
+        return client(nas, secret, Duration.ofSeconds(2));
+    }
+
+    /** A server whose requests are meant to go unanswered: no need to wait long for the silence. */
+    private static RadiusClient unanswered(CoaListener nas, String secret) {
+        return client(nas, secret, Duration.ofMillis(300));
+    }
+
+    private static RadiusClient client(CoaListener nas, String secret, Duration timeout) {
         return RadiusClient.udp("127.0.0.1", nas.port(), secret)
-                .timeout(Duration.ofMillis(300))
+                .timeout(timeout)
                 .retries(0);
     }
 
@@ -70,7 +83,7 @@ class CoaListenerTest {
     @Test
     void requestsWithAnotherSecretOrCodeAreNeitherKeptNorAnswered() throws Exception {
         try (CoaListener nas = CoaListener.bind(0, "testing123");
-                RadiusClient wrong = server(nas, "another")) {
+                RadiusClient wrong = unanswered(nas, "another")) {
             assertThat(wrong.send(PacketBuilder.request(RadiusCode.DISCONNECT_REQUEST, 1)
                             .attribute(1, "a")))
                     .isEmpty();

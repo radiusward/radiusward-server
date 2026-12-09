@@ -103,7 +103,7 @@ class EapAuthenticatorTest extends HandlerFixture {
     void eapRoundsAndConversationsAreBounded() throws Exception {
         main.user("alice", List.of(item("Cleartext-Password", ":=", "arctangent")), List.of());
         chapStores.put("main", true);
-        eapConfig = new EapConfig(List.of("md5"), EapConfig.DEFAULT.timeout(), 1, 1, null);
+        eapConfig = EapConfig.basic(List.of("md5"), EapConfig.DEFAULT.timeout(), 1, 1, null);
         StoreAccessHandler h = handler(chapStores, Map.of());
         assertThat(handle(h, eapRequest(identity(1, "alice"), null))).isEqualTo(AccessHandler.CHALLENGE);
         EapPacket challenge = replyEap();
@@ -121,7 +121,7 @@ class EapAuthenticatorTest extends HandlerFixture {
     void anEapMethodThatCannotStartIsARejectNotACrash() {
         // EapConfig.from refuses PEAP without auth.eap.tls.certificate; made directly, the check is bypassed
         main.user("alice", List.of(item("Cleartext-Password", ":=", "arctangent")), List.of());
-        eapConfig = new EapConfig(List.of("peap"), EapConfig.DEFAULT.timeout(), 10, 50, null);
+        eapConfig = EapConfig.basic(List.of("peap"), EapConfig.DEFAULT.timeout(), 10, 50, null);
         StoreAccessHandler h = handler();
         assertThat(handle(h, eapRequest(identity(1, "alice"), null))).isEqualTo(AccessHandler.REJECT);
         assertThat(replyEap().code()).isEqualTo(EapPacket.CODE_FAILURE);

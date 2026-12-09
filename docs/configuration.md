@@ -255,7 +255,7 @@ Users of some realms are authenticated by other RADIUS servers ([ADR 0037](adr/0
 | `proxy.discovery.ttl` / `proxy.discovery.negative.ttl` | `1h` / `5m` | how long a lookup, or a failed or empty one, is kept |
 | `proxy.discovery.dns.server` | the system's | `host:port` of the DNS server to ask |
 | `proxy.discovery.secret` | `radsec` | the secret over TLS |
-| `proxy.timeout` / `proxy.retries` | `3s` / `2` | wait for an answer, then send again; afterwards the NAS gets none and asks again |
+| `proxy.timeout` / `proxy.retries` | `3s` / `2` | wait for an answer, then send again (0 to 10 times); afterwards the NAS gets none and asks again |
 | `proxy.dead.after` | `30s` | a home server without any answer for this long while requests wait is skipped |
 | `proxy.status.interval` | `10s` | Status-Server probes to every home server; an answer brings a dead one back |
 | `proxy.pending` | `1024` | proxied requests in flight |

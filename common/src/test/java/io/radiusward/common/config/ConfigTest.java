@@ -204,4 +204,12 @@ class ConfigTest {
         assertThat(config.namesWhere("nas", "tcp")).containsExactly("branch", "core");
         assertThat(config.namesWhere("nas.", "dtls")).isEmpty();
     }
+
+    @Test
+    void anOptionalPathIsNullWhenUnsetOrBlank() {
+        Config config = Config.of(Map.of("ca", " /etc/radiusward/ca.pem ", "blank", " "));
+        assertThat(config.optionalPath("ca")).isEqualTo(Path.of("/etc/radiusward/ca.pem"));
+        assertThat(config.optionalPath("blank")).isNull();
+        assertThat(config.optionalPath("missing")).isNull();
+    }
 }

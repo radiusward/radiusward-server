@@ -48,48 +48,51 @@ record EapConfig(
         byte[] pwdServerId,
         SimConfig sim) {
 
-    EapConfig(
-            List<String> methods,
-            Duration timeout,
-            int conversations,
-            int maxRounds,
-            EapTlsConfig tls,
-            List<Integer> peapInner,
-            Peap.Binding peapBinding,
-            boolean peapClientCertificate,
-            List<Integer> ttlsInner,
-            List<Integer> teapInner,
-            byte[] teapAuthorityId,
-            List<Integer> teapIdentity,
-            byte[] pwdServerId) {
-        this(
+    static final List<Integer> DEFAULT_TTLS_INNER = List.of(InnerEap.MS_CHAP_V2, InnerEap.GTC, InnerEap.MD5);
+    static final List<Integer> DEFAULT_TEAP_INNER = List.of(InnerEap.MS_CHAP_V2, InnerEap.GTC, InnerEap.MD5);
+    static final byte[] DEFAULT_AUTHORITY_ID = "radiusward".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+
+    /** The given methods and limits, every method's settings at their defaults (as without any auth.eap.* key). */
+    static EapConfig basic(List<String> methods, Duration timeout, int conversations, int maxRounds, EapTlsConfig tls) {
+        return new EapConfig(
                 methods,
                 timeout,
                 conversations,
                 maxRounds,
                 tls,
-                peapInner,
-                peapBinding,
-                peapClientCertificate,
+                List.of(Peap.MS_CHAP_V2),
+                Peap.Binding.OPTIONAL,
+                false,
+                DEFAULT_TTLS_INNER,
+                DEFAULT_TEAP_INNER,
+                DEFAULT_AUTHORITY_ID,
+                List.of(),
+                DEFAULT_AUTHORITY_ID,
+                SimConfig.DEFAULT);
+    }
+
+    /** The same with PEAP's inner methods, crypto-binding and client certificate. */
+    EapConfig withPeap(List<Integer> inner, Peap.Binding binding, boolean clientCertificate) {
+        return new EapConfig(
+                methods,
+                timeout,
+                conversations,
+                maxRounds,
+                tls,
+                inner,
+                binding,
+                clientCertificate,
                 ttlsInner,
                 teapInner,
                 teapAuthorityId,
                 teapIdentity,
                 pwdServerId,
-                SimConfig.DEFAULT);
+                sim);
     }
 
-    EapConfig(
-            List<String> methods,
-            Duration timeout,
-            int conversations,
-            int maxRounds,
-            EapTlsConfig tls,
-            List<Integer> peapInner,
-            Peap.Binding peapBinding,
-            boolean peapClientCertificate,
-            List<Integer> ttlsInner) {
-        this(
+    /** The same with TEAP's inner methods. */
+    EapConfig withTeapInner(List<Integer> inner) {
+        return new EapConfig(
                 methods,
                 timeout,
                 conversations,
@@ -99,35 +102,16 @@ record EapConfig(
                 peapBinding,
                 peapClientCertificate,
                 ttlsInner,
-                DEFAULT_TEAP_INNER,
-                DEFAULT_AUTHORITY_ID,
-                List.of(),
-                DEFAULT_AUTHORITY_ID);
+                inner,
+                teapAuthorityId,
+                teapIdentity,
+                pwdServerId,
+                sim);
     }
-
-    static final List<Integer> DEFAULT_TEAP_INNER = List.of(InnerEap.MS_CHAP_V2, InnerEap.GTC, InnerEap.MD5);
-    static final byte[] DEFAULT_AUTHORITY_ID = "radiusward".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-
-    EapConfig(List<String> methods, Duration timeout, int conversations, int maxRounds, EapTlsConfig tls) {
-        this(methods, timeout, conversations, maxRounds, tls, List.of(Peap.MS_CHAP_V2), Peap.Binding.OPTIONAL);
-    }
-
-    EapConfig(
-            List<String> methods,
-            Duration timeout,
-            int conversations,
-            int maxRounds,
-            EapTlsConfig tls,
-            List<Integer> peapInner,
-            Peap.Binding peapBinding) {
-        this(methods, timeout, conversations, maxRounds, tls, peapInner, peapBinding, false, DEFAULT_TTLS_INNER);
-    }
-
-    static final List<Integer> DEFAULT_TTLS_INNER = List.of(InnerEap.MS_CHAP_V2, InnerEap.GTC, InnerEap.MD5);
 
     static final List<String> KNOWN = List.of("md5", "tls", "peap", "ttls", "teap", "pwd", "sim", "aka", "aka-prime");
 
-    static final EapConfig DEFAULT = new EapConfig(List.of("md5"), Duration.ofSeconds(30), 10_000, 50, null);
+    static final EapConfig DEFAULT = basic(List.of("md5"), Duration.ofSeconds(30), 10_000, 50, null);
 
     static EapConfig from(Config config) {
         List<String> methods = config.choices("auth.eap.methods", List.of("md5"), KNOWN.toArray(String[]::new));
@@ -188,16 +172,8 @@ record EapConfig(
         if (teapIdentity.size() > 2 || teapIdentity.stream().distinct().count() != teapIdentity.size()) {
             throw new ConfigException("auth.eap.teap.identity: user, machine, or both once each");
         }
-        byte[] pwdServerId =
-                config.string("auth.eap.pwd.server.id", "radiusward").getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        if (pwdServerId.length == 0 || pwdServerId.length > 253) {
-            throw new ConfigException("auth.eap.pwd.server.id: 1 to 253 bytes");
-        }
-        byte[] authorityId = config.string("auth.eap.teap.authority.id", "radiusward")
-                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        if (authorityId.length == 0 || authorityId.length > 255) {
-            throw new ConfigException("auth.eap.teap.authority.id: 1 to 255 bytes");
-        }
+        byte[] pwdServerId = identity(config, "auth.eap.pwd.server.id", 253);
+        byte[] authorityId = identity(config, "auth.eap.teap.authority.id", 255);
         return new EapConfig(
                 List.copyOf(methods),
                 config.duration("auth.eap.timeout", Duration.ofSeconds(30)),
@@ -281,5 +257,14 @@ record EapConfig(
         if (needed && !ca) {
             throw new ConfigException(what + " needs auth.eap.tls.ca, the CAs of client certificates");
         }
+    }
+
+    /** A server identity sent in a packet's length-limited field: 1 to {@code max} bytes of UTF-8, radiusward by default. */
+    private static byte[] identity(Config config, String key, int max) {
+        byte[] id = config.string(key, "radiusward").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if (id.length == 0 || id.length > max) {
+            throw new ConfigException(key + ": 1 to " + max + " bytes");
+        }
+        return id;
     }
 }

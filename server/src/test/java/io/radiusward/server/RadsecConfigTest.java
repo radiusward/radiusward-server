@@ -192,4 +192,45 @@ class RadsecConfigTest {
         assertThat(withTls.tcp()).isTrue();
         assertThat(withTls.plain().clients()).containsExactly("plain");
     }
+
+    @Test
+    void plainTcpAndDtlsAreReadWithoutCertificates() {
+        assertThat(RadsecConfig.plain(Config.of(Map.of()))).isSameAs(RadsecConfig.Plain.DISABLED);
+        RadsecConfig.Plain plain = RadsecConfig.plain(Config.of(Map.of(
+                "radius.tcp.enabled", "true",
+                "radius.tcp.acct.port", "11813",
+                "nas.edge.tcp", "true",
+                "nas.core.tcp", "false")));
+        assertThat(plain.clients()).containsExactly("edge");
+        assertThat(plain.authPort()).isEqualTo(1812);
+        assertThat(plain.accountingPort()).isEqualTo(11813);
+        assertThatThrownBy(() -> RadsecConfig.plain(Config.of(Map.of("radius.tcp.enabled", "true"))))
+                .hasMessageContaining("set nas.<name>.tcp = true");
+
+        RadsecConfig.Dtls dtls = RadsecConfig.dtls(Config.of(Map.of(
+                "nas.ap.dtls", "true",
+                "nas.ap.dtls.identity", "ap.corp.test",
+                "radsec.dtls.retransmit", "500ms")));
+        assertThat(dtls.clients()).containsOnlyKeys("ap");
+        assertThat(dtls.clients().get("ap").identity()).isEqualTo("ap.corp.test");
+        assertThat(new String(dtls.clients().get("ap").secret(), StandardCharsets.UTF_8))
+                .isEqualTo("radius/dtls");
+        assertThat(dtls.retransmit()).isEqualTo(Duration.ofMillis(500));
+        assertThatThrownBy(() ->
+                        RadsecConfig.dtls(Config.of(Map.of("nas.ap.dtls", "true", "radsec.dtls.retransmit", "0s"))))
+                .hasMessageContaining("radsec.dtls.retransmit: expected more than zero");
+        assertThatThrownBy(() -> RadsecConfig.dtls(Config.of(Map.of())))
+                .hasMessageContaining("set nas.<name>.dtls = true");
+    }
+
+    @Test
+    void plainTcpAloneNeedsNoCertificate() {
+        RadsecConfig c =
+                RadsecConfig.from(Config.of(Map.of("radius.tcp.enabled", "true", "nas.edge.tcp", "true")), "127.0.0.1");
+        assertThat(c.enabled()).isTrue();
+        assertThat(c.credentials()).isNull();
+        assertThat(c.versions()).isEmpty();
+        assertThat(c.plain().clients()).containsExactly("edge");
+        assertThat(RadsecConfig.from(Config.of(Map.of()), "127.0.0.1")).isSameAs(RadsecConfig.DISABLED);
+    }
 }

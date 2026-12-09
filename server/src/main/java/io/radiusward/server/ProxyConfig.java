@@ -179,46 +179,80 @@ public record ProxyConfig(
                 new Discovery(null, Duration.ofHours(1), Duration.ofMinutes(5), null, null, null, null);
     }
 
+    /** Looks a home server's host name up; tests pass their own instead of the system's DNS. */
+    @FunctionalInterface
+    interface Resolver {
+        InetAddress resolve(String host) throws UnknownHostException;
+    }
+
     public static ProxyConfig from(Config config) {
+        return from(config, InetAddress::getByName);
+    }
+
+    static ProxyConfig from(Config config, Resolver resolver) {
         if (!config.bool("proxy.enabled", false)) {
             return DISABLED;
         }
         Map<String, Home> homes = new TreeMap<>();
         for (String id : config.names("home")) {
-            homes.put(id, home(config, id));
+            homes.put(id, home(config, id, resolver));
         }
+        Map<String, Pool> pools = pools(config, homes.keySet());
+        List<Realm> realms = realms(config, pools.keySet());
+        boolean anyDiscovery = realms.stream().anyMatch(Realm::discover);
+        return new ProxyConfig(
+                true,
+                config.duration("proxy.timeout", Duration.ofSeconds(3)),
+                config.integer("proxy.retries", 2, 0, 10),
+                config.duration("proxy.dead.after", Duration.ofSeconds(30)),
+                config.duration("proxy.status.interval", Duration.ofSeconds(10)),
+                config.atLeast("proxy.pending", 1024, 1),
+                realms,
+                pools,
+                Map.copyOf(homes),
+                anyDiscovery ? discovery(config) : Discovery.OFF,
+                config.bool("proxy.require.message-authenticator", true),
+                config.port("proxy.coa.port", 3799),
+                config.bool("proxy.inner", false));
+    }
+
+    /** The pools ({@code pool.<id>.*}), each of home servers among {@code homes}. */
+    static Map<String, Pool> pools(Config config, java.util.Set<String> homes) {
         Map<String, Pool> pools = new TreeMap<>();
         for (String id : config.names("pool")) {
             String prefix = "pool." + id + ".";
-            List<String> servers = config.list(prefix + "servers").stream()
-                    .map(String::trim)
-                    .filter(s -> !s.isEmpty())
-                    .toList();
+            List<String> servers = config.list(prefix + "servers");
             if (servers.isEmpty()) {
                 throw new ConfigException(prefix + "servers: at least one home server");
             }
             for (String s : servers) {
-                if (!homes.containsKey(s)) {
+                if (!homes.contains(s)) {
                     throw new ConfigException(prefix + "servers: no home." + s + ".*");
                 }
             }
             String type = config.choice(prefix + "type", "failover", "failover", "load-balance");
             pools.put(id, new Pool(id, servers, type.equals("load-balance")));
         }
+        return Map.copyOf(pools);
+    }
+
+    /**
+     * The proxied realms ({@code realm.<id>.*}), each with a pool among {@code pools} or discovered; sorted by name,
+     * {@code *} last.
+     */
+    static List<Realm> realms(Config config, java.util.Set<String> pools) {
         List<Realm> realms = new ArrayList<>();
-        boolean anyDiscovery = false;
         for (String id : config.names("realm")) {
             String prefix = "realm." + id + ".";
             String name = config.string(prefix + "name", id).trim().toLowerCase(Locale.ROOT);
             boolean discover = config.bool(prefix + "discover", false);
             String pool = config.string(prefix + "pool", "").trim();
-            if (!discover && !pools.containsKey(pool)) {
+            if (!discover && !pools.contains(pool)) {
                 throw new ConfigException(prefix + "pool: no pool." + pool + ".* (or set " + prefix + "discover)");
             }
             if (discover && name.equals("*")) {
                 throw new ConfigException(prefix + "discover: needs a realm name, not *");
             }
-            anyDiscovery |= discover;
             realms.add(new Realm(
                     name,
                     name.getBytes(StandardCharsets.UTF_8),
@@ -232,24 +266,10 @@ public record ProxyConfig(
         }
         realms.sort((a, b) ->
                 a.name().equals("*") ? 1 : b.name().equals("*") ? -1 : a.name().compareTo(b.name()));
-        int pending = config.atLeast("proxy.pending", 1024, 1);
-        return new ProxyConfig(
-                true,
-                config.duration("proxy.timeout", Duration.ofSeconds(3)),
-                config.integer("proxy.retries", 2),
-                config.duration("proxy.dead.after", Duration.ofSeconds(30)),
-                config.duration("proxy.status.interval", Duration.ofSeconds(10)),
-                pending,
-                List.copyOf(realms),
-                Map.copyOf(pools),
-                Map.copyOf(homes),
-                anyDiscovery ? discovery(config) : Discovery.OFF,
-                config.bool("proxy.require.message-authenticator", true),
-                config.port("proxy.coa.port", 3799),
-                config.bool("proxy.inner", false));
+        return List.copyOf(realms);
     }
 
-    private static Home home(Config config, String id) {
+    static Home home(Config config, String id, Resolver resolver) {
         String prefix = "home." + id + ".";
         Transport transport = switch (config.choice(prefix + "transport", "udp", "udp", "tls", "tcp", "dtls")) {
             case "tls" -> Transport.TLS;
@@ -280,7 +300,7 @@ public record ProxyConfig(
         }
         InetAddress resolved;
         try {
-            resolved = InetAddress.getByName(host);
+            resolved = resolver.resolve(host);
         } catch (UnknownHostException e) {
             throw new ConfigException(prefix + "address: unknown host " + host, e);
         }
@@ -295,9 +315,9 @@ public record ProxyConfig(
                 port,
                 secret.getBytes(StandardCharsets.UTF_8),
                 tls,
-                path(config, prefix + "tls.certificate"),
-                path(config, prefix + "tls.key"),
-                path(config, prefix + "tls.ca"),
+                config.optionalPath(prefix + "tls.certificate"),
+                config.optionalPath(prefix + "tls.key"),
+                config.optionalPath(prefix + "tls.ca"),
                 name.isEmpty() ? null : name,
                 coa(config, prefix, transport != Transport.UDP),
                 transport);
@@ -321,16 +341,11 @@ public record ProxyConfig(
                 dns.isEmpty() ? null : dns,
                 config.duration("proxy.discovery.ttl", Duration.ofHours(1)),
                 config.duration("proxy.discovery.negative.ttl", Duration.ofMinutes(5)),
-                path(config, "proxy.discovery.tls.certificate"),
-                path(config, "proxy.discovery.tls.key"),
+                config.optionalPath("proxy.discovery.tls.certificate"),
+                config.optionalPath("proxy.discovery.tls.key"),
                 Path.of(ca),
                 config.string("proxy.discovery.secret", RadsecConfig.DEFAULT_SECRET)
                         .getBytes(StandardCharsets.UTF_8));
-    }
-
-    private static Path path(Config config, String key) {
-        String value = config.string(key, "").trim();
-        return value.isEmpty() ? null : Path.of(value);
     }
 
     /**
