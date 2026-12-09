@@ -1,6 +1,6 @@
 # Kafka sink
 
-**Status: done** ([ADR 0069](../adr/0069-kafka-sink.md), [plan](../plans/kafka-sink.md)); in the release after 0.1.0.
+**Status: done** ([ADR 0069](../adr/0069-kafka-sink.md), [plan](../plans/kafka-sink.md)); released in 0.2.0.
 The sink is a plug-in, not part of the image: each release attaches it as a zip to unpack into the plug-in directory,
 and the Helm chart installs it with `node.export.kafka.enabled`. A nightly fault-injection test kills the member that
 exports to Kafka under load and checks that every acknowledged session is in Kafka.

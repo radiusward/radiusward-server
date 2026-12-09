@@ -13,7 +13,7 @@ not applied it in AWS. Review instance sizes, subnets and security groups before
 
 ```hcl
 module "radiusward" {
-  source             = "github.com/radiusward/radiusward-server//deploy/aws/terraform?ref=v0.1.0"
+  source             = "github.com/radiusward/radiusward-server//deploy/aws/terraform?ref=v0.3.0"
   vpc_id             = "vpc-0123456789abcdef0"
   vpc_cidr           = "10.0.0.0/16"
   member_subnet_ids  = ["subnet-a", "subnet-b", "subnet-c"]   # private, three zones: member i in subnet i

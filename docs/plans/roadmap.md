@@ -12,8 +12,9 @@
 | **E** | radiusward as a library for development and tests: `radiusward-embedded` (one member, one RADIUS server in the developer's JVM), JUnit 5 extension, test client, BOM; every module on Maven Central under `io.radiusward` | GitHub Packages, then Maven Central | ✅ E1–E6 done: `0.1.0` published 2026-11-30 ([plan](embedded.md), [ADR 0068](../adr/0068-embedded-radiusward-and-maven-central.md)); E7, Maven Central, waits for the domain, a Central Portal account and a signing key |
 | **T** | TACACS+ for device administration: authentication, command authorization, accounting through the cluster; over TLS 1.3 | local, Docker, Kubernetes | next: designed and decided ([plan](tacacs-plus.md), [ADR 0070](../adr/0070-tacacs-plus.md)) |
 
-**Releases:** `0.1.0-rc.1` (2026-11-11), `0.1.0-rc.2` (2026-11-20), `0.1.0` (2026-11-30): the container image, the
-Helm chart, `radiusward.jar` and the libraries for developers
+**Releases:** `0.1.0-rc.1` (2026-11-11), `0.1.0-rc.2` (2026-11-20), `0.1.0` (2026-11-30), `0.2.0` (2026-12-05, the
+Kafka sink), `0.3.0` (2026-12-08, the bounded sweep and less allocation in the RADIUS servers, EAP and the exporter):
+the container image, the Helm chart, `radiusward.jar` and the libraries for developers
 ([releases](https://github.com/radiusward/radiusward-server/releases), [release.md](../operations/release.md)).
 
 Alongside the phases: benchmarks, weekly on GitHub and on demand on AWS ([plan](benchmarks.md),
