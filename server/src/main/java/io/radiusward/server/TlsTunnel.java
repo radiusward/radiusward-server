@@ -4,6 +4,7 @@
  */
 package io.radiusward.server;
 
+import io.radiusward.eap.EapTlsFormat;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
@@ -24,13 +25,13 @@ abstract class TlsTunnel implements EapMethod {
 
     private static final Logger LOG = LogManager.getLogger(TlsTunnel.class);
 
-    static final int FLAG_LENGTH = 0x80;
-    static final int FLAG_MORE = 0x40;
-    static final int FLAG_START = 0x20;
+    static final int FLAG_LENGTH = EapTlsFormat.FLAG_LENGTH;
+    static final int FLAG_MORE = EapTlsFormat.FLAG_MORE;
+    static final int FLAG_START = EapTlsFormat.FLAG_START;
     /** PEAP, TTLS and TEAP carry their version in the low three flag bits; EAP-TLS keeps them reserved. */
     static final int VERSION_BITS = 0x07;
     /** TEAP (RFC 7170 §4.1): an Outer TLV Length field follows, and Outer TLVs follow the TLS data. */
-    static final int FLAG_OUTER_TLVS = 0x10;
+    static final int FLAG_OUTER_TLVS = EapTlsFormat.FLAG_OUTER_TLVS;
 
     final EapTlsConfig config;
     private SSLEngine engine;
@@ -63,9 +64,6 @@ abstract class TlsTunnel implements EapMethod {
     int version() {
         return -1;
     }
-
-    /** The TLS 1.2 exporter label of the method's keys. */
-    abstract String keyLabel();
 
     /**
      * The handshake just completed. Returns application data to send right away (e.g. TLS 1.3's commitment message or
@@ -282,7 +280,7 @@ abstract class TlsTunnel implements EapMethod {
         try {
             drive(message, out, application);
             if (!wasFinished && finished) {
-                boolean tls13 = engine.getSession().getProtocol().equals(TlsCredentials.TLS13);
+                boolean tls13 = engine.getSession().getProtocol().equals(EapTlsFormat.TLS13);
                 boolean resumed = resumed();
                 if (resumed) {
                     config.context().resumed();
@@ -459,13 +457,9 @@ abstract class TlsTunnel implements EapMethod {
         }
     }
 
-    /** RFC 5216 (TLS 1.2: the method's label, no context) or RFC 9190 / RFC 9427 (TLS 1.3: the EAP type). */
+    /** The MSK as the peer derives it ({@link EapTlsFormat#msk}). */
     private void keys() throws SSLException {
-        ExtendedSSLSession session = (ExtendedSSLSession) engine.getSession();
-        byte[] material = session.getProtocol().equals(TlsCredentials.TLS13)
-                ? session.exportKeyingMaterialData("EXPORTER_EAP_TLS_Key_Material", new byte[] {(byte) type()}, 128)
-                : session.exportKeyingMaterialData(keyLabel(), null, 128);
-        msk = Arrays.copyOf(material, 64);
+        msk = EapTlsFormat.msk((ExtendedSSLSession) engine.getSession(), type());
         finished = true;
     }
 

@@ -69,11 +69,6 @@ final class Ttls extends TlsTunnel {
     }
 
     @Override
-    String keyLabel() {
-        return "ttls keying material";
-    }
-
-    @Override
     public String innerIdentity() {
         return authenticated;
     }

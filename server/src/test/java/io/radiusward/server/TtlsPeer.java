@@ -4,6 +4,7 @@
  */
 package io.radiusward.server;
 
+import io.radiusward.eap.EapTlsPeer;
 import io.radiusward.eap.MsChap;
 import io.radiusward.radius.codec.attributes.Ietf;
 import io.radiusward.radius.codec.attributes.Microsoft;
@@ -23,7 +24,7 @@ final class TtlsPeer implements UnaryOperator<byte[]> {
     private final String password;
     private final boolean msChapV2;
     private final boolean wrongChallenge;
-    EapTlsClient client;
+    EapTlsPeer client;
     byte[] challengeHash;
     byte[] ntResponse;
     boolean serverProved;

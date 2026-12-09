@@ -4,6 +4,7 @@
  */
 package io.radiusward.client;
 
+import io.radiusward.eap.EapTlsPeer;
 import io.radiusward.eap.MsChap;
 import io.radiusward.eap.TtlsAvp;
 import io.radiusward.radius.codec.attributes.Ietf;
@@ -22,11 +23,11 @@ import javax.net.ssl.SSLException;
 final class TtlsInner implements UnaryOperator<byte[]> {
 
     private final EapLogin login;
-    private final Supplier<TlsPeer> tls;
+    private final Supplier<EapTlsPeer> tls;
     private byte[] challengeHash;
     private byte[] ntResponse;
 
-    TtlsInner(EapLogin login, Supplier<TlsPeer> tls) {
+    TtlsInner(EapLogin login, Supplier<EapTlsPeer> tls) {
         this.login = login;
         this.tls = tls;
     }

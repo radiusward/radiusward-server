@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.radiusward.common.config.Config;
 import io.radiusward.eap.EapPacket;
+import io.radiusward.eap.EapTlsPeer;
 import io.radiusward.server.EapMethod.Credentials;
 import io.radiusward.server.EapMethod.Step;
 import io.radiusward.testing.TestPki;
@@ -45,7 +46,7 @@ class TeapTest {
     /** Rewrites each message of the peer's TLS client (its EAP-TEAP type data) before the server gets it. */
     private UnaryOperator<byte[]> tamper = a -> a;
 
-    private EapTlsClient client;
+    private EapTlsPeer client;
     private byte[] lastAnswer;
 
     private static byte[] concat(byte[]... parts) {
@@ -147,7 +148,7 @@ class TeapTest {
 
     /** A whole conversation up to the server's last step: success, failure, or a wait for a retransmission. */
     private Step converse(Teap teap, String protocol, TeapPeer peer) throws Exception {
-        client = new EapTlsClient(TestPki.clientContext(null, pki.ca), protocol, 1024, peer);
+        client = new EapTlsPeer(TestPki.clientContext(null, pki.ca), "radius.test", 0, protocol, 1024, peer, 0);
         peer.client = client;
         return proceed(teap, teap.start(1, credentials));
     }

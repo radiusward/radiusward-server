@@ -5,6 +5,7 @@
 package io.radiusward.client;
 
 import io.radiusward.eap.EapPacket;
+import io.radiusward.eap.EapTlsPeer;
 import io.radiusward.eap.TeapKeys;
 import io.radiusward.eap.TeapTlv;
 import java.nio.charset.StandardCharsets;
@@ -22,11 +23,11 @@ import javax.net.ssl.SSLException;
 final class TeapInner implements UnaryOperator<byte[]> {
 
     private final EapLogin login;
-    private final Supplier<TlsPeer> tls;
+    private final Supplier<EapTlsPeer> tls;
     private TeapKeys keys;
     private byte[] simck;
 
-    TeapInner(EapLogin login, Supplier<TlsPeer> tls) {
+    TeapInner(EapLogin login, Supplier<EapTlsPeer> tls) {
         this.login = login;
         this.tls = tls;
     }

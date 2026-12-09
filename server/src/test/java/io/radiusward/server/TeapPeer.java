@@ -5,6 +5,7 @@
 package io.radiusward.server;
 
 import io.radiusward.eap.EapPacket;
+import io.radiusward.eap.EapTlsPeer;
 import io.radiusward.eap.TeapKeys;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -25,7 +26,7 @@ final class TeapPeer implements UnaryOperator<byte[]> {
 
     private final String user;
     private final String password;
-    EapTlsClient client;
+    EapTlsPeer client;
     /** The server's Outer TLVs of its Start (the default Authority-ID). */
     byte[] serverOuterTlvs = Teap.tlv(Teap.TLV_AUTHORITY_ID, EapConfig.DEFAULT_AUTHORITY_ID);
     /** The Outer TLVs of the peer's first message, for the Compound MAC. */

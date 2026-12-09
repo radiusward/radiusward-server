@@ -122,11 +122,6 @@ final class Teap extends TlsTunnel {
     }
 
     @Override
-    String keyLabel() {
-        return "client EAP encryption"; // unused: the MSK comes from S-IMCK
-    }
-
-    @Override
     public String innerIdentity() {
         return authenticated;
     }

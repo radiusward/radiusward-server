@@ -5,6 +5,7 @@
 package io.radiusward.server;
 
 import io.radiusward.eap.EapPacket;
+import io.radiusward.eap.EapTlsPeer;
 import io.radiusward.eap.MsChap;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
@@ -27,14 +28,14 @@ final class PeapPeer implements UnaryOperator<byte[]> {
     boolean echoBinding;
 
     private final int wanted;
-    private final EapTlsClient innerTls;
+    private final EapTlsPeer innerTls;
 
     PeapPeer(String identity, String password) {
         this(identity, password, Peap.MS_CHAP_V2, null);
     }
 
     /** A peer that wants inner method {@code wanted} (Nak to it if offered another); {@code innerTls} for EAP-TLS. */
-    PeapPeer(String identity, String password, int wanted, EapTlsClient innerTls) {
+    PeapPeer(String identity, String password, int wanted, EapTlsPeer innerTls) {
         this.identity = identity;
         this.password = password;
         this.wanted = wanted;

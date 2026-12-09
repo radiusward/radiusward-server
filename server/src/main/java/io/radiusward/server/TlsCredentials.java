@@ -6,6 +6,7 @@ package io.radiusward.server;
 
 import io.radiusward.common.config.Config;
 import io.radiusward.common.config.ConfigException;
+import io.radiusward.eap.EapTlsFormat;
 import io.radiusward.units.Pem;
 import java.io.IOException;
 import java.io.InputStream;
@@ -128,7 +129,7 @@ final class TlsCredentials {
     }
 
     /** TLS 1.3, whose key material is exported differently from 1.2's. */
-    static final String TLS13 = "TLSv1.3";
+    static final String TLS13 = EapTlsFormat.TLS13;
 
     /** The TLS versions radiusward speaks, and offers unless a setting narrows them; nothing older. */
     static final List<String> SUPPORTED_VERSIONS = List.of("TLSv1.2", TLS13);

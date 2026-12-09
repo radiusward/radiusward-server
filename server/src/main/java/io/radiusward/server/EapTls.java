@@ -42,11 +42,6 @@ final class EapTls extends TlsTunnel {
     }
 
     @Override
-    String keyLabel() {
-        return "client EAP encryption";
-    }
-
-    @Override
     byte[] onFinished(boolean tls13) {
         return tls13 ? new byte[] {0} : null; // RFC 9190 §2.5: the commitment message
     }

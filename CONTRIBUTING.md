@@ -107,7 +107,7 @@ Dependabot (`.github/dependabot.yml`) proposes updates of the pinned GitHub Acti
 | `radius-codegen` | Generates constants classes and `AccountingAttributeExtractor` from the dictionaries |
 | `radius-codec` | Zero-allocation packet view, attribute cursor, encoder, authenticators, Accounting-Response builder, Access-Request credentials (PAP, CHAP) and Access replies; generated `io.radiusward.radius.codec.attributes` |
 | `client` | `radiusward-client`: `RadiusClient` (UDP, retransmission, verified answers; PAP, CHAP, MS-CHAPv2, EAP, accounting, Status-Server), `PacketBuilder` (signed requests and replies) and `Credentials`, for developers' tests and every module's tests ([strategy](docs/testing/strategy.md#packets-in-tests)) |
-| `eap` | `radiusward-eap`: EAP primitives shared by the server and the client's supplicant: `EapPacket`, MS-CHAP, PEAP crypto-binding, TTLS AVPs, TEAP keys, P-256, MILENAGE and SIM/AKA |
+| `eap` | `radiusward-eap`: EAP primitives shared by the server and the client's supplicant: `EapPacket`, the EAP-TLS peer and framing with the MSK derivation (`EapTlsPeer`, `EapTlsFormat`), MS-CHAP, PEAP crypto-binding, TTLS AVPs, TEAP keys, P-256, MILENAGE and SIM/AKA |
 | `embedded` | `radiusward-embedded`: `EmbeddedRadiusward`, radiusward inside a JVM for development and tests (one member, one RADIUS server, the developer's own stores and sinks); not for production |
 | `junit` | `radiusward-junit`: `@Radiusward` and `RadiuswardExtension`, an embedded radiusward per test class or test with the server and its clients as parameters |
 | `bom` | `radiusward-bom`: the versions of every published artifact; no parent, so it pins only radiusward's own artifacts |

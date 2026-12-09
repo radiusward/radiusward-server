@@ -11,6 +11,7 @@ import io.qameta.allure.Feature;
 import io.qameta.allure.Link;
 import io.radiusward.common.config.Config;
 import io.radiusward.eap.EapPacket;
+import io.radiusward.eap.EapTlsPeer;
 import io.radiusward.radius.codec.RadiusPacket;
 import io.radiusward.radius.dictionary.Dictionary;
 import io.radiusward.radius.dictionary.DictionaryLoader;
@@ -102,7 +103,7 @@ class TunnelNetlogonIT {
     }
 
     /** A whole conversation of {@code type} with {@code client}; the first offered method is PEAP, TTLS by Nak. */
-    private int converse(EapTlsClient client, int type) throws Exception {
+    private int converse(EapTlsPeer client, int type) throws Exception {
         int code = handle(StoreAccessHandlerTest.identity(1, "anonymous@corp.test"), null);
         for (int rounds = 0; code == AccessHandler.CHALLENGE && rounds < 100; rounds++) {
             EapPacket request = EapPacket.from(reply());
@@ -120,8 +121,8 @@ class TunnelNetlogonIT {
         return code;
     }
 
-    private EapTlsClient client(String protocol, java.util.function.UnaryOperator<byte[]> inner) throws Exception {
-        return new EapTlsClient(TestPki.clientContext(null, pki.ca), protocol, 1024, inner);
+    private EapTlsPeer client(String protocol, java.util.function.UnaryOperator<byte[]> inner) throws Exception {
+        return new EapTlsPeer(TestPki.clientContext(null, pki.ca), "radius.test", 0, protocol, 1024, inner, 0);
     }
 
     @Test
@@ -149,20 +150,20 @@ class TunnelNetlogonIT {
     @Test
     void ttlsMsChapV2AndPapAgainstTheDomainController() throws Exception {
         TtlsPeer msChap = new TtlsPeer("alice", ALICE, true, false);
-        EapTlsClient c1 = client("TLSv1.3", msChap);
+        EapTlsPeer c1 = client("TLSv1.3", msChap);
         msChap.client = c1;
         assertThat(converse(c1, Ttls.TYPE)).isEqualTo(AccessHandler.ACCEPT);
         assertThat(msChap.serverProved).isTrue();
 
         TtlsPeer pap = new TtlsPeer("alice", ALICE, false, false);
-        EapTlsClient c2 = client("TLSv1.2", pap);
+        EapTlsPeer c2 = client("TLSv1.2", pap);
         pap.client = c2;
         assertThat(converse(c2, Ttls.TYPE))
                 .as("PAP as a Netlogon network logon")
                 .isEqualTo(AccessHandler.ACCEPT);
 
         TtlsPeer wrong = new TtlsPeer("alice", "wrong", true, false);
-        EapTlsClient c3 = client("TLSv1.2", wrong);
+        EapTlsPeer c3 = client("TLSv1.2", wrong);
         wrong.client = c3;
         assertThat(converse(c3, Ttls.TYPE)).isEqualTo(AccessHandler.REJECT);
     }

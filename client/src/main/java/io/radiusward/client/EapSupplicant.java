@@ -5,6 +5,7 @@
 package io.radiusward.client;
 
 import io.radiusward.eap.EapPacket;
+import io.radiusward.eap.EapTlsPeer;
 import io.radiusward.eap.MsChap;
 import io.radiusward.eap.TeapTlv;
 import io.radiusward.radius.codec.attributes.Ietf;
@@ -28,7 +29,7 @@ final class EapSupplicant {
     private final RadiusClient client;
     private final byte[] secret;
     private final EapLogin login;
-    private TlsPeer tls;
+    private EapTlsPeer tls;
     private PeapInner peap;
     private TtlsInner ttls;
     private TeapInner teap;
@@ -124,7 +125,7 @@ final class EapSupplicant {
         };
     }
 
-    private TlsPeer tls() {
+    private EapTlsPeer tls() {
         if (tls == null) {
             UnaryOperator<byte[]> tunnel = switch (login.method) {
                 case PEAP -> peap = new PeapInner(login, () -> tls);
@@ -133,7 +134,7 @@ final class EapSupplicant {
                 default -> null;
             };
             int version = login.method == EapLogin.Method.TEAP ? TeapTlv.VERSION : 0;
-            tls = new TlsPeer(
+            tls = new EapTlsPeer(
                     login.sslContext(),
                     login.peerHost,
                     login.peerPort,
@@ -164,10 +165,9 @@ final class EapSupplicant {
         } else if (outcome == EapResult.Outcome.ACCEPTED && tls != null && tls.established()) {
             try {
                 msk = switch (login.method) {
-                    case TLS -> tls.msk(EapPacket.TYPE_TLS, "client EAP encryption");
-                    case PEAP ->
-                        peap.boundMsk != null ? peap.boundMsk : tls.msk(EapPacket.TYPE_PEAP, "client EAP encryption");
-                    case TTLS -> tls.msk(EapPacket.TYPE_TTLS, "ttls keying material");
+                    case TLS -> tls.msk(EapPacket.TYPE_TLS);
+                    case PEAP -> peap.boundMsk != null ? peap.boundMsk : tls.msk(EapPacket.TYPE_PEAP);
+                    case TTLS -> tls.msk(EapPacket.TYPE_TTLS);
                     default -> null;
                 };
             } catch (SSLException e) {
