@@ -129,6 +129,31 @@ public final class EventKeys {
         exactLo = murmur.lo();
     }
 
+    /**
+     * The cluster's key of a session as a UUID, high and low half: of {@code acctSessionId} from NAS entry
+     * {@code nasId}, and of device {@code device} when the entry tells devices apart by it ({@code null} or empty:
+     * none). The strings are taken as UTF-8. For tools and tests: it allocates, so never on the packet path.
+     */
+    public static java.util.UUID sessionKey(int nasId, String device, String acctSessionId) {
+        EventKeys keys = new EventKeys();
+        byte[] id = acctSessionId.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] d = device == null ? new byte[0] : device.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        keys.compute(
+                nasId,
+                new org.agrona.concurrent.UnsafeBuffer(d),
+                d.length,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                new org.agrona.concurrent.UnsafeBuffer(id),
+                0,
+                id.length);
+        return new java.util.UUID(keys.sessionHi(), keys.sessionLo());
+    }
+
     public long sessionHi() {
         return sessionHi;
     }

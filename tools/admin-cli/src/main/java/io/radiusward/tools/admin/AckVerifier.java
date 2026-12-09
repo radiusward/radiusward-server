@@ -14,7 +14,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import org.agrona.concurrent.UnsafeBuffer;
 
 /**
  * Checks an acknowledgement log written by {@code radclient load --ack-log} against the replicated state: for
@@ -107,11 +106,10 @@ public final class AckVerifier {
      */
     public static Report verify(Path ackLog, int nasId, boolean byDevice, SessionLookup lookup) throws IOException {
         Map<String, Expected> expected = lastAcknowledged(ackLog);
-        EventKeys keys = new EventKeys();
         List<String> lost = new ArrayList<>();
         for (Expected e : expected.values()) {
-            sessionKey(keys, nasId, byDevice, e);
-            AdminClient.Session s = lookup.session(keys.sessionHi(), keys.sessionLo());
+            java.util.UUID key = sessionKey(nasId, byDevice, e);
+            AdminClient.Session s = lookup.session(key.getMostSignificantBits(), key.getLeastSignificantBits());
             String problem = check(e, s);
             if (problem != null) {
                 lost.add(e.name() + ": " + problem);
@@ -121,10 +119,9 @@ public final class AckVerifier {
     }
 
     /** The session key the RADIUS server computed for the session of {@code e}. */
-    static void sessionKey(EventKeys keys, int nasId, boolean byDevice, Expected e) {
-        UnsafeBuffer id = new UnsafeBuffer(e.sessionId().getBytes(StandardCharsets.US_ASCII));
-        UnsafeBuffer device = new UnsafeBuffer(e.device().getBytes(StandardCharsets.US_ASCII));
-        keys.compute(nasId, device, byDevice ? device.capacity() : 0, 0, 0, 0, 0, 0, 0, id, 0, id.capacity());
+    /** The cluster's key of an acknowledged session: by its device too when the NAS entry tells devices apart. */
+    static java.util.UUID sessionKey(int nasId, boolean byDevice, Expected e) {
+        return EventKeys.sessionKey(nasId, byDevice ? e.device() : null, e.sessionId());
     }
 
     static String check(Expected e, AdminClient.Session s) {

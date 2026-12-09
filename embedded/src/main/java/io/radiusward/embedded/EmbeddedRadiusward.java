@@ -282,10 +282,8 @@ public final class EmbeddedRadiusward implements AutoCloseable {
                 .filter(c -> c.name().equals(nas))
                 .findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("no NAS entry " + nas));
-        EventKeys keys = new EventKeys();
-        UnsafeBuffer id = new UnsafeBuffer(acctSessionId.getBytes(StandardCharsets.UTF_8));
-        keys.compute(client.id(), 0, 0, 0, 0, 0, 0, id, 0, id.capacity());
-        AdminClient.Session s = admin().session(keys.sessionHi(), keys.sessionLo());
+        java.util.UUID key = EventKeys.sessionKey(client.id(), null, acctSessionId);
+        AdminClient.Session s = admin().session(key.getMostSignificantBits(), key.getLeastSignificantBits());
         return Optional.ofNullable(Session.of(nas, acctSessionId, s));
     }
 
