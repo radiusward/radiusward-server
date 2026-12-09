@@ -92,6 +92,8 @@ public record RadsecConfig(
      * @param idleTimeout an association without traffic for this long is closed ({@code radsec.dtls.idle.timeout})
      * @param retransmit the first handshake retransmission interval, doubled up to 8 times as long (RFC 6347 §4.2.4)
      * @param clients the NAS entries allowed over DTLS, by name ({@code nas.<name>.dtls})
+     * @param receiveBuffer the UDP socket's {@code SO_RCVBUF}: {@code server.socket.receive.buffer}, as for the RADIUS
+     *     server's other UDP sockets, so a burst of datagrams waits in the kernel instead of being dropped there
      */
     public record Dtls(
             boolean enabled,
@@ -99,9 +101,10 @@ public record RadsecConfig(
             int associations,
             Duration idleTimeout,
             Duration retransmit,
-            Map<String, Client> clients) {
+            Map<String, Client> clients,
+            int receiveBuffer) {
 
-        static final Dtls DISABLED = new Dtls(false, 2083, 0, Duration.ZERO, Duration.ofSeconds(1), Map.of());
+        static final Dtls DISABLED = new Dtls(false, 2083, 0, Duration.ZERO, Duration.ofSeconds(1), Map.of(), 0);
     }
 
     /**
@@ -188,7 +191,8 @@ public record RadsecConfig(
                     associations,
                     config.duration("radsec.dtls.idle.timeout", Duration.ofMinutes(15)),
                     retransmit,
-                    dtlsClients);
+                    dtlsClients,
+                    (int) config.bytes("server.socket.receive.buffer", 4L << 20));
         }
         return new RadsecConfig(
                 true,

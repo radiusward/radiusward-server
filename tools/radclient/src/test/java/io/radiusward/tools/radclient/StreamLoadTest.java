@@ -22,7 +22,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** The load generator over long-lived streams: plain TCP (RFC 6613) and RadSec (RFC 6614), and a reconnect storm. */
+/**
+ * The load generator over long-lived links: plain TCP (RFC 6613), RadSec (RFC 6614), DTLS (RFC 7360), and a reconnect
+ * storm.
+ */
 class StreamLoadTest {
 
     private static final byte[] SECRET = "testing123".getBytes(StandardCharsets.UTF_8);
@@ -50,7 +53,12 @@ class StreamLoadTest {
 
     private static LoadGenerator.Result load(StreamResponder responder, Transport transport, Duration reconnectAt)
             throws Exception {
-        LoadGenerator.Settings settings = LoadGenerator.Settings.builder(List.of(at(responder.address())), SECRET)
+        return load(responder.address(), transport, reconnectAt);
+    }
+
+    private static LoadGenerator.Result load(String address, Transport transport, Duration reconnectAt)
+            throws Exception {
+        LoadGenerator.Settings settings = LoadGenerator.Settings.builder(List.of(at(address)), SECRET)
                 .nas(2)
                 .sessions(50)
                 .rate(300)
@@ -87,6 +95,89 @@ class StreamLoadTest {
             assertThat(r.acked()).isEqualTo(r.sent());
             assertThat(r.failed()).isZero();
             assertThat(responder.connections.get()).isEqualTo(3);
+        }
+    }
+
+    @Test
+    void dtlsCarriesTheLoadOnItsAssociations() throws Exception {
+        try (DtlsResponder responder =
+                new DtlsResponder(SECRET, TestPki.clientContext(pki.server, pki.ca, "DTLS"), 0)) {
+            Transport dtls = new Transport(Transport.Kind.DTLS, 3, TestPki.clientContext(client, pki.ca, "DTLS"));
+            LoadGenerator.Result r = load(responder.address(), dtls, null);
+            assertThat(r.sent()).as("100 sessions: their Starts and more").isGreaterThan(100);
+            assertThat(r.acked()).isEqualTo(r.sent());
+            assertThat(r.failed()).isZero();
+            assertThat(r.retransmissions()).isZero();
+            assertThat(responder.handshakes.get())
+                    .as("long-lived: three associations, no more")
+                    .isEqualTo(3);
+        }
+    }
+
+    @Test
+    void theRunWaitsForItsLinksToOpenSoItsFirstRequestsDoNotGoOutAsOneBurst() throws Exception {
+        try (DtlsResponder responder = new DtlsResponder(SECRET, TestPki.clientContext(pki.server, pki.ca, "DTLS"), 0);
+                RequestPorts<RequestPorts.Outstanding> ports = new RequestPorts<>(
+                        0,
+                        new Transport(Transport.Kind.DTLS, 3, TestPki.clientContext(client, pki.ca, "DTLS")),
+                        List.of(at(responder.address())),
+                        SECRET,
+                        Duration.ofSeconds(5),
+                        0,
+                        false,
+                        code -> true,
+                        new java.util.Random(1),
+                        RequestPorts.Outstanding[]::new)) {
+            assertThat(responder.handshakes.get())
+                    .as("nothing has answered yet")
+                    .isLessThanOrEqualTo(3);
+            long waited = ports.awaitOpen(Duration.ofSeconds(5));
+            assertThat(waited)
+                    .as("the handshakes, not the whole timeout")
+                    .isLessThan(Duration.ofSeconds(5).toNanos());
+            assertThat(responder.handshakes.get()).isEqualTo(3);
+        }
+        try (RequestPorts<RequestPorts.Outstanding> udp = new RequestPorts<>(
+                1,
+                List.of(new InetSocketAddress("127.0.0.1", 9)),
+                SECRET,
+                Duration.ofSeconds(5),
+                0,
+                false,
+                code -> true,
+                new java.util.Random(1),
+                RequestPorts.Outstanding[]::new)) {
+            assertThat(udp.awaitOpen(Duration.ofSeconds(5)))
+                    .as("UDP has no links to wait for")
+                    .isLessThan(1_000_000_000L);
+        }
+    }
+
+    @Test
+    void aRequestLostOverDtlsIsSentAgainOnItsAssociation() throws Exception {
+        try (DtlsResponder responder =
+                new DtlsResponder(SECRET, TestPki.clientContext(pki.server, pki.ca, "DTLS"), 25)) {
+            Transport dtls = new Transport(Transport.Kind.DTLS, 1, TestPki.clientContext(client, pki.ca, "DTLS"));
+            LoadGenerator.Settings settings = LoadGenerator.Settings.builder(List.of(at(responder.address())), SECRET)
+                    .nas(2)
+                    .sessions(50)
+                    .rate(300)
+                    .duration(Duration.ofSeconds(2))
+                    .interim(Duration.ofSeconds(1))
+                    .timeout(Duration.ofMillis(300))
+                    .retries(3)
+                    .stopAtEnd(true)
+                    .transport(dtls)
+                    .build();
+            LoadGenerator.Result r = new LoadGenerator(
+                            settings, new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8))
+                    .run();
+            assertThat(r.retransmissions())
+                    .as("every 25th request unanswered once")
+                    .isPositive();
+            assertThat(r.acked()).isEqualTo(r.sent());
+            assertThat(r.failed()).isZero();
+            assertThat(responder.handshakes.get()).as("the same association").isEqualTo(1);
         }
     }
 
@@ -280,6 +371,43 @@ class StreamLoadTest {
             assertThat(out.toString(StandardCharsets.UTF_8)).contains("failed 0");
             assertThat(exit).isZero();
         }
+        try (DtlsResponder responder =
+                new DtlsResponder(SECRET, TestPki.clientContext(pki.server, pki.ca, "DTLS"), 0)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            int exit = new RadClient(
+                            new PrintStream(out, true, StandardCharsets.UTF_8),
+                            new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8))
+                    .run(new String[] {
+                        "load",
+                        "--server",
+                        responder.address(),
+                        "--secret",
+                        "testing123",
+                        "--transport",
+                        "dtls",
+                        "--connections",
+                        "2",
+                        "--tls-cert",
+                        cert.toString(),
+                        "--tls-key",
+                        key.toString(),
+                        "--tls-ca",
+                        pki.caPem.toString(),
+                        "--nas",
+                        "1",
+                        "--sessions",
+                        "20",
+                        "--rate",
+                        "100",
+                        "--duration",
+                        "1s",
+                        "--interim",
+                        "1s"
+                    });
+            assertThat(out.toString(StandardCharsets.UTF_8)).contains("failed 0");
+            assertThat(exit).isZero();
+            assertThat(responder.handshakes.get()).isEqualTo(2);
+        }
     }
 
     @Test
@@ -289,7 +417,11 @@ class StreamLoadTest {
                 .hasMessageContaining("needs --tls-ca");
         assertThatThrownBy(() -> RadClient.transport(
                         RadClient.Options.parse(new String[] {"load", "--server", "x", "--transport", "sctp"})))
-                .hasMessageContaining("udp, tcp or radsec");
+                .hasMessageContaining("udp, tcp, radsec or dtls");
+        assertThatThrownBy(() -> RadClient.transport(
+                        RadClient.Options.parse(new String[] {"load", "--server", "x", "--transport", "dtls"})))
+                .hasMessageContaining("--transport dtls needs --tls-ca");
+        assertThatThrownBy(() -> new Transport(Transport.Kind.DTLS, 1, null)).hasMessageContaining("DTLS needs");
         assertThat(RadClient.transport(RadClient.Options.parse(new String[] {"load", "--server", "x"})))
                 .isEqualTo(Transport.UDP);
         assertThatThrownBy(() -> new Transport(Transport.Kind.TCP, 0, null)).hasMessageContaining("connection");

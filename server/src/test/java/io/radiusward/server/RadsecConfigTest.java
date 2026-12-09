@@ -113,6 +113,9 @@ class RadsecConfigTest {
         assertThat(dtls.associations()).isEqualTo(256);
         assertThat(dtls.idleTimeout()).isEqualTo(Duration.ofMinutes(15));
         assertThat(dtls.retransmit()).isEqualTo(Duration.ofSeconds(1));
+        assertThat(dtls.receiveBuffer())
+                .as("server.socket.receive.buffer, as the UDP sockets")
+                .isEqualTo(4 << 20);
         assertThat(new String(dtls.clients().get("edge").secret(), StandardCharsets.UTF_8))
                 .as("RFC 7360 §2.1")
                 .isEqualTo("radius/dtls");
@@ -123,6 +126,10 @@ class RadsecConfigTest {
         assertThat(c.credentials().currentDtls())
                 .as("built once per certificate set")
                 .isSameAs(c.credentials().currentDtls());
+
+        settings.put("server.socket.receive.buffer", "8m");
+        assertThat(RadsecConfig.from(Config.of(settings), "0.0.0.0").dtls().receiveBuffer())
+                .isEqualTo(8 << 20);
 
         settings.put("radsec.enabled", "true");
         RadsecConfig both = RadsecConfig.from(Config.of(settings), "0.0.0.0");

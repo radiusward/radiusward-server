@@ -271,7 +271,7 @@ public final class RadClient {
 
     private int load(Options o) throws IOException {
         Transport transport = transport(o);
-        int defaultPort = transport.kind() == Transport.Kind.RADSEC ? 2083 : 1813;
+        int defaultPort = transport.secure() ? 2083 : 1813;
         List<InetSocketAddress> servers = new ArrayList<>();
         for (String server : Units.list(o.required("server"))) {
             servers.add(Options.parse(new String[] {"load", "--server", server}).server(defaultPort));
@@ -476,7 +476,7 @@ public final class RadClient {
         if (!o.has("access-rate")) {
             return null;
         }
-        boolean radsec = transport.kind() == Transport.Kind.RADSEC;
+        boolean radsec = transport.secure();
         List<InetSocketAddress> servers = new ArrayList<>();
         if (o.has("auth-server")) {
             for (String server : Units.list(o.value("auth-server"))) {
@@ -530,10 +530,10 @@ public final class RadClient {
     }
 
     /**
-     * {@code --transport udp|tcp|radsec}: UDP by default; streams with {@code --connections} per server (default 2; with
+     * {@code --transport udp|tcp|radsec|dtls}: UDP by default; links with {@code --connections} per server (default 2; with
      * an Access-Request mix to the same servers split between accounting and access, at least one each, and all for
      * the Access-Requests with {@code --sessions 0});
-     * RadSec with the client's certificate and key ({@code --tls-cert}, {@code --tls-key}) and the servers' CA
+     * RadSec and DTLS with the client's certificate and key ({@code --tls-cert}, {@code --tls-key}) and the servers' CA
      * ({@code --tls-ca}), PEM files.
      */
     static Transport transport(Options o) {
@@ -547,16 +547,17 @@ public final class RadClient {
         return switch (kind) {
             case "udp" -> Transport.UDP;
             case "tcp" -> new Transport(Transport.Kind.TCP, connections, null);
-            case "radsec" -> {
+            case "radsec", "dtls" -> {
                 if (!o.has("tls-ca")) {
-                    throw new UsageException("--transport radsec needs --tls-ca (and --tls-cert, --tls-key)");
+                    throw new UsageException("--transport " + kind + " needs --tls-ca (and --tls-cert, --tls-key)");
                 }
+                boolean dtls = kind.equals("dtls");
                 try {
                     yield new Transport(
-                            Transport.Kind.RADSEC,
+                            dtls ? Transport.Kind.DTLS : Transport.Kind.RADSEC,
                             connections,
                             io.radiusward.units.Pem.clientContext(
-                                    "TLS",
+                                    dtls ? "DTLS" : "TLS",
                                     o.has("tls-cert") ? Path.of(o.value("tls-cert")) : null,
                                     o.has("tls-key") ? Path.of(o.value("tls-key")) : null,
                                     Path.of(o.value("tls-ca"))));
@@ -564,7 +565,7 @@ public final class RadClient {
                     throw new UsageException("--tls-*: " + e.getMessage());
                 }
             }
-            default -> throw new UsageException("--transport must be udp, tcp or radsec");
+            default -> throw new UsageException("--transport must be udp, tcp, radsec or dtls");
         };
     }
 
@@ -653,8 +654,8 @@ public final class RadClient {
                                     [--auth-methods pap,chap,mschapv2] [--reject-ratio 0.05]]  (Access-Requests too)
                     [--auth-methods eap-tls,peap,ttls,teap --tls-ca ca.pem [--tls-cert c.pem --tls-key k.pem]
                      [--eap-threads 32] [--eap-resume] [--eap-tls-identity name]]  (EAP logins instead, over UDP)
-                                   [--transport udp|tcp|radsec [--connections 2]  (long-lived streams per server in all)
-                                    [--tls-cert c.pem --tls-key k.pem --tls-ca ca.pem]  (RadSec, port 2083 by default)
+                                   [--transport udp|tcp|radsec|dtls [--connections 2]  (long-lived links per server in all)
+                                    [--tls-cert c.pem --tls-key k.pem --tls-ca ca.pem]  (RadSec, DTLS: port 2083 by default)
                                     [--reconnect-at 30s]]  (every connection closed and reopened at once: a storm)
                 exit codes: 0 verified Accounting-Response or Access-Accept, 1 no response, 2 bad response,
                             3 Access-Reject or Access-Challenge, 64 usage error""";

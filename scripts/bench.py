@@ -7,7 +7,8 @@ Starts the compose stack (or uses a running one), climbs a ladder of request rat
 and a mix with radclient load generators in containers until p99 latency passes the limit, a request goes unanswered or the
 target rate no longer arrives, samples every container's CPU and memory, kills the leader at 70 % of the accounting
 ceiling, optionally runs the JMH suite, and writes one JSON result. The RadSec workloads (accounting and authentication
-over TLS, RFC 6614) run against compose.radsec.yaml with throwaway certificates, and are followed by a reconnect storm:
+over TLS, RFC 6614), and accounting over plain TCP (tcp, RFC 6613) and DTLS (dtls, RFC 7360), run against
+compose.radsec.yaml with throwaway certificates; RadSec is followed by a reconnect storm:
 every RadSec connection closed and opened again at once under load. The EAP workloads (EAP-TLS, PEAP, TTLS, TEAP and
 PEAP resuming its sessions) run against compose.eap.yaml with the same certificates, in logins per second.
 The accounting-vendor workload is the accounting load with a Cisco BNG's vendor attributes on every record.
@@ -36,15 +37,23 @@ from datetime import datetime, timezone
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COMPOSE_FILE = os.path.join(ROOT, "deploy/compose/compose.yaml")
 RADSEC_FILE = os.path.join(ROOT, "deploy/compose/compose.radsec.yaml")
-RADSEC_WORKLOADS = ("radsec", "radsec-access")
+# the workloads against compose.radsec.yaml: RadSec (RFC 6614), plain TCP (RFC 6613) and DTLS (RFC 7360) links
+RADSEC_WORKLOADS = ("radsec", "radsec-access", "tcp", "dtls")
+# per link workload: radclient load's transport, the RADIUS servers' port, and whether it needs the certificates
+LINKS = {"radsec": ("radsec", 2083, True), "radsec-access": ("radsec", 2083, True), "tcp": ("tcp", 1813, False),
+         "dtls": ("dtls", 2083, True)}
 EAP_FILE = os.path.join(ROOT, "deploy/compose/compose.eap.yaml")
 # EAP logins over UDP: the method radclient load runs, and whether the sessions are resumed
 EAP_WORKLOADS = {"eap-tls": ("eap-tls", False), "peap": ("peap", False), "ttls": ("ttls", False),
                  "teap": ("teap", False), "peap-resumed": ("peap", True)}
-# session ids are 32-bit: each accounting workload its own 400M (probes 20M, generators 2M within), the failover 2000M;
-# the workloads without accounting (authentication, EAP) number no sessions and share one range
-FIRST_SESSION = {"accounting": 0, "accounting-vendor": 400_000_000, "mix": 800_000_000, "radsec": 1_200_000_000,
-                 **{w: 1_600_000_000 for w in ("access", "radsec-access", *EAP_WORKLOADS)}}
+# session ids are 32-bit: each accounting workload its own 320M (up to 19 probes of PROBE_SESSIONS, generators 2M
+# within), the failover 2000M; the workloads without accounting (authentication, EAP) number no sessions
+GENERATOR_SESSIONS = 2_000_000
+MAX_GENERATORS = 8
+PROBE_SESSIONS = GENERATOR_SESSIONS * MAX_GENERATORS
+FIRST_SESSION = {"accounting": 0, "accounting-vendor": 320_000_000, "mix": 640_000_000, "radsec": 960_000_000,
+                 "tcp": 1_280_000_000, "dtls": 1_600_000_000,
+                 **{w: 0 for w in ("access", "radsec-access", *EAP_WORKLOADS)}}
 # accounting whose every NAS adds the attributes a Cisco BNG sends (radclient load --vendor): realistic packet sizes
 VENDOR_WORKLOADS = {"accounting-vendor": "cisco-bng"}
 STORM_FIRST_SESSION = 2_100_000_000
@@ -430,24 +439,25 @@ def generators(workload, rate, seconds, count, image, first_session, interim, co
     eap = workload in EAP_WORKLOADS
     for g in range(count):
         if radsec:
-            args = ["radclient", "load", "--server", ",".join(f"{gw}:2083" for gw in STACK.servers()),
-                    "--transport", "radsec", "--connections", str(connections or ARGS.radsec_connections),
-                    "--tls-cert", "/radsec/client.pem", "--tls-key", "/radsec/client.key", "--tls-ca", "/radsec/ca.pem",
-                    "--secret", "radsec"]
+            transport, port, tls = LINKS[workload]
+            args = ["radclient", "load", "--server", ",".join(f"{gw}:{port}" for gw in STACK.servers()),
+                    "--transport", transport, "--connections", str(connections or ARGS.radsec_connections)]
+            args += (["--tls-cert", "/radsec/client.pem", "--tls-key", "/radsec/client.key", "--tls-ca", "/radsec/ca.pem",
+                      "--secret", "radsec"] if tls else ["--secret", ARGS.secret])
             if reconnect_at:
                 args += ["--reconnect-at", f"{reconnect_at}s"]
         else:
             args = ["radclient", "load", "--server", ",".join(f"{gw}:1813" for gw in STACK.servers()),
                     "--retry-other-server", "--secret", ARGS.secret]
         args += ["--nas", "20", "--duration", f"{seconds}s", "--timeout", "3s",
-                 "--retries", str(RETRIES), "--first-session", str(first_session + g * 2_000_000)]
+                 "--retries", str(RETRIES), "--first-session", str(first_session + g * GENERATOR_SESSIONS)]
         if eap:  # logins instead of accounting, over UDP to the RADIUS servers' port 1812
             method, resume = EAP_WORKLOADS[workload]
             args += ["--sessions", "0", "--access-rate", str(per), "--auth-methods", method, "--tls-ca", "/eap/ca.pem",
                      "--tls-cert", "/eap/client.pem", "--tls-key", "/eap/client.key", "--eap-threads", "32"]
             if resume:
                 args += ["--eap-resume"]
-        elif workload in ("accounting", "radsec", *VENDOR_WORKLOADS):
+        elif workload in ("accounting", "radsec", "tcp", "dtls", *VENDOR_WORKLOADS):
             args += ["--sessions", str(per * interim), "--rate", str(per), "--interim", f"{interim}s", "--no-stop"]
             if workload in VENDOR_WORKLOADS:
                 args += ["--vendor", VENDOR_WORKLOADS[workload]]
@@ -462,7 +472,7 @@ def generators(workload, rate, seconds, count, image, first_session, interim, co
         name = f"bench-gen-{g}"
         host = ARGS.generator_hosts[g % len(ARGS.generator_hosts)] if ARGS.generator_hosts else "local"
         network = "host" if STACK.remote else NETWORK
-        mounts = (["-v", f"{ARGS.radsec_certs}:/radsec:ro"] if radsec
+        mounts = (["-v", f"{ARGS.radsec_certs}:/radsec:ro"] if radsec and LINKS[workload][2]
                   else ["-v", f"{ARGS.radsec_certs}:/eap:ro"] if eap else [])
         docker = ["docker", "run", "--rm", "--name", name, "--network", network] + mounts + [image] + args
         if host == "local":
@@ -649,12 +659,12 @@ def ladder(workload, steps, args, image, first):
             STACK.reset()
         restarts_before = STACK.restarts()
         cpu_before = STACK.cpu_stats()
-        # session ids are 32-bit: workloads 400M apart, probes 20M, generators 2M
+        # session ids are 32-bit: workloads 320M apart, probes PROBE_SESSIONS, generators GENERATOR_SESSIONS
         urls = {f"node-{n}": u for n, u in enumerate(STACK.member_urls())}
         urls.update({f"server-{n}": u for n, u in enumerate(STACK.server_urls())})
         before, started = {name: scrape(u) for name, u in urls.items()}, time.time()
         with Sampler(enabled=not STACK.remote) as sampler:
-            outputs = generators(workload, rate, args.duration, count, image, first + probes * 20_000_000,
+            outputs = generators(workload, rate, args.duration, count, image, first + probes * PROBE_SESSIONS,
                                  args.interim)
         probes += 1
         after, elapsed = {name: scrape(u) for name, u in urls.items()}, time.time() - started
@@ -836,12 +846,12 @@ def main():
                    help="a step short of its rate with latency fine is repeated with up to this many")
     p.add_argument("--resolution", type=float, default=0.1,
                    help="bisect between the last good and the failed step down to this share of the rate")
-    p.add_argument("--workloads", default="accounting,accounting-vendor,access,mix,radsec,radsec-access,eap-tls,peap,ttls,teap,peap-resumed",
+    p.add_argument("--workloads", default="accounting,accounting-vendor,access,mix,radsec,radsec-access,tcp,dtls,eap-tls,peap,ttls,teap,peap-resumed",
                    help="of accounting, access, mix, radsec, radsec-access, eap-tls, peap, ttls, teap, peap-resumed")
     p.add_argument("--eap-steps", default="50,100,200,400,800,1600",
                    help="EAP workloads: logins per second (a login is several round trips and a TLS handshake)")
     p.add_argument("--radsec-connections", type=int, default=4,
-                   help="RadSec workloads: TLS connections per generator and RADIUS server")
+                   help="RadSec, TCP and DTLS workloads: links per generator and RADIUS server")
     p.add_argument("--storm-connections", type=int, default=16,
                    help="reconnect storm: TLS connections per generator and RADIUS server")
     p.add_argument("--no-storm", action="store_true", help="skip the RadSec reconnect storm")
@@ -886,11 +896,13 @@ def main():
         args.eap_steps = "50,200,800"
     steps = [int(s) for s in args.steps.split(",")]
     workloads = args.workloads.split(",")
+    if args.max_generators > MAX_GENERATORS:
+        sys.exit(f"--max-generators: at most {MAX_GENERATORS} (each generator numbers {GENERATOR_SESSIONS} sessions)")
     unknown = [w for w in workloads if w not in FIRST_SESSION]
     if unknown:
         sys.exit(f"unknown workloads: {', '.join(unknown)}")
     if STACK.remote and any(w in RADSEC_WORKLOADS or w in EAP_WORKLOADS for w in workloads):
-        log("the RadSec and EAP workloads need the compose stack: skipped")
+        log("the RadSec, TCP, DTLS and EAP workloads need the compose stack: skipped")
         workloads = [w for w in workloads if w not in RADSEC_WORKLOADS and w not in EAP_WORKLOADS]
     os.makedirs(args.out, exist_ok=True)
     os.environ["RADIUSWARD_IMAGE"] = args.image

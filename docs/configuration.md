@@ -81,7 +81,7 @@ data directory of the member `cluster.node.id`.
 |---|---|---|
 | `server.id` | `1` | distinct per RADIUS server |
 | `server.listen.host` / `server.listen.port` | `0.0.0.0` / `1813` | RADIUS accounting socket; `::` listens on IPv6 and IPv4 (dual stack) for IPv6 NAS |
-| `server.socket.receive.buffer` | `4m` | `SO_RCVBUF` |
+| `server.socket.receive.buffer` | `4m` | `SO_RCVBUF` of the RADIUS server's UDP sockets, DTLS's included; Linux grants at most `net.core.rmem_max` (often 208 KB: raise it as for Aeron) |
 | `server.egress.host` | `localhost` | address the cluster sends replies to (the pod IP in Kubernetes) |
 | `server.aeron.dir` | temp dir per process | embedded media driver directory |
 | `server.threading` | `shared` (`dedicated` for large) | both agents on one thread, or one each |

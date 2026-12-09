@@ -7,6 +7,9 @@ package io.radiusward.tools.radclient;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
+import java.nio.channels.ByteChannel;
+import java.nio.channels.DatagramChannel;
+import java.nio.channels.SelectableChannel;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.nio.channels.SocketChannel;
@@ -18,9 +21,10 @@ import javax.net.ssl.SSLEngineResult;
 import javax.net.ssl.SSLException;
 
 /**
- * One long-lived stream to one server, as a NAS keeps it: plain TCP (RFC 6613) or RadSec, TLS over TCP (RFC 6614), on
- * the load generator's selector. 256 identifiers of its own; RADIUS packets framed by their length field. Requests
- * written while it connects or shakes hands wait, and go out once it is open.
+ * One long-lived link to one server, as a NAS keeps it: a stream, plain TCP (RFC 6613) or RadSec, TLS over TCP
+ * (RFC 6614), or a DTLS association over UDP (RFC 7360), on the load generator's selector. 256 identifiers of its own;
+ * RADIUS packets framed by their length field (DTLS: one per record and datagram). Requests written while it connects
+ * or shakes hands wait, and go out once it is open.
  */
 final class StreamLink<R> {
 
@@ -42,7 +46,11 @@ final class StreamLink<R> {
 
     private final InetSocketAddress address;
     private final SSLContext tls;
-    private SocketChannel channel;
+    /** A DTLS association instead of a stream. */
+    private final boolean datagram;
+
+    private SelectableChannel selectable;
+    private ByteChannel channel;
     private SelectionKey key;
     private SSLEngine engine;
     private State state = State.CLOSED;
@@ -56,6 +64,7 @@ final class StreamLink<R> {
     private final ArrayDeque<byte[]> waiting = new ArrayDeque<>();
 
     private long openedNanos;
+    private long connectedNanos;
 
     /** When to connect again after the server dropped the stream, 0 while none is due. */
     long reconnectAtNanos;
@@ -63,9 +72,17 @@ final class StreamLink<R> {
     long backoffNanos = RequestPorts.RECONNECT_MIN_NANOS;
 
     StreamLink(int server, InetSocketAddress address, SSLContext tls, IntFunction<R[]> array) {
+        this(server, address, tls, false, array);
+    }
+
+    StreamLink(int server, InetSocketAddress address, SSLContext tls, boolean datagram, IntFunction<R[]> array) {
+        if (datagram && tls == null) {
+            throw new IllegalArgumentException("DTLS needs a TLS context");
+        }
         this.server = server;
         this.address = address;
         this.tls = tls;
+        this.datagram = datagram;
         this.inFlight = array.apply(RequestPort.IDS);
         for (int i = 0; i < RequestPort.IDS; i++) {
             freeIds.add(i);
@@ -81,11 +98,18 @@ final class StreamLink<R> {
         return openedNanos;
     }
 
+    boolean datagram() {
+        return datagram;
+    }
+
+    /** When the last connect began (System.nanoTime): a handshake that takes too long is begun again. */
+    long connectedNanos() {
+        return connectedNanos;
+    }
+
     /** Connects, without waiting: the selector finishes it. */
     void connect(Selector selector) throws IOException {
-        channel = SocketChannel.open();
-        channel.configureBlocking(false);
-        channel.socket().setTcpNoDelay(true);
+        connectedNanos = System.nanoTime();
         int packet = tls == null ? 64 * 1024 : 0;
         if (tls != null) {
             engine = tls.createSSLEngine(address.getHostString(), address.getPort());
@@ -96,11 +120,26 @@ final class StreamLink<R> {
         netOut = ByteBuffer.allocate(Math.max(packet, 64 * 1024) * 2);
         appIn = ByteBuffer.allocate(64 * 1024);
         state = State.CONNECTING;
-        if (channel.connect(address)) {
-            key = channel.register(selector, SelectionKey.OP_READ, this);
+        if (datagram) {
+            DatagramChannel udp = DatagramChannel.open();
+            selectable = udp;
+            channel = udp;
+            udp.configureBlocking(false);
+            udp.connect(address); // a connected socket: only this server's datagrams, read and write without address
+            key = udp.register(selector, SelectionKey.OP_READ, this);
+            connected();
+            return;
+        }
+        SocketChannel tcp = SocketChannel.open();
+        selectable = tcp;
+        channel = tcp;
+        tcp.configureBlocking(false);
+        tcp.socket().setTcpNoDelay(true);
+        if (tcp.connect(address)) {
+            key = tcp.register(selector, SelectionKey.OP_READ, this);
             connected();
         } else {
-            key = channel.register(selector, SelectionKey.OP_CONNECT, this);
+            key = tcp.register(selector, SelectionKey.OP_CONNECT, this);
         }
     }
 
@@ -136,7 +175,7 @@ final class StreamLink<R> {
             return;
         }
         if (key.isConnectable()) {
-            if (!channel.finishConnect()) {
+            if (!((SocketChannel) selectable).finishConnect()) {
                 return;
             }
             key.interestOps(SelectionKey.OP_READ);
@@ -165,6 +204,9 @@ final class StreamLink<R> {
         openedNanos = System.nanoTime();
         while (!waiting.isEmpty()) {
             put(ByteBuffer.wrap(waiting.poll()));
+            if (datagram) {
+                flush(); // one record per datagram
+            }
         }
         flush();
     }
@@ -187,6 +229,11 @@ final class StreamLink<R> {
                     }
                 }
                 case NEED_UNWRAP, NEED_UNWRAP_AGAIN -> {
+                    if (datagram
+                            && engine.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.NEED_UNWRAP
+                            && netIn.position() == 0) {
+                        return; // the next datagram first (a DTLS engine reports no underflow on nothing)
+                    }
                     netIn.flip();
                     SSLEngineResult r = engine.unwrap(netIn, appIn);
                     netIn.compact();
@@ -203,10 +250,21 @@ final class StreamLink<R> {
     }
 
     private void read(Packets packets) throws IOException {
+        if (datagram) {
+            // every datagram waiting, each a whole number of records
+            while (state != State.CLOSED && channel.read(netIn) > 0) {
+                received(packets);
+            }
+            return;
+        }
         int n = channel.read(netIn);
         if (n < 0) {
             throw new IOException("the server closed the connection");
         }
+        received(packets);
+    }
+
+    private void received(Packets packets) throws IOException {
         if (state == State.HANDSHAKING) {
             handshake();
             if (state != State.OPEN) {
@@ -272,6 +330,14 @@ final class StreamLink<R> {
     /** Writes what is buffered; asks the selector to say when the rest may go. */
     private void flush() throws IOException {
         netOut.flip();
+        if (datagram) {
+            // one datagram: sent whole or, with the socket buffer full, not at all (the request is sent again later)
+            if (netOut.hasRemaining()) {
+                channel.write(netOut);
+            }
+            netOut.clear();
+            return;
+        }
         channel.write(netOut);
         boolean more = netOut.hasRemaining();
         netOut.compact();
