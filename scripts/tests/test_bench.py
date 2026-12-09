@@ -359,11 +359,23 @@ class RadsecTest(unittest.TestCase):
         line = " ".join(self.generator_commands("accounting-vendor")[0])
         self.assertIn("--retry-other-server --secret testing123", line)
         self.assertIn("--no-stop --vendor cisco-bng", line)
-        accounting = sorted(v for w, v in bench.FIRST_SESSION.items() if w in ("accounting", "mix", "radsec")
+        accounting = sorted(v for w, v in bench.FIRST_SESSION.items() if w in ("accounting", "mix", "radsec", "tcp", "dtls")
                             or w in bench.VENDOR_WORKLOADS)
         self.assertEqual(len(set(accounting)), len(accounting), "no two accounting workloads share sessions")
-        self.assertTrue(all(b - a >= 400_000_000 for a, b in zip(accounting, accounting[1:])))
-        self.assertLessEqual(max(bench.FIRST_SESSION.values()) + 19 * 20_000_000, 2_000_000_000, "below the failover")
+        self.assertTrue(all(b - a >= 19 * bench.PROBE_SESSIONS for a, b in zip(accounting, accounting[1:])))
+        self.assertLessEqual(max(bench.FIRST_SESSION.values()) + 19 * bench.PROBE_SESSIONS, 2_000_000_000,
+                             "below the failover")
+        self.assertEqual(bench.PROBE_SESSIONS, bench.MAX_GENERATORS * bench.GENERATOR_SESSIONS)
+
+    def test_tcp_and_dtls_are_accounting_over_their_links(self):
+        tcp = " ".join(self.generator_commands("tcp")[0])
+        self.assertIn("--server 172.28.0.20:1813,172.28.0.21:1813 --transport tcp --connections 4 --secret testing123", tcp)
+        self.assertNotIn("/radsec", tcp)
+        self.assertIn("--no-stop", tcp)
+        dtls = " ".join(self.generator_commands("dtls")[0])
+        self.assertIn("--server 172.28.0.20:2083,172.28.0.21:2083 --transport dtls --connections 4", dtls)
+        self.assertIn("--tls-ca /radsec/ca.pem --secret radsec", dtls)
+        self.assertIn("-v /tmp/certs:/radsec:ro", dtls)
 
     def test_the_reconnect_times_are_combined(self):
         outputs = ["load: every connection open again after 412 ms\n" + load_line(6000, 6000, 0, 60, 2.0, 900.0),

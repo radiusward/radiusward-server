@@ -60,7 +60,7 @@ radclient load --server 127.0.0.1:1813,127.0.0.1:1814 --secret testing123 --nas 
                [--access-rate 100 [--auth-server 127.0.0.1:1812,...] [--auth-users alice,bob] [--auth-password p] \
                 [--auth-methods pap,chap,mschapv2] [--reject-ratio 0.05]]
 
-# load over long-lived streams: RadSec (port 2083 by default) or plain TCP, with a reconnect storm after 30 s
+# load over long-lived links: RadSec (port 2083 by default), plain TCP or DTLS, with a reconnect storm after 30 s
 radclient load --server 127.0.0.1:2083 --secret radsec --transport radsec --connections 4 \
                --tls-cert nas.pem --tls-key nas.key --tls-ca ca.pem --rate 1000 --duration 60s [--reconnect-at 30s]
 ```
@@ -115,7 +115,12 @@ accounting go to the same port (2083, the shared secret `radsec` by RFC 6614), o
 both go to the same servers they split the connections, at least one each, and with `--sessions 0` the
 Access-Requests have them all. RadSec takes the client's certificate and key and the servers' CA as PEM files
 (`--tls-cert`, `--tls-key`, `--tls-ca`). A request is not sent again on its connection (RFC 6613 §2.6.1): a timeout
-counts it as failed. A connection the server drops is opened again after a pause, as a NAS would: 100 ms, doubled up
+counts it as failed. `--transport dtls` (RFC 7360) keeps `--connections` DTLS 1.2 associations per server instead, each
+from a UDP port of its own, with the same certificate options and port 2083 (the shared secret inside DTLS is the
+server's `nas.<name>.dtls.secret`, `radius/dtls` by default): one RADIUS packet per record and datagram; being
+datagrams, an unanswered request is sent again on its association after `--timeout`, up to `--retries` times, and a
+handshake that takes longer than `--timeout` (a flight lost on the way) begins again. Over every link transport the run
+begins once the links are open (waiting at most `--timeout`), so its first requests do not go out as one burst. A connection the server drops is opened again after a pause, as a NAS would: 100 ms, doubled up
 to 5 s while the server keeps dropping it (a server at its connection limit closes new ones at once), back to 100 ms
 after an answer; its requests in flight go out again then, or count as failed once all their attempts' time has
 passed, so a run ends on time. New requests go to open connections first. `--reconnect-at` closes and

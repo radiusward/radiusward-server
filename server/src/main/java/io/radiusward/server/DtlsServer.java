@@ -125,6 +125,11 @@ final class DtlsServer {
     /** Binds the UDP socket and registers it with the agent's selector. */
     void open(Selector selector) throws IOException {
         channel = DatagramChannel.open();
+        if (config.dtls().receiveBuffer() > 0) {
+            // the kernel's default (about 200 KB on Linux) drops datagrams in a burst before the agent reads them
+            channel.setOption(
+                    java.net.StandardSocketOptions.SO_RCVBUF, config.dtls().receiveBuffer());
+        }
         channel.bind(new InetSocketAddress(config.host(), config.dtls().port()));
         channel.configureBlocking(false);
         channel.register(selector, SelectionKey.OP_READ, this);

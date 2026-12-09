@@ -9,6 +9,7 @@ scripts/bench.py --quick              # 20 s steps up to 4000/s, no failover: a 
 scripts/bench.py --jmh                # also the JMH micro-benchmarks (testing/benchmarks)
 scripts/bench.py --external --workloads accounting --steps 1000,2000   # against a stack that already runs
 scripts/bench.py --workloads radsec,radsec-access --no-failover        # RadSec only, with the reconnect storm
+scripts/bench.py --workloads tcp,dtls --no-failover                    # accounting over plain TCP and DTLS
 scripts/bench.py --workloads peap,eap-tls,peap-resumed --no-failover   # EAP logins only
 ```
 
@@ -22,10 +23,10 @@ The image is `radiusward:dev` (`--image` or `RADIUSWARD_IMAGE` for another). Res
 | `--generators` | `4` | radclient containers per step |
 | `--max-generators` | `8` | a step short of its rate with latency fine is repeated with up to this many |
 | `--resolution` | `0.1` | bisect between the last good and the failed step down to this share of the rate |
-| `--workloads` | `accounting,accounting-vendor,access,mix,radsec,radsec-access,eap-tls,peap,ttls,teap,peap-resumed` | which ladders; the RadSec and EAP ones only against the compose stack |
+| `--workloads` | `accounting,accounting-vendor,access,mix,radsec,radsec-access,tcp,dtls,eap-tls,peap,ttls,teap,peap-resumed` | which ladders; the RadSec, TCP, DTLS and EAP ones only against the compose stack |
 | `--certificates DIR` | | only write fresh throwaway certificates (valid two days) into `DIR` for `RADSEC_CERTS` / `EAP_CERTS`, then exit; a given `RADSEC_CERTS` that expires within a day stops a run |
 | `--eap-steps` | `50,100,200,400,800,1600` | EAP workloads: target logins per second (`--quick`: `50,200,800`) |
-| `--radsec-connections` | `4` | RadSec workloads: TLS connections per generator and RADIUS server |
+| `--radsec-connections` | `4` | RadSec, TCP and DTLS workloads: links per generator and RADIUS server |
 | `--storm-connections` | `16` | reconnect storm: TLS connections per generator and RADIUS server (with 4 generators and 2 servers: 128) |
 | `--no-storm` | | skip the reconnect storm |
 | `--p99-limit` | `500` | ms; above it a step fails |
@@ -100,6 +101,12 @@ and the harness waits until every member is ready again.
   and a NAS certificate, made with `openssl` in `<out>/radsec`, or `RADSEC_CERTS`). A request is not resent on its
   connection (RFC 6613 §2.6.1): one without an answer within the timeout fails the step. The RADIUS server's RadSec
   agent does its record encryption on one thread, so its ceiling may lie below UDP's; these ladders say where.
+- **TCP and DTLS** (`tcp`, `dtls`): the accounting ladder over long-lived plain TCP connections to ports 1813 (RFC 6613,
+  `--transport tcp`, the NAS's secret) and over DTLS 1.2 associations to UDP port 2083 (RFC 7360, `--transport dtls`,
+  the RadSec certificates, the secret `radsec`), against the same overlay. Over TCP a request is not resent on its
+  connection, as over RadSec; over DTLS it is, on its association, like UDP. Each accounting workload numbers its
+  sessions in a range of its own (320 million: 19 probes of up to 8 generators), so a stack that is not recreated
+  between workloads never sees one workload's sessions in another's.
 - **EAP** (`eap-tls`, `peap`, `ttls`, `teap`, `peap-resumed`): ladders of whole EAP logins per second over UDP
   (`radclient load --auth-methods`, 32 logins at a time per generator), against the stack with
   [`compose.eap.yaml`](../../deploy/compose/compose.eap.yaml) and the RadSec certificates. A login is a TLS handshake

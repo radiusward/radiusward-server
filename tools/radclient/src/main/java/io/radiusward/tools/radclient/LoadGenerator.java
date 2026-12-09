@@ -289,6 +289,18 @@ public final class LoadGenerator {
                         code -> code == RadiusCode.ACCOUNTING_RESPONSE,
                         random,
                         Request[]::new)) {
+            // the run begins once the links are open: the schedule moves by the wait
+            long waited = ports.awaitOpen(settings.timeout());
+            if (waited > 0 && settings.transport().stream()) {
+                start += waited;
+                end += waited;
+                nextSendAt += waited;
+                PriorityQueue<Due> moved = new PriorityQueue<>();
+                for (Due d : schedule) {
+                    moved.add(new Due(d.atNanos() + waited, d.session(), d.status(), d.sessionTime()));
+                }
+                schedule = moved;
+            }
             if (log != null) {
                 log.write("session_id,status,session_time,acked,attempts,latency_ms,nas_identifier\n");
             }

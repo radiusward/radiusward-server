@@ -25,6 +25,8 @@ WORKLOADS = [("accounting", "Accounting", "Start and Interim records of fresh se
              ("mix", "Mix", "70 % accounting, 30 % authentication"),
              ("radsec", "RadSec accounting", "the accounting load over long-lived TLS connections (RFC 6614)"),
              ("radsec-access", "RadSec authentication", "Access-Requests over long-lived TLS connections (RFC 6614)"),
+             ("tcp", "TCP accounting", "the accounting load over long-lived plain TCP connections (RFC 6613)"),
+             ("dtls", "DTLS accounting", "the accounting load over long-lived DTLS associations (RFC 7360)"),
              ("eap-tls", "EAP-TLS", "logins per second (not requests): a TLS handshake with a client certificate"),
              ("peap", "PEAP", "logins per second: a TLS handshake, then MS-CHAPv2 inside the tunnel"),
              ("ttls", "TTLS", "logins per second: a TLS handshake, then PAP inside the tunnel"),
@@ -211,6 +213,8 @@ def kpis(run):
              "mix": ("Mixed load", "70 % accounting, 30 % authentication"),
              "radsec": ("RadSec accounting", "accounting over TLS (RFC 6614), committed before each Accounting-Response"),
              "radsec-access": ("RadSec authentication", "Access-Requests over TLS (RFC 6614)"),
+             "tcp": ("TCP accounting", "accounting over plain TCP (RFC 6613), committed before each Accounting-Response"),
+             "dtls": ("DTLS accounting", "accounting over DTLS (RFC 7360), committed before each Accounting-Response"),
              "peap": ("PEAP logins", "whole EAP logins (TLS handshake, MS-CHAPv2 inside), not single requests"),
              "eap-tls": ("EAP-TLS logins", "whole EAP logins with a client certificate, not single requests"),
              "peap-resumed": ("PEAP logins, resumed", "devices resuming their TLS session: no key exchange, no inner check")}

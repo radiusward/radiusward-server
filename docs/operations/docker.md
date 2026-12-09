@@ -122,7 +122,9 @@ With a locally built image, the zip is in `sinks/kafka/target/` after `./mvnw in
 [`compose.radsec.yaml`](../../deploy/compose/compose.radsec.yaml) turns on RadSec (RFC 6614) on both RADIUS servers,
 TLS on ports 2083 (server-a) and 2084 (server-b) of this machine, with client certificates required
 ([config/radsec.properties](../../deploy/compose/config/radsec.properties); every NAS on the compose network allowed,
-shared secret `radsec`). `RADSEC_CERTS` names a directory with `ca.pem`, `server.pem` and `server.key` (PEM, the key
+shared secret `radsec`). It also turns on DTLS (RFC 7360) on the servers' UDP port 2083 with the same certificates and
+secret, and plain RADIUS over TCP (RFC 6613) on ports 1812 and 1813 with the NAS's secret, both inside the compose
+network. `RADSEC_CERTS` names a directory with `ca.pem`, `server.pem` and `server.key` (PEM, the key
 PKCS#8 and readable by the container's user, uid 10001); `scripts/bench.py --certificates certs` makes throwaway ones
 (valid two days; the harness refuses a `RADSEC_CERTS` that expires within a day). On Colima the directory must be under
 the home directory, which is what the VM shares.

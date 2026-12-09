@@ -141,7 +141,8 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
             if (transport.stream()) {
                 for (int s = 0; s < servers.size(); s++) {
                     for (int c = 0; c < transport.connections(); c++) {
-                        StreamLink<R> link = new StreamLink<>(s, servers.get(s), transport.tls(), array);
+                        StreamLink<R> link = new StreamLink<>(
+                                s, servers.get(s), transport.tls(), transport.kind() == Transport.Kind.DTLS, array);
                         link.connect(selector);
                         links.add(link);
                     }
@@ -155,6 +156,28 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
             close();
             throw e;
         }
+    }
+
+    /**
+     * Waits until every link is open, at most {@code max}, and returns how long it waited. Requests sent before would
+     * wait in their links and go out together once they open: a burst no NAS sends, which over DTLS overflows the
+     * server's socket buffer and is then measured as retransmissions. UDP has no links and does not wait.
+     */
+    long awaitOpen(Duration max) throws IOException {
+        long started = System.nanoTime();
+        long deadline = started + max.toNanos();
+        while (System.nanoTime() < deadline) {
+            boolean open = true;
+            for (StreamLink<R> link : links) {
+                open &= link.state() == StreamLink.State.OPEN;
+            }
+            if (open) {
+                break;
+            }
+            receive((r, answer, latency) -> {}); // drives the connects and handshakes; nothing is in flight yet
+            expire(System.nanoTime(), r -> {});
+        }
+        return System.nanoTime() - started;
     }
 
     /** Ports for {@code rate} requests a second: identifiers for what may be in flight during a timeout. */
@@ -377,6 +400,12 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
                     dropped(link, now);
                 }
             }
+            if (link.datagram()
+                    && link.state() == StreamLink.State.HANDSHAKING
+                    && now - link.connectedNanos() > timeoutNanos) {
+                // a DTLS flight lost on the way: the handshake begins again, as after a timeout of all its flights
+                dropped(link, now);
+            }
             if (link.state() != StreamLink.State.OPEN) {
                 // its requests wait for it to open (a reconnect storm is measured, not counted as losses), but no
                 // longer than all their attempts would have taken: a server refusing the stream does not stall the run
@@ -393,7 +422,17 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
             }
             for (int id = 0; id < RequestPort.IDS; id++) {
                 R r = link.inFlight[id];
-                if (r != null && now > r.deadlineNanos) {
+                if (r != null && now > r.deadlineNanos && link.datagram() && r.attempts <= retries) {
+                    // DTLS is a datagram transport: the same request again on its association, like a NAS (RFC 7360)
+                    r.attempts++;
+                    r.deadlineNanos = now + timeoutNanos;
+                    retransmissions++;
+                    try {
+                        link.write(r.bytes);
+                    } catch (IOException e) {
+                        dropped(link, now);
+                    }
+                } else if (r != null && now > r.deadlineNanos) {
                     link.inFlight[id] = null; // not sent again on the same connection (RFC 6613 §2.6.1)
                     link.freeIds.add(id);
                     inFlight--;

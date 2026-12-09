@@ -106,6 +106,12 @@ final class AccessLoad {
                 code -> true, // Accept, Reject and Challenge are all answers
                 random,
                 Request[]::new)) {
+            if (settings.transport().stream()) { // the run begins once the links are open
+                long waited = ports.awaitOpen(settings.timeout());
+                start += waited;
+                end += waited;
+                nextSendAt += waited;
+            }
             while (true) {
                 long now = System.nanoTime();
                 if (now >= end && ports.inFlight() == 0) {
