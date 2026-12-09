@@ -72,6 +72,7 @@ final class UdpAgent implements Agent {
     private final RadiusPacket packet = new RadiusPacket();
     private final RadiusAuthenticator authenticator = new RadiusAuthenticator();
     private final AccountingResponses responses = new AccountingResponses(authenticator);
+    private final RequestVerifier verifier = new RequestVerifier(authenticator);
     private final RadiusPacketEncoder encoder = new RadiusPacketEncoder();
     private final AccountingAttributeExtractor extractor;
     private final AccountingFields fields = new AccountingFields();
@@ -209,20 +210,19 @@ final class UdpAgent implements Agent {
             return;
         }
         byte[] secret = nas.secret();
-        if (!authenticator.verifyAccountingRequest(packet, secret)) {
-            stats.increment(Counter.AUTHENTICATOR_FAILED);
-            return;
+        int verdict = verifier.accounting(packet, nas);
+        switch (RequestVerifier.status(verdict)) {
+            case RequestVerifier.OK -> {}
+            case RequestVerifier.AUTHENTICATOR_FAILED -> {
+                stats.increment(Counter.AUTHENTICATOR_FAILED);
+                return;
+            }
+            default -> {
+                stats.increment(Counter.MESSAGE_AUTHENTICATOR_FAILED);
+                return;
+            }
         }
-        boolean hasMa = packet.hasMessageAuthenticator();
-        NasClient.MessageAuthenticatorPolicy policy = nas.messageAuthenticator();
-        if (policy != NasClient.MessageAuthenticatorPolicy.OFF
-                && (hasMa || policy == NasClient.MessageAuthenticatorPolicy.REQUIRED)
-                && (!hasMa || !authenticator.verifyRequestMessageAuthenticator(packet, secret))) {
-            stats.increment(Counter.MESSAGE_AUTHENTICATOR_FAILED);
-            return;
-        }
-        boolean respondWithMa = policy == NasClient.MessageAuthenticatorPolicy.REQUIRED
-                || (policy == NasClient.MessageAuthenticatorPolicy.OPTIONAL && hasMa);
+        boolean respondWithMa = (verdict & RequestVerifier.RESPOND_WITH_MESSAGE_AUTHENTICATOR) != 0;
 
         int auth = packet.authenticatorOffset();
         long cacheKey = ResponseCache.requestKey(from, route, packet, received);
@@ -471,9 +471,7 @@ final class UdpAgent implements Agent {
             stats.increment(Counter.UNKNOWN_NAS);
             return;
         }
-        if (!packet.hasMessageAuthenticator()
-                || !authenticator.verifyRequestMessageAuthenticator(packet, nas.secret())
-                || !stats.connected()) {
+        if (verifier.statusServer(packet, nas) != RequestVerifier.OK || !stats.connected()) {
             stats.increment(Counter.STATUS_SERVER_IGNORED);
             return;
         }

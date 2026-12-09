@@ -6,7 +6,6 @@ package io.radiusward.server;
 
 import static io.radiusward.radius.codec.attributes.Ietf.USER_NAME;
 
-import io.radiusward.radius.codec.AccessRequests;
 import io.radiusward.radius.codec.DecodeStatus;
 import io.radiusward.radius.codec.RadiusAuthenticator;
 import io.radiusward.radius.codec.RadiusCode;
@@ -54,6 +53,7 @@ final class AuthAgent implements Agent, Proxy.Replies {
     private final UnsafeBuffer sending = new UnsafeBuffer(sendBuffer);
     private final RadiusPacket packet = new RadiusPacket();
     private final RadiusAuthenticator authenticator = new RadiusAuthenticator();
+    private final RequestVerifier verifier = new RequestVerifier(authenticator);
     private final io.radiusward.radius.codec.AccessResponses statusResponses =
             new io.radiusward.radius.codec.AccessResponses(new RadiusAuthenticator());
     private final ReplyCache cache;
@@ -226,18 +226,7 @@ final class AuthAgent implements Agent, Proxy.Replies {
             stats.increment(AuthStats.Counter.UNKNOWN_NAS);
             return;
         }
-        boolean hasMa = packet.hasMessageAuthenticator();
-        NasClient.MessageAuthenticatorPolicy policy = nas.accessMessageAuthenticator();
-        boolean required = policy == NasClient.MessageAuthenticatorPolicy.REQUIRED
-                || packet.findAttribute(AccessRequests.EAP_MESSAGE) >= 0; // RFC 3579 §3.2
-        if (!hasMa && required) {
-            stats.increment(AuthStats.Counter.MESSAGE_AUTHENTICATOR_MISSING);
-            return;
-        }
-        if (hasMa
-                && (policy != NasClient.MessageAuthenticatorPolicy.OFF || required)
-                && !authenticator.verifyRequestMessageAuthenticator(packet, nas.secret())) {
-            stats.increment(AuthStats.Counter.MESSAGE_AUTHENTICATOR_FAILED);
+        if (!verified(verifier.access(packet, nas))) {
             return;
         }
 
@@ -309,17 +298,25 @@ final class AuthAgent implements Agent, Proxy.Replies {
             stats.increment(AuthStats.Counter.UNKNOWN_NAS);
             return;
         }
-        if (!packet.hasMessageAuthenticator()) {
-            stats.increment(AuthStats.Counter.MESSAGE_AUTHENTICATOR_MISSING);
-            return;
-        }
-        if (!authenticator.verifyRequestMessageAuthenticator(packet, nas.secret())) {
-            stats.increment(AuthStats.Counter.MESSAGE_AUTHENTICATOR_FAILED);
+        if (!verified(verifier.statusServer(packet, nas))) {
             return;
         }
         stats.increment(AuthStats.Counter.STATUS_SERVER);
         int length = statusResponses.encode(packet, RadiusCode.ACCESS_ACCEPT, received, 0, 0, sending, 0, nas.secret());
         send(sendBuffer, sending, length, from, route);
+    }
+
+    /** Whether the verdict lets the request on; if not, it is counted as missing or failed. */
+    private boolean verified(int verdict) {
+        switch (RequestVerifier.status(verdict)) {
+            case RequestVerifier.OK -> {
+                return true;
+            }
+            case RequestVerifier.MESSAGE_AUTHENTICATOR_MISSING ->
+                stats.increment(AuthStats.Counter.MESSAGE_AUTHENTICATOR_MISSING);
+            default -> stats.increment(AuthStats.Counter.MESSAGE_AUTHENTICATOR_FAILED);
+        }
+        return false;
     }
 
     /** From this socket, or back to the RadSec connection the request came from. */
