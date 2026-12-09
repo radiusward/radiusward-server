@@ -103,10 +103,7 @@ final class InnerProxy {
 
     /** MS-CHAPv2: the user name unstripped, since the peer's challenge hash covers it. */
     Result msChapV2(String user, EapMethod.MsChapV2 exchange) {
-        byte[] response = new byte[50];
-        response[0] = (byte) exchange.ident();
-        System.arraycopy(exchange.peerChallenge(), 0, response, 2, 16);
-        System.arraycopy(exchange.ntResponse(), 0, response, 26, 24);
+        byte[] response = MsChap.v2Response(exchange.ident(), exchange.peerChallenge(), exchange.ntResponse());
         return send(
                 realm(user),
                 user,

@@ -4,18 +4,15 @@
  */
 package io.radiusward.client;
 
-import io.radiusward.auth.Md4;
+import io.radiusward.eap.MsChap;
 import io.radiusward.radius.codec.AccessRequests;
 import io.radiusward.radius.codec.RadiusPacketEncoder;
 import io.radiusward.radius.codec.attributes.Microsoft;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
-import java.util.Arrays;
 import java.util.Locale;
 import java.util.Random;
-import javax.crypto.Cipher;
-import javax.crypto.spec.SecretKeySpec;
 import org.agrona.concurrent.UnsafeBuffer;
 
 /**
@@ -86,11 +83,10 @@ public final class Credentials {
             case MSCHAPV2 -> {
                 byte[] authenticatorChallenge = bytes(16);
                 byte[] peerChallenge = bytes(16);
-                byte[] response = new byte[50]; // Ident, Flags, Peer-Challenge, 8 reserved, NT-Response
-                response[0] = (byte) random.nextInt(256);
-                System.arraycopy(peerChallenge, 0, response, 2, 16);
-                System.arraycopy(
-                        ntResponse(authenticatorChallenge, peerChallenge, user, password), 0, response, 26, 24);
+                byte[] response = MsChap.v2Response(
+                        random.nextInt(256),
+                        peerChallenge,
+                        ntResponse(authenticatorChallenge, peerChallenge, user, password));
                 encoder.vendorAttribute(Microsoft.VENDOR_ID, Microsoft.CHAP_CHALLENGE, authenticatorChallenge);
                 encoder.vendorAttribute(Microsoft.VENDOR_ID, Microsoft.CHAP2_RESPONSE, response);
             }
@@ -115,41 +111,13 @@ public final class Credentials {
         return out;
     }
 
-    /** RFC 2759 GenerateNTResponse: ChallengeHash, then ChallengeResponse with the NT password hash. */
+    /**
+     * RFC 2759 GenerateNTResponse: ChallengeHash (the user name without a {@code DOMAIN\\} prefix), then
+     * ChallengeResponse with the NT password hash ({@link MsChap#ntResponse}).
+     */
     public static byte[] ntResponse(byte[] authenticatorChallenge, byte[] peerChallenge, String user, String password) {
-        MessageDigest sha = digest("SHA-1");
-        sha.update(peerChallenge);
-        sha.update(authenticatorChallenge);
-        sha.update(userWithoutDomain(user).getBytes(StandardCharsets.UTF_8));
-        byte[] challenge = Arrays.copyOf(sha.digest(), 8);
-        byte[] z = Arrays.copyOf(Md4.digest(password.getBytes(StandardCharsets.UTF_16LE)), 21);
-        byte[] out = new byte[24];
-        for (int i = 0; i < 3; i++) {
-            System.arraycopy(des(Arrays.copyOfRange(z, i * 7, i * 7 + 7), challenge), 0, out, i * 8, 8);
-        }
-        return out;
-    }
-
-    private static String userWithoutDomain(String user) {
-        int slash = user.lastIndexOf('\\');
-        return slash < 0 ? user : user.substring(slash + 1);
-    }
-
-    /** DES with a 56-bit key spread over 8 bytes (parity bits left to the cipher). */
-    private static byte[] des(byte[] key7, byte[] block) {
-        byte[] key = new byte[8];
-        key[0] = (byte) (key7[0] & 0xFE);
-        for (int i = 1; i < 7; i++) {
-            key[i] = (byte) ((key7[i - 1] << (8 - i) | (key7[i] & 0xFF) >>> i) & 0xFE);
-        }
-        key[7] = (byte) (key7[6] << 1 & 0xFE);
-        try {
-            Cipher cipher = Cipher.getInstance("DES/ECB/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "DES"));
-            return cipher.doFinal(block);
-        } catch (GeneralSecurityException e) {
-            throw new IllegalStateException("DES is part of every JDK", e);
-        }
+        return MsChap.ntResponse(
+                authenticatorChallenge, peerChallenge, user.getBytes(StandardCharsets.UTF_8), MsChap.ntHash(password));
     }
 
     private static MessageDigest digest(String algorithm) {

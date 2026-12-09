@@ -195,4 +195,58 @@ class MsChapTest {
                 .as("after a long one, a short one again")
                 .isEqualTo("8846F7EAEE8FB117AD06BDD830B7586C");
     }
+
+    /** RFC 2759 §9.2: user "User", password "clientPass". */
+    @Test
+    void theNtResponseTheResponseLayoutAndTheServersProofFollowRfc2759() {
+        byte[] authenticatorChallenge = hex("5B5D7C7D7B3F2F3E3C2C602132262628");
+        byte[] peerChallenge = hex("21402324255E262A28295F2B3A337C7E");
+        byte[] ntHash = MsChap.ntHash("clientPass");
+        byte[] ntResponse = MsChap.ntResponse(
+                authenticatorChallenge, peerChallenge, "User".getBytes(StandardCharsets.US_ASCII), ntHash);
+        assertThat(hex(ntResponse)).isEqualTo("82309ECD8D708B5EA08FAA3981CD83544233114A3D85D6DF");
+        assertThat(MsChap.ntResponse(
+                        authenticatorChallenge,
+                        peerChallenge,
+                        "CORP\\User".getBytes(StandardCharsets.US_ASCII),
+                        ntHash))
+                .as("a domain prefix is not hashed")
+                .isEqualTo(ntResponse);
+
+        byte[] response = MsChap.v2Response(7, peerChallenge, ntResponse);
+        assertThat(response).hasSize(MsChap.V2_RESPONSE_LENGTH);
+        assertThat(response[0]).isEqualTo((byte) 7);
+        assertThat(response[1]).as("flags").isZero();
+        assertThat(java.util.Arrays.copyOfRange(response, 2, 18)).isEqualTo(peerChallenge);
+        assertThat(java.util.Arrays.copyOfRange(response, 18, 26))
+                .as("reserved")
+                .containsOnly(0);
+        assertThat(java.util.Arrays.copyOfRange(response, 26, 50)).isEqualTo(ntResponse);
+
+        byte[] challengeHash =
+                MsChap.challengeHash(peerChallenge, authenticatorChallenge, "User".getBytes(StandardCharsets.US_ASCII));
+        String proof = "S=407A5589115FD0D6209F510FE9C04566932CDA56";
+        assertThat(MsChap.verifiesAuthenticatorResponse(proof, ntHash, ntResponse, challengeHash))
+                .isTrue();
+        assertThat(MsChap.verifiesAuthenticatorResponse(proof + " M=Welcome", ntHash, ntResponse, challengeHash))
+                .as("a message may follow")
+                .isTrue();
+        assertThat(MsChap.verifiesAuthenticatorResponse(proof + "00", ntHash, ntResponse, challengeHash))
+                .as("but not more digits")
+                .isFalse();
+        assertThat(MsChap.verifiesAuthenticatorResponse(proof.replace('4', '5'), ntHash, ntResponse, challengeHash))
+                .isFalse();
+        assertThat(MsChap.verifiesAuthenticatorResponse(proof, MsChap.ntHash("wrong"), ntResponse, challengeHash))
+                .as("a server that did not know the password")
+                .isFalse();
+    }
+
+    @Test
+    void theNtHashEncodesALoneSurrogateAsTheJdkDoes() {
+        for (String password : new String[] {"pa\uD83Dss", "\uDE00x", "end\uD83D", "\uD83D\uDE00 paired"}) {
+            assertThat(MsChap.ntHash(password))
+                    .as(password)
+                    .isEqualTo(Md4.digest(password.getBytes(StandardCharsets.UTF_16LE)));
+        }
+    }
 }

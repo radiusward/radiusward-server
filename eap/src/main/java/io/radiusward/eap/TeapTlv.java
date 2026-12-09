@@ -40,4 +40,61 @@ public final class TeapTlv {
         System.arraycopy(value, 0, t, 4, value.length);
         return t;
     }
+
+    /**
+     * One TLV of PEAP's or TEAP's Type-Length-Value list (MS-PEAP §2.2.8, RFC 7170 §4.2).
+     *
+     * @param raw the type field as sent, the Mandatory bit included
+     * @param type the type without the Mandatory and Reserved bits
+     * @param value its value
+     * @param whole the TLV with its header (a crypto-binding is checked over it)
+     */
+    public record Tlv(int raw, int type, byte[] value, byte[] whole) {
+
+        public boolean mandatory() {
+            return (raw & MANDATORY) != 0;
+        }
+
+        /** The same TLV: {@code whole} holds the header and the value. */
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Tlv t && java.util.Arrays.equals(whole, t.whole);
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Arrays.hashCode(whole);
+        }
+
+        @Override
+        public String toString() {
+            return "Tlv[type=" + type + (mandatory() ? ", mandatory" : "") + ", " + value.length + " bytes]";
+        }
+    }
+
+    /**
+     * The TLVs of {@code data} in order, or {@code null} when the last one is cut off: a TLV whose length runs past the
+     * data, or a header of fewer than four bytes, is refused, never padded.
+     */
+    public static java.util.List<Tlv> parse(byte[] data) {
+        java.util.List<Tlv> tlvs = new java.util.ArrayList<>();
+        int at = 0;
+        while (at < data.length) {
+            if (at + 4 > data.length) {
+                return null;
+            }
+            int raw = ((data[at] & 0xFF) << 8) | (data[at + 1] & 0xFF);
+            int length = ((data[at + 2] & 0xFF) << 8) | (data[at + 3] & 0xFF);
+            if (at + 4 + length > data.length) {
+                return null;
+            }
+            tlvs.add(new Tlv(
+                    raw,
+                    raw & 0x3FFF,
+                    java.util.Arrays.copyOfRange(data, at + 4, at + 4 + length),
+                    java.util.Arrays.copyOfRange(data, at, at + 4 + length)));
+            at += 4 + length;
+        }
+        return tlvs;
+    }
 }

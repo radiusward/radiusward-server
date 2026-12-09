@@ -370,34 +370,27 @@ final class Teap extends TlsTunnel {
         byte[] binding; // the whole TLV, header included
 
         static Tlvs parse(byte[] data) {
+            java.util.List<TeapTlv.Tlv> tlvs = TeapTlv.parse(data);
+            if (tlvs == null) {
+                return null;
+            }
             Tlvs t = new Tlvs();
-            int at = 0;
-            while (at < data.length) {
-                if (at + 4 > data.length) {
-                    return null;
-                }
-                int raw = ((data[at] & 0xFF) << 8) | (data[at + 1] & 0xFF);
-                int type = raw & 0x3FFF;
-                int length = ((data[at + 2] & 0xFF) << 8) | (data[at + 3] & 0xFF);
-                if (at + 4 + length > data.length) {
-                    return null;
-                }
-                byte[] value = Arrays.copyOfRange(data, at + 4, at + 4 + length);
-                switch (type) {
+            for (TeapTlv.Tlv tlv : tlvs) {
+                byte[] value = tlv.value();
+                switch (tlv.type()) {
                     case TLV_RESULT -> t.result = status(value);
                     case TLV_INTERMEDIATE_RESULT -> t.intermediate = status(value);
                     case TLV_NAK -> t.nak = true;
                     case TLV_EAP_PAYLOAD -> t.eapPayload = payload(value);
                     case TLV_BASIC_PASSWORD_AUTH_RESP -> t.basicAuth = value;
-                    case TLV_CRYPTO_BINDING -> t.binding = Arrays.copyOfRange(data, at, at + 4 + length);
+                    case TLV_CRYPTO_BINDING -> t.binding = tlv.whole();
                     case TLV_IDENTITY_TYPE, TLV_ERROR -> {}
                     default -> {
-                        if ((raw & MANDATORY) != 0) {
+                        if (tlv.mandatory()) {
                             return null; // a mandatory TLV we do not support (§4.3.1)
                         }
                     }
                 }
-                at += 4 + length;
             }
             return t;
         }
