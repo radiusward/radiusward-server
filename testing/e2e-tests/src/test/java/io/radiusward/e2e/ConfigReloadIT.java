@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.qameta.allure.Epic;
 import io.qameta.allure.Feature;
 import io.qameta.allure.Link;
+import io.radiusward.testing.Await;
 import java.nio.file.Files;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
@@ -41,11 +42,15 @@ class ConfigReloadIT extends E2eTestBase {
         cluster.hangUp("server-a");
         nas.ack(port, Nas.request(2, 1, "reload-1", 0));
         assertThat(cluster.running("server-a")).isTrue();
-        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos(); // the log is written asynchronously
-        while (!Files.readString(dir.resolve("server-a.log")).contains("configuration reloaded")
-                && System.nanoTime() < deadline) {
-            Thread.sleep(50);
-        }
+        Await.succeeds(
+                Duration.ofSeconds(10),
+                "configuration reloaded in server-a.log",
+                () -> { // written async
+                    if (!Files.readString(dir.resolve("server-a.log")).contains("configuration reloaded")) {
+                        throw new AssertionError("not logged yet");
+                    }
+                    return true;
+                });
         assertThat(Files.readString(dir.resolve("server-a.log"))).contains("configuration reloaded");
     }
 }

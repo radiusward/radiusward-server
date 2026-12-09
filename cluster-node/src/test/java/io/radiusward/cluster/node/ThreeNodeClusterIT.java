@@ -121,14 +121,13 @@ class ThreeNodeClusterIT {
         ClusterNode newLeader = awaitLeader(oldLeader);
         assertThat(newLeader.config().nodeId()).isNotEqualTo(oldLeader);
 
-        Outcome afterFailover = null;
-        long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
-        while (afterFailover == null && System.nanoTime() < deadline) {
-            if (client == null || client.isClosed()) {
-                connectClient();
-            }
-            afterFailover = trySend(4, 100, AccountingStateMachine.STATUS_INTERIM, 600, Duration.ofSeconds(2));
-        }
+        Outcome afterFailover = io.radiusward.testing.Await.value(
+                Duration.ofSeconds(20), "the interim applied by the new leader", () -> {
+                    if (client == null || client.isClosed()) {
+                        connectClient();
+                    }
+                    return trySend(4, 100, AccountingStateMachine.STATUS_INTERIM, 600, Duration.ofSeconds(2));
+                });
         assertThat(afterFailover).isEqualTo(Outcome.APPLIED);
         assertThat(send(5, 100, AccountingStateMachine.STATUS_INTERIM, 600)).isEqualTo(Outcome.DUPLICATE);
         await(() -> allDigestsEqual(2), "remaining replicas converge");
