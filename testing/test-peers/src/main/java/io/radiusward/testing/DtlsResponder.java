@@ -66,7 +66,7 @@ public final class DtlsResponder implements AutoCloseable {
         byte[] in = new byte[64 * 1024];
         DatagramPacket datagram = new DatagramPacket(in, in.length);
         try {
-            while (true) {
+            while (!socket.isClosed()) {
                 datagram.setLength(in.length);
                 socket.receive(datagram);
                 SocketAddress from = datagram.getSocketAddress();

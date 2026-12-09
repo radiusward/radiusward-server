@@ -231,8 +231,11 @@ public final class TestPki {
                     new GeneralNames(new GeneralName(GeneralName.dNSName, subject.substring(3))));
         }
         KeyPair signer = issuer == null ? keys : issuer.keys();
-        X509Certificate certificate = new JcaX509CertificateConverter()
-                .getCertificate(b.build(new JcaContentSignerBuilder("SHA256withECDSA").build(signer.getPrivate())));
+        X509Certificate certificate = java.util.Objects.requireNonNull(
+                new JcaX509CertificateConverter()
+                        .getCertificate(
+                                b.build(new JcaContentSignerBuilder("SHA256withECDSA").build(signer.getPrivate()))),
+                subject + ": no certificate");
         return new Issued(keys, certificate);
     }
 

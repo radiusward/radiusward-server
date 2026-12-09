@@ -77,7 +77,7 @@ public final class StreamResponder implements AutoCloseable {
 
     private void accept() {
         try {
-            while (true) {
+            while (!server.isClosed()) {
                 Socket socket = server.accept();
                 int n = connections.incrementAndGet();
                 if (open.get() >= maxOpen) {
