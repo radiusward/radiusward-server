@@ -97,7 +97,7 @@ class ClusterNodeConfigTest {
         assertThatThrownBy(() -> ClusterNodeConfig.from(
                         Config.of(Map.of("cluster.node.id", "0", "archive.file.sync.level", "3"))))
                 .isInstanceOf(ConfigException.class)
-                .hasMessageContaining("expected 0, 1 or 2");
+                .hasMessageContaining("archive.file.sync.level: expected 0 to 2");
         assertThatThrownBy(() -> ClusterNodeConfig.from(
                         Config.of(Map.of("cluster.node.id", "0", "archive.segment.length", "3m"))))
                 .isInstanceOf(ConfigException.class)

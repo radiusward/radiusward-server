@@ -82,10 +82,7 @@ final class AuthLog implements AutoCloseable {
         if (!table.matches("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)?")) {
             throw new ConfigException("auth.log.sql.table: a table name ([schema.]name)");
         }
-        int capacity = config.integer("auth.log.queue", 10_000);
-        if (capacity < 1) {
-            throw new ConfigException("auth.log.queue: at least 1");
-        }
+        int capacity = config.atLeast("auth.log.queue", 10_000, 1);
         Properties properties = new Properties();
         properties.setProperty("user", config.string("auth.log.sql.user", ""));
         properties.setProperty("password", config.string("auth.log.sql.password", ""));

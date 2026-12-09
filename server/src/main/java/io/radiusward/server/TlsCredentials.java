@@ -127,6 +127,22 @@ final class TlsCredentials {
         nextCheck = System.currentTimeMillis() + checkEveryMillis;
     }
 
+    /** TLS 1.3, whose key material is exported differently from 1.2's. */
+    static final String TLS13 = "TLSv1.3";
+
+    /** The TLS versions radiusward speaks, and offers unless a setting narrows them; nothing older. */
+    static final List<String> SUPPORTED_VERSIONS = List.of("TLSv1.2", TLS13);
+
+    /** The same, for {@code setEnabledProtocols}. */
+    static String[] protocols() {
+        return SUPPORTED_VERSIONS.toArray(String[]::new);
+    }
+
+    /** The TLS versions to offer ({@code <key>}): some of {@link #SUPPORTED_VERSIONS}, all of them by default. */
+    static List<String> versions(Config config, String key) {
+        return config.choices(key, SUPPORTED_VERSIONS, protocols());
+    }
+
     /**
      * The revocation and reload settings below {@code prefix} ({@code auth.eap.tls.}, {@code radsec.}): {@code crl},
      * {@code revocation}, {@code ocsp.url}, {@code ocsp.timeout}, {@code revocation.soft.fail}, {@code reload}.

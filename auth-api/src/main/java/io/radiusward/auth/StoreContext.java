@@ -60,6 +60,19 @@ public record StoreContext(
         }
     }
 
+    /** An integer from {@code min} to {@code max} ({@code Integer.MAX_VALUE}: no upper bound). */
+    public int integer(String key, int fallback, int min, int max) {
+        String text = settings.get(key);
+        if (text == null) {
+            return fallback;
+        }
+        try {
+            return io.radiusward.units.Units.integer(text, min, max);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("auth.store." + name + "." + key + ": " + e.getMessage());
+        }
+    }
+
     public String required(String key) {
         String value = settings.get(key);
         if (value == null || value.isBlank()) {

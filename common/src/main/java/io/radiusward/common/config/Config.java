@@ -270,6 +270,87 @@ public final class Config {
         return new ConfigException(key + ": required (set it in the properties file or " + envName(key) + ")");
     }
 
+    /** An integer from {@code min} to {@code max}: {@code key: expected min to max, got "v"}. */
+    public int integer(String key, int fallback, int min, int max) {
+        int value = integer(key, fallback);
+        if (value < min || value > max) {
+            throw invalid(key, Integer.toString(value), min + " to " + max);
+        }
+        return value;
+    }
+
+    /** An integer of at least {@code min}, e.g. a capacity or a thread count. */
+    public int atLeast(String key, int fallback, int min) {
+        int value = integer(key, fallback);
+        if (value < min) {
+            throw invalid(key, Integer.toString(value), "at least " + min);
+        }
+        return value;
+    }
+
+    /** A port, 0 to 65535; 0 binds any free port (tests). */
+    public int port(String key, int fallback) {
+        return integer(key, fallback, 0, 65_535);
+    }
+
+    /** A duration of more than zero, e.g. a timeout or an interval. */
+    public Duration positive(String key, Duration fallback) {
+        Duration value = duration(key, fallback);
+        if (value.isZero() || value.isNegative()) {
+            throw invalid(key, string(key, fallback.toString()), "more than zero");
+        }
+        return value;
+    }
+
+    /**
+     * One of {@code allowed}, in any case and returned as {@code allowed} spells it:
+     * {@code key: expected a, b or c, got "v"}.
+     */
+    public String choice(String key, String fallback, String... allowed) {
+        return match(key, string(key, fallback).trim(), allowed);
+    }
+
+    /** A list of which every item is one of {@code allowed}, each returned as {@code allowed} spells it. */
+    public List<String> choices(String key, List<String> fallback, String... allowed) {
+        List<String> values = new java.util.ArrayList<>();
+        for (String value : list(key, fallback)) {
+            values.add(match(key, value, allowed));
+        }
+        return List.copyOf(values);
+    }
+
+    /**
+     * The names below {@code prefix} whose {@code <prefix>.<name>.<flag>} is true, e.g.
+     * {@code namesWhere("nas", "tcp")} for the NAS entries allowed over TCP. Sorted.
+     */
+    public Set<String> namesWhere(String prefix, String flag) {
+        String p = prefix.endsWith(".") ? prefix : prefix + ".";
+        Set<String> names = new TreeSet<>();
+        for (String name : names(prefix)) {
+            if (bool(p + name + "." + flag, false)) {
+                names.add(name);
+            }
+        }
+        return names;
+    }
+
+    private static String match(String key, String value, String... allowed) {
+        for (String a : allowed) {
+            if (a.equalsIgnoreCase(value)) {
+                return a;
+            }
+        }
+        throw invalid(key, value, words(allowed));
+    }
+
+    /** {@code a}, {@code a or b}, {@code a, b or c}. */
+    private static String words(String... allowed) {
+        if (allowed.length == 1) {
+            return allowed[0];
+        }
+        return String.join(", ", Arrays.copyOf(allowed, allowed.length - 1)) + " or " + allowed[allowed.length - 1];
+    }
+
     private static ConfigException invalid(String key, String value, String expected) {
         return new ConfigException(key + ": expected " + expected + ", got \"" + value + "\"");
     }

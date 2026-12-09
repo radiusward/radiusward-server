@@ -62,9 +62,9 @@ public final class ClusterBackupNode implements AutoCloseable {
             }
             return new Settings(
                     config.list("cluster.members", List.of("localhost", "localhost", "localhost")),
-                    config.integer("cluster.base.port", 9000),
+                    config.port("cluster.base.port", 9000),
                     config.string("backup.host", "localhost"),
-                    config.integer("backup.port", 9900),
+                    config.port("backup.port", 9900),
                     new File(config.string("backup.data.dir", ".local/data/backup")),
                     config.string(
                             "backup.aeron.dir",

@@ -202,10 +202,7 @@ public record ProxyConfig(
                     throw new ConfigException(prefix + "servers: no home." + s + ".*");
                 }
             }
-            String type = config.string(prefix + "type", "failover").trim();
-            if (!type.equals("failover") && !type.equals("load-balance")) {
-                throw new ConfigException(prefix + "type: failover or load-balance, got " + type);
-            }
+            String type = config.choice(prefix + "type", "failover", "failover", "load-balance");
             pools.put(id, new Pool(id, servers, type.equals("load-balance")));
         }
         List<Realm> realms = new ArrayList<>();
@@ -235,10 +232,7 @@ public record ProxyConfig(
         }
         realms.sort((a, b) ->
                 a.name().equals("*") ? 1 : b.name().equals("*") ? -1 : a.name().compareTo(b.name()));
-        int pending = config.integer("proxy.pending", 1024);
-        if (pending < 1) {
-            throw new ConfigException("proxy.pending: at least 1");
-        }
+        int pending = config.atLeast("proxy.pending", 1024, 1);
         return new ProxyConfig(
                 true,
                 config.duration("proxy.timeout", Duration.ofSeconds(3)),
@@ -251,18 +245,17 @@ public record ProxyConfig(
                 Map.copyOf(homes),
                 anyDiscovery ? discovery(config) : Discovery.OFF,
                 config.bool("proxy.require.message-authenticator", true),
-                config.integer("proxy.coa.port", 3799),
+                config.port("proxy.coa.port", 3799),
                 config.bool("proxy.inner", false));
     }
 
     private static Home home(Config config, String id) {
         String prefix = "home." + id + ".";
-        Transport transport = switch (config.string(prefix + "transport", "udp").trim()) {
-            case "udp" -> Transport.UDP;
+        Transport transport = switch (config.choice(prefix + "transport", "udp", "udp", "tls", "tcp", "dtls")) {
             case "tls" -> Transport.TLS;
             case "tcp" -> Transport.TCP;
             case "dtls" -> Transport.DTLS;
-            default -> throw new ConfigException(prefix + "transport: udp, tls, tcp or dtls");
+            default -> Transport.UDP;
         };
         boolean tls = transport == Transport.TLS;
         boolean secured = tls || transport == Transport.DTLS;
@@ -273,7 +266,7 @@ public record ProxyConfig(
         try {
             port = colon > 0 && address.indexOf(':') == colon
                     ? io.radiusward.units.Units.port(address.substring(colon + 1))
-                    : config.integer(prefix + "port", secured ? 2083 : 1812);
+                    : config.port(prefix + "port", secured ? 2083 : 1812);
         } catch (IllegalArgumentException e) {
             throw new ConfigException(prefix + "address: " + e.getMessage());
         }

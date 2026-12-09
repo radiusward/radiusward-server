@@ -121,19 +121,14 @@ public record RadsecConfig(
         boolean udp = config.bool("radsec.dtls.enabled", false);
         Plain plain = Plain.DISABLED;
         if (config.bool("radius.tcp.enabled", false)) {
-            java.util.Set<String> names = new java.util.TreeSet<>();
-            for (String name : config.names("nas")) {
-                if (config.bool("nas." + name + ".tcp", false)) {
-                    names.add(name);
-                }
-            }
+            java.util.Set<String> names = config.namesWhere("nas", "tcp");
             if (names.isEmpty()) {
                 throw new ConfigException("radius.tcp.enabled: no NAS entry allows it; set nas.<name>.tcp = true");
             }
             plain = new Plain(
                     true,
-                    config.integer("radius.tcp.auth.port", 1812),
-                    config.integer("radius.tcp.acct.port", 1813),
+                    config.port("radius.tcp.auth.port", 1812),
+                    config.port("radius.tcp.acct.port", 1813),
                     java.util.Set.copyOf(names));
         }
         if (!tcp && !udp) {
@@ -160,12 +155,7 @@ public record RadsecConfig(
             throw new ConfigException(
                     "radsec.ca: required, RadSec and DTLS clients authenticate with certificates (RFC 6614, RFC 7360)");
         }
-        List<String> versions = config.list("radsec.versions", List.of("TLSv1.2", "TLSv1.3"));
-        for (String v : versions) {
-            if (!v.equals("TLSv1.2") && !v.equals("TLSv1.3")) {
-                throw new ConfigException("radsec.versions: TLSv1.2 and/or TLSv1.3, got " + v);
-            }
-        }
+        List<String> versions = TlsCredentials.versions(config, "radsec.versions");
         int connections = connections(config);
         Map<String, Client> clients = tcp ? clients(config, "radsec", DEFAULT_SECRET) : Map.of();
         if (tcp && clients.isEmpty()) {
@@ -177,17 +167,11 @@ public record RadsecConfig(
             if (dtlsClients.isEmpty()) {
                 throw new ConfigException("radsec.dtls.enabled: no NAS entry allows it; set nas.<name>.dtls = true");
             }
-            int associations = config.integer("radsec.dtls.associations", 256);
-            if (associations < 1) {
-                throw new ConfigException("radsec.dtls.associations: at least 1");
-            }
-            Duration retransmit = config.duration("radsec.dtls.retransmit", Duration.ofSeconds(1));
-            if (retransmit.isZero() || retransmit.isNegative()) {
-                throw new ConfigException("radsec.dtls.retransmit: more than zero");
-            }
+            int associations = config.atLeast("radsec.dtls.associations", 256, 1);
+            Duration retransmit = config.positive("radsec.dtls.retransmit", Duration.ofSeconds(1));
             dtls = new Dtls(
                     true,
-                    config.integer("radsec.dtls.port", 2083),
+                    config.port("radsec.dtls.port", 2083),
                     associations,
                     config.duration("radsec.dtls.idle.timeout", Duration.ofMinutes(15)),
                     retransmit,
@@ -197,7 +181,7 @@ public record RadsecConfig(
         return new RadsecConfig(
                 true,
                 listenHost,
-                config.integer("radsec.port", 2083),
+                config.port("radsec.port", 2083),
                 TlsCredentials.from(
                         config,
                         "radsec.",
@@ -217,19 +201,11 @@ public record RadsecConfig(
     }
 
     private static int handshakeThreads(Config config) {
-        int threads = config.integer("radsec.handshake.threads", 2);
-        if (threads < 1) {
-            throw new ConfigException("radsec.handshake.threads: at least 1");
-        }
-        return threads;
+        return config.atLeast("radsec.handshake.threads", 2, 1);
     }
 
     private static int connections(Config config) {
-        int connections = config.integer("radsec.connections", 256);
-        if (connections < 1) {
-            throw new ConfigException("radsec.connections: at least 1");
-        }
-        return connections;
+        return config.atLeast("radsec.connections", 256, 1);
     }
 
     /** The NAS entries with {@code nas.<name>.<key> = true}, their {@code .secret} and {@code .identity}. */

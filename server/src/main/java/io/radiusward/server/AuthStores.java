@@ -230,11 +230,7 @@ record AuthStores(
     }
 
     private static int bcryptMaxCost(Config config) {
-        int cost = config.integer("auth.bcrypt.max.cost", 14);
-        if (cost < BCrypt.MIN_COST || cost > BCrypt.MAX_COST) {
-            throw new ConfigException("auth.bcrypt.max.cost: between " + BCrypt.MIN_COST + " and " + BCrypt.MAX_COST);
-        }
-        return cost;
+        return config.integer("auth.bcrypt.max.cost", 14, BCrypt.MIN_COST, BCrypt.MAX_COST);
     }
 
     /** The stores asked for a request from NAS entry {@code nas}, in order. */

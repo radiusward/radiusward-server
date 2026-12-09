@@ -255,7 +255,7 @@ final class InnerProxy {
         javax.net.ssl.SSLSocket tls =
                 (javax.net.ssl.SSLSocket) context.getSocketFactory().createSocket(plain, serverName, home.port(), true);
         try {
-            tls.setEnabledProtocols(new String[] {"TLSv1.2", "TLSv1.3"});
+            tls.setEnabledProtocols(TlsCredentials.protocols());
             javax.net.ssl.SSLParameters params = tls.getSSLParameters();
             params.setEndpointIdentificationAlgorithm("HTTPS"); // the certificate must name serverName
             if (!serverName.isEmpty() && !Character.isDigit(serverName.charAt(0)) && serverName.indexOf(':') < 0) {

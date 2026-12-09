@@ -42,4 +42,12 @@ class SinkContextTest {
         assertThatThrownBy(() -> flags.bool("strip", false))
                 .hasMessage("sink.kafka.strip: expected true or false, got \"ture\"");
     }
+
+    @Test
+    void anIntegerIsCheckedWithTheSinksNameInErrors() {
+        SinkContext numbers = new SinkContext("home", 0, Map.of("retries", "x"), null);
+        assertThat(numbers.integer("missing", 2, 0, 10)).isEqualTo(2);
+        assertThatThrownBy(() -> numbers.integer("retries", 2, 0, 10))
+                .hasMessage("sink.home.retries: expected 0 to 10, got \"x\"");
+    }
 }

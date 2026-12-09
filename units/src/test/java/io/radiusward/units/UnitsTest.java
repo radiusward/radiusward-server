@@ -110,4 +110,12 @@ class UnitsTest {
                     .hasMessageContaining("true or false");
         }
     }
+
+    @Test
+    void anIntegerInARange() {
+        assertThat(Units.integer(" 7 ", 1, 10)).isEqualTo(7);
+        assertThatThrownBy(() -> Units.integer("11", 1, 10)).hasMessage("expected 1 to 10, got \"11\"");
+        assertThatThrownBy(() -> Units.integer("0", 1, Integer.MAX_VALUE)).hasMessage("expected at least 1, got \"0\"");
+        assertThatThrownBy(() -> Units.integer("many", 1, 10)).isInstanceOf(IllegalArgumentException.class);
+    }
 }

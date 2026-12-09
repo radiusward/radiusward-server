@@ -12,7 +12,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
-import java.util.Locale;
 
 /** RADIUS server settings (see {@code docs/configuration.md}). */
 public record ServerConfig(
@@ -43,24 +42,18 @@ public record ServerConfig(
             throw new ConfigException(
                     "debug.response.delay: only allowed with debug.enabled=true (never in production)");
         }
-        String threading = config.string("server.threading", profile == Profile.LARGE ? "dedicated" : "shared")
-                .toLowerCase(Locale.ROOT);
-        if (!threading.equals("shared") && !threading.equals("dedicated")) {
-            throw new ConfigException("server.threading: expected shared or dedicated, got \"" + threading + "\"");
-        }
-        String idle = config.string("server.idle.strategy", profile.idleStrategyName());
-        if (!Profile.IDLE_STRATEGIES.contains(idle)) {
-            throw new ConfigException(
-                    "server.idle.strategy: expected one of " + Profile.IDLE_STRATEGIES + ", got \"" + idle + "\"");
-        }
+        String threading = config.choice(
+                "server.threading", profile == Profile.LARGE ? "dedicated" : "shared", "shared", "dedicated");
+        String idle = config.choice(
+                "server.idle.strategy", profile.idleStrategyName(), Profile.IDLE_STRATEGIES.toArray(String[]::new));
         Path dictionaryDir = Path.of(config.string("dictionary.dir", "/etc/radiusward/dictionary.d"));
         return new ServerConfig(
                 id,
                 config.string("server.listen.host", "0.0.0.0"),
-                config.integer("server.listen.port", 1813),
+                config.port("server.listen.port", 1813),
                 (int) config.bytes("server.socket.receive.buffer", 4L << 20),
                 config.list("cluster.members", List.of("localhost", "localhost", "localhost")),
-                config.integer("cluster.base.port", 9000),
+                config.port("cluster.base.port", 9000),
                 config.string("server.egress.host", "localhost"),
                 profile,
                 config.integer("server.pending.capacity", profile.pendingRequests()),

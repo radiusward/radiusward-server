@@ -109,10 +109,7 @@ record LdapSettings(
         if (tlsCa != null && urlList.stream().anyMatch(u -> u.startsWith("ldap://"))) {
             throw new IllegalArgumentException(prefix + "tls.ca: applies to ldaps:// only, not to " + urls);
         }
-        int pool = Integer.parseInt(context.setting("pool", Integer.toString(context.workers())));
-        if (pool < 1) {
-            throw new IllegalArgumentException(prefix + "pool: at least 1");
-        }
+        int pool = context.integer("pool", context.workers(), 1, Integer.MAX_VALUE);
         if (context.setting("bind.dn", "").isBlank() && !context.bool("bind.anonymous", false)) {
             throw new IllegalArgumentException(prefix + "bind.dn: required (a service account), or " + prefix
                     + "bind.anonymous = true for a directory that allows anonymous searches");
