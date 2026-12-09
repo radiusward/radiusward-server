@@ -1,6 +1,6 @@
 # ADR 0073: An HTTP identity store and credential verifier
 
-Status: Proposed (2026-12-09). Extends ADR 0021 (identity stores), ADR 0025 (credential verifiers) and ADR 0018 (the
+Status: Accepted (2026-12-09), as proposed: the fixed contract, after TACACS+ on the roadmap. Extends ADR 0021 (identity stores), ADR 0025 (credential verifiers) and ADR 0018 (the
 canonical attribute JSON). Plan: H1–H7 below and in the [roadmap](../plans/roadmap.md).
 
 ## Context
