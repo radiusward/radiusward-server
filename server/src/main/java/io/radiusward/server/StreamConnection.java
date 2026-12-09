@@ -12,7 +12,6 @@ import java.nio.ByteBuffer;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.SocketChannel;
 import javax.net.ssl.SSLEngine;
-import javax.net.ssl.SSLEngineResult;
 import javax.net.ssl.SSLException;
 import org.agrona.concurrent.UnsafeBuffer;
 
@@ -21,7 +20,7 @@ import org.agrona.concurrent.UnsafeBuffer;
  * handshake and record layer, the RADIUS packets found in the stream (each forwarded to the agent that decides it),
  * and what waits to be written. Used on the agent's thread only.
  */
-final class StreamConnection {
+final class StreamConnection implements EngineLoop.Stream {
 
     /** Output a peer may leave unread before the connection is dropped. */
     private static final int MAX_PENDING_OUTPUT = 1 << 20;
@@ -65,7 +64,6 @@ final class StreamConnection {
     private final HandshakeTasks tasks;
     private final ByteBuffer appIn;
     private final UnsafeBuffer appView;
-    private final ByteBuffer empty = ByteBuffer.allocate(0);
     private ByteBuffer netIn;
     private ByteBuffer netOut;
 
@@ -137,6 +135,11 @@ final class StreamConnection {
             return false;
         }
         lastActivity = now;
+        return driveAndFlush();
+    }
+
+    /** Drives the engine over what was read, then writes what that produced; {@code false} if the peer closed TLS. */
+    private boolean driveAndFlush() throws IOException {
         netIn.flip();
         boolean open;
         try {
@@ -152,52 +155,45 @@ final class StreamConnection {
 
     /** Drives the engine over what was read; {@code false} if the peer closed TLS. */
     private boolean progress() throws IOException {
-        while (channel.isOpen()) {
-            SSLEngineResult.HandshakeStatus hs = engine.getHandshakeStatus();
-            if (hs == SSLEngineResult.HandshakeStatus.NEED_TASK) {
-                // certificate checks; OCSP may wait for its timeout (ADR 0033): never on the agent's thread
-                if (!tasks.submit(engine, this)) {
-                    counters.increment(RadsecAgent.Counter.HANDSHAKE_POOL_FULL);
-                    throw new SSLException("handshake pool full");
-                }
-                tasksPending = true;
-                return true;
-            }
-            if (hs == SSLEngineResult.HandshakeStatus.NEED_WRAP) {
-                send(empty);
-                continue;
-            }
-            if (!netIn.hasRemaining() && hs != SSLEngineResult.HandshakeStatus.NEED_UNWRAP_AGAIN) {
-                return true;
-            }
-            SSLEngineResult r = engine.unwrap(netIn, appIn);
-            switch (r.getStatus()) {
-                case BUFFER_UNDERFLOW -> {
-                    return true; // the rest of the record is still on its way
-                }
-                case BUFFER_OVERFLOW -> {
-                    dispatch();
-                    if (paused) {
-                        return true; // the rest stays encrypted in netIn until the agent has room
-                    }
-                    if (appIn.remaining() < engine.getSession().getApplicationBufferSize()) {
-                        throw new SSLException("plaintext buffer full");
-                    }
-                }
-                case CLOSED -> {
-                    return false;
-                }
-                default -> {}
-            }
-            if (r.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.FINISHED) {
-                established();
-            }
-            dispatch();
-            if (paused) {
-                return true;
-            }
+        return EngineLoop.unwrap(this, netIn, appIn);
+    }
+
+    @Override
+    public SSLEngine engine() {
+        return engine;
+    }
+
+    @Override
+    public boolean open() {
+        return channel.isOpen();
+    }
+
+    /** Certificate checks; OCSP may wait for its timeout (ADR 0033): never on the agent's thread. */
+    @Override
+    public boolean handshakeTasks(ByteBuffer in) throws IOException {
+        if (!tasks.submit(engine, this)) {
+            counters.increment(RadsecAgent.Counter.HANDSHAKE_POOL_FULL);
+            throw new SSLException("handshake pool full");
         }
-        return true;
+        tasksPending = true;
+        return false; // what is unread stays in netIn until resume
+    }
+
+    @Override
+    public boolean deliver() throws IOException {
+        dispatch();
+        return !paused;
+    }
+
+    @Override
+    public ByteBuffer output(int need) throws IOException {
+        netOut = SslEngines.room(netOut, need, MAX_PENDING_OUTPUT, "peer does not read its replies");
+        return netOut;
+    }
+
+    @Override
+    public void wrap(ByteBuffer plain) throws IOException {
+        EngineLoop.wrap(this, plain);
     }
 
     /**
@@ -236,20 +232,11 @@ final class StreamConnection {
     boolean resume(long now) throws IOException {
         tasksPending = false;
         lastActivity = now;
-        netIn.flip();
-        boolean open;
-        try {
-            open = progress();
-        } finally {
-            netIn.compact();
-        }
-        if (open) {
-            flush();
-        }
-        return open;
+        return driveAndFlush();
     }
 
-    private void established() throws IOException {
+    @Override
+    public void finished() throws IOException {
         if (nas < 0) {
             handshakes.established(this);
         }
@@ -258,31 +245,10 @@ final class StreamConnection {
     /** Encrypts {@code plain} (or a handshake message) into the output; plain TCP copies it. Then {@link #flush}. */
     void send(ByteBuffer plain) throws IOException {
         if (engine == null) {
-            if (netOut.remaining() < plain.remaining()) {
-                if (netOut.capacity() + plain.remaining() > MAX_PENDING_OUTPUT) {
-                    throw new IOException("peer does not read its replies");
-                }
-                netOut = SslEngines.grow(netOut, plain.remaining());
-            }
-            netOut.put(plain);
+            output(plain.remaining()).put(plain);
             return;
         }
-        do {
-            int need = engine.getSession().getPacketBufferSize();
-            if (netOut.remaining() < need) {
-                if (netOut.capacity() + need > MAX_PENDING_OUTPUT) {
-                    throw new IOException("peer does not read its replies");
-                }
-                netOut = SslEngines.grow(netOut, need);
-            }
-            SSLEngineResult r = engine.wrap(plain, netOut);
-            if (r.getStatus() == SSLEngineResult.Status.CLOSED) {
-                throw new SSLException("TLS closed");
-            }
-            if (r.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.FINISHED) {
-                established();
-            }
-        } while (plain.hasRemaining());
+        EngineLoop.wrap(this, plain);
     }
 
     /** Whole RADIUS packets from the plaintext, each to the agent that decides it. */
@@ -337,7 +303,7 @@ final class StreamConnection {
             if (engine != null) {
                 engine.closeOutbound();
                 netOut.clear();
-                engine.wrap(empty, netOut);
+                engine.wrap(EngineLoop.EMPTY, netOut);
                 netOut.flip();
                 channel.write(netOut);
             }

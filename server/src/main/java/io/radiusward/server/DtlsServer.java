@@ -19,8 +19,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 import javax.net.ssl.SSLEngine;
-import javax.net.ssl.SSLEngineResult;
-import javax.net.ssl.SSLException;
 import org.agrona.DirectBuffer;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.apache.logging.log4j.LogManager;
@@ -49,7 +47,6 @@ final class DtlsServer {
     private final HandshakeTasks tasks;
     private final EnumCounters<Counter> counts = new EnumCounters<>(Counter.class);
     private final ByteBuffer reply = ByteBuffer.allocate(RadiusPacket.MAX_LENGTH);
-    private final ByteBuffer empty = ByteBuffer.allocate(0);
 
     private DatagramChannel channel;
     private ByteBuffer datagramIn;
@@ -80,7 +77,7 @@ final class DtlsServer {
     }
 
     /** One DTLS association: a NAS address and port, its engine, and the plaintext of the record being read. */
-    private static final class Association {
+    private final class Association implements EngineLoop.Datagram {
         final int index;
         final int generation;
         final SSLEngine engine;
@@ -109,6 +106,43 @@ final class DtlsServer {
             this.nextRetransmit = now + retransmit;
             appIn = ByteBuffer.allocate(engine.getSession().getApplicationBufferSize() + RadiusPacket.MAX_LENGTH);
             appView = new UnsafeBuffer(appIn);
+        }
+
+        @Override
+        public SSLEngine engine() {
+            return engine;
+        }
+
+        @Override
+        public boolean open() {
+            return associations.holds(index, this);
+        }
+
+        /** Certificate checks and OCSP: never on the agent's thread. */
+        @Override
+        public boolean handshakeTasks(ByteBuffer in) throws IOException {
+            startTasks(this, in);
+            return false;
+        }
+
+        @Override
+        public void wrap(ByteBuffer plain) throws IOException {
+            EngineLoop.wrap(this, plain, datagramOut);
+        }
+
+        @Override
+        public void finished() throws IOException {
+            established(this);
+        }
+
+        @Override
+        public void record(int length) {
+            DtlsServer.this.record(this, length);
+        }
+
+        @Override
+        public void transmit(ByteBuffer datagram) throws IOException {
+            channel.send(datagram, remote); // a full socket buffer drops it: the peer retransmits
         }
     }
 
@@ -195,7 +229,7 @@ final class DtlsServer {
         }
         now = time;
         a.tasksPending = false;
-        ByteBuffer in = a.rest == null ? empty : a.rest;
+        ByteBuffer in = a.rest == null ? EngineLoop.EMPTY : a.rest;
         a.rest = null;
         try {
             progress(a, in);
@@ -267,37 +301,8 @@ final class DtlsServer {
 
     /** Drives an association's engine over one datagram: handshake steps, then each record's RADIUS packet. */
     private void progress(Association a, ByteBuffer in) throws IOException {
-        while (true) {
-            SSLEngineResult.HandshakeStatus hs = a.engine.getHandshakeStatus();
-            if (hs == SSLEngineResult.HandshakeStatus.NEED_TASK) {
-                startTasks(a, in); // certificate checks and OCSP: never on the agent's thread
-                return;
-            }
-            if (hs == SSLEngineResult.HandshakeStatus.NEED_WRAP) {
-                wrap(a, empty);
-                continue;
-            }
-            if (!in.hasRemaining() && hs != SSLEngineResult.HandshakeStatus.NEED_UNWRAP_AGAIN) {
-                return;
-            }
-            a.appIn.clear();
-            SSLEngineResult r = a.engine.unwrap(in, a.appIn);
-            if (r.getStatus() == SSLEngineResult.Status.CLOSED) {
-                close(a);
-                return;
-            }
-            if (r.getStatus() != SSLEngineResult.Status.OK) {
-                return; // a record that does not fit: dropped, as a datagram may be
-            }
-            if (r.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.FINISHED) {
-                established(a);
-            }
-            if (r.bytesProduced() > 0) {
-                record(a, r.bytesProduced());
-            } else if (r.bytesConsumed() == 0
-                    && r.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.NEED_UNWRAP) {
-                return; // nothing more to make of this datagram
-            }
+        if (!EngineLoop.unwrap(a, in, a.appIn)) {
+            close(a);
         }
     }
 
@@ -328,27 +333,6 @@ final class DtlsServer {
         }
     }
 
-    /** Encrypts {@code plain} or the next handshake record, and sends each datagram the engine makes. */
-    private void wrap(Association a, ByteBuffer plain) throws IOException {
-        do {
-            datagramOut.clear();
-            SSLEngineResult r = a.engine.wrap(plain, datagramOut);
-            datagramOut.flip();
-            if (datagramOut.hasRemaining()) {
-                channel.send(datagramOut, a.remote); // a full socket buffer drops it: the peer retransmits
-            }
-            if (r.getStatus() == SSLEngineResult.Status.CLOSED) {
-                throw new SSLException("DTLS closed"); // after sending the close_notify the engine made
-            }
-            if (r.getStatus() != SSLEngineResult.Status.OK) {
-                throw new SSLException("DTLS record does not fit: " + r.getStatus());
-            }
-            if (r.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.FINISHED) {
-                established(a);
-            }
-        } while (plain.hasRemaining());
-    }
-
     /** The handshake flight again, the timer doubled up to 8 times its first value (RFC 6347 §4.2.4.1). */
     private void retransmit(Association a) {
         long first = config.dtls().retransmit().toNanos();
@@ -356,14 +340,7 @@ final class DtlsServer {
         a.nextRetransmit = now + a.retransmitInterval;
         counts.increment(Counter.RETRANSMISSIONS);
         try {
-            do {
-                wrap(a, empty); // the JDK sends its last flight again when wrapping while it waits for the peer
-                SSLEngineResult.HandshakeStatus hs = a.engine.getHandshakeStatus();
-                if (hs == SSLEngineResult.HandshakeStatus.NEED_TASK) {
-                    startTasks(a, empty);
-                    return;
-                }
-            } while (a.engine.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.NEED_WRAP);
+            EngineLoop.retransmit(a);
         } catch (IOException | RuntimeException e) {
             close(a);
         }
@@ -385,7 +362,7 @@ final class DtlsServer {
         reply.flip();
         counts.increment(Counter.REPLIES); // before sending: the NAS may read it first
         try {
-            wrap(a, reply);
+            a.wrap(reply);
         } catch (IOException e) {
             close(a);
         }
@@ -404,7 +381,7 @@ final class DtlsServer {
                 buffer.getBytes(offset, reply, length);
                 reply.flip();
                 try {
-                    wrap(a, reply);
+                    a.wrap(reply);
                     counts.increment(Counter.COA_SENT);
                 } catch (IOException e) {
                     close(a);
@@ -444,7 +421,7 @@ final class DtlsServer {
         try {
             a.engine.closeOutbound();
             datagramOut.clear();
-            a.engine.wrap(empty, datagramOut); // close_notify, best effort
+            a.engine.wrap(EngineLoop.EMPTY, datagramOut); // close_notify, best effort
             datagramOut.flip();
             if (datagramOut.hasRemaining()) {
                 channel.send(datagramOut, a.remote);
