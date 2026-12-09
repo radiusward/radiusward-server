@@ -91,7 +91,7 @@ final class TlsClient implements HomeConnection {
         channel.configureBlocking(false);
         engine = context.createSSLEngine(serverName, address.getPort());
         engine.setUseClientMode(true);
-        engine.setEnabledProtocols(TlsCredentials.versions());
+        engine.setEnabledProtocols(TlsCredentials.protocols());
         SSLParameters params = engine.getSSLParameters();
         params.setEndpointIdentificationAlgorithm("HTTPS"); // the certificate must name serverName
         if (!serverName.isEmpty() && !Character.isDigit(serverName.charAt(0)) && serverName.indexOf(':') < 0) {
