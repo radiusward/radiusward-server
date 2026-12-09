@@ -79,75 +79,58 @@ record AuthStores(
         return from(config, workers, dictionary, AuthPlugins.NONE);
     }
 
-    /** As {@link #from(Config, int, Dictionary)}, with providers given in code next to the plug-ins. */
-    static AuthStores from(Config config, int workers, Dictionary dictionary, AuthPlugins plugins) {
+    /**
+     * What {@code auth.*} and the NAS entries ask for, read and cross-checked without loading a plug-in or opening a
+     * store: the stores in order with their type and settings, the verifiers, and which stores each NAS entry asks.
+     *
+     * @param stores by name, in {@code auth.stores} order
+     * @param verifiers by name, in {@code auth.verifiers} order
+     * @param perNas the stores of the NAS entries that name their own ({@code nas.<name>.auth.stores})
+     */
+    record Plan(
+            java.util.SequencedMap<String, Store> stores,
+            java.util.SequencedMap<String, Verifier> verifiers,
+            Map<String, List<String>> perNas) {
+
+        /**
+         * One identity store: {@code auth.store.<name>.*}.
+         *
+         * @param verifier the verifier that checks its users when they have no password of their own, or {@code null}
+         */
+        record Store(String type, Map<String, String> settings, boolean chap, boolean mschap, String verifier) {}
+
+        /** One credential verifier: {@code auth.verifier.<name>.*}. */
+        record Verifier(String type, Map<String, String> settings) {}
+    }
+
+    /** Reads and cross-checks {@link Plan}: every name a store, a NAS entry or a store's verifier refers to exists. */
+    static Plan plan(Config config) {
         List<String> names = config.list("auth.stores", List.of());
         if (names.isEmpty()) {
             throw new ConfigException("auth.stores: name at least one identity store (auth.store.<name>.type)");
         }
-        ClassLoader loader = plugins(config);
-        Map<String, IdentityStoreProvider> providers = providers(IdentityStoreProvider.class, loader);
-        inCode(providers, plugins.stores(), IdentityStoreProvider::type, "identity store");
-        Map<String, IdentityStore> stores = new Object2ObjectHashMap<>();
-        Map<String, Boolean> chap = new Object2ObjectHashMap<>();
-        Map<String, Boolean> mschap = new Object2ObjectHashMap<>();
-        Map<String, String> storeVerifiers = new Object2ObjectHashMap<>();
-        Map<String, CredentialVerifier> verifiers = new Object2ObjectHashMap<>();
-        try {
-            for (String name : names) {
-                String prefix = "auth.store." + name + ".";
-                String type = config.string(prefix + "type");
-                IdentityStoreProvider provider = providers.get(type);
-                if (provider == null) {
-                    throw new ConfigException(prefix + "type: no identity store of type " + type + " (known: "
-                            + providers.keySet() + ")");
-                }
-                Map<String, String> settings = new Object2ObjectHashMap<>();
-                settings.putAll(config.subset(prefix));
-                String verifierName = settings.get("verifier");
-                if (verifierName != null) {
-                    storeVerifiers.put(name, verifierName);
-                }
-                chap.put(name, config.bool(prefix + "chap", false));
-                mschap.put(name, config.bool(prefix + "mschap", false));
-                try {
-                    stores.put(
-                            name,
-                            provider.create(
-                                    new StoreContext(name, settings, workers, item -> replyProblem(dictionary, item))));
-                } catch (IllegalArgumentException e) {
-                    throw new ConfigException(e.getMessage(), e);
-                }
+        java.util.SequencedMap<String, Plan.Verifier> verifiers = new java.util.LinkedHashMap<>();
+        for (String name : config.list("auth.verifiers", List.of())) {
+            String prefix = "auth.verifier." + name + ".";
+            verifiers.put(name, new Plan.Verifier(config.string(prefix + "type"), Map.copyOf(config.subset(prefix))));
+        }
+        java.util.SequencedMap<String, Plan.Store> stores = new java.util.LinkedHashMap<>();
+        for (String name : names) {
+            String prefix = "auth.store." + name + ".";
+            Map<String, String> settings = Map.copyOf(config.subset(prefix));
+            String verifier = settings.get("verifier");
+            if (verifier != null && !verifiers.containsKey(verifier)) {
+                throw new ConfigException(prefix + "verifier: unknown verifier " + verifier + " (auth.verifiers: "
+                        + verifiers.keySet() + ")");
             }
-            Map<String, CredentialVerifierProvider> verifierProviders =
-                    providers(CredentialVerifierProvider.class, loader);
-            inCode(verifierProviders, plugins.verifiers(), CredentialVerifierProvider::type, "credential verifier");
-            for (String name : config.list("auth.verifiers", List.of())) {
-                String prefix = "auth.verifier." + name + ".";
-                String type = config.string(prefix + "type");
-                CredentialVerifierProvider provider = verifierProviders.get(type);
-                if (provider == null) {
-                    throw new ConfigException(prefix + "type: no credential verifier of type " + type + " (known: "
-                            + verifierProviders.keySet() + ")");
-                }
-                Map<String, String> settings = new Object2ObjectHashMap<>();
-                settings.putAll(config.subset(prefix));
-                try {
-                    verifiers.put(name, provider.create(new StoreContext(name, settings, workers)));
-                } catch (IllegalArgumentException e) {
-                    throw new ConfigException(e.getMessage(), e);
-                }
-            }
-            for (Map.Entry<String, String> e : storeVerifiers.entrySet()) {
-                if (!verifiers.containsKey(e.getValue())) {
-                    throw new ConfigException("auth.store." + e.getKey() + ".verifier: unknown verifier " + e.getValue()
-                            + " (auth.verifiers: " + verifiers.keySet() + ")");
-                }
-            }
-        } catch (RuntimeException e) {
-            stores.values().forEach(IdentityStore::close);
-            verifiers.values().forEach(CredentialVerifier::close);
-            throw e;
+            stores.put(
+                    name,
+                    new Plan.Store(
+                            config.string(prefix + "type"),
+                            settings,
+                            config.bool(prefix + "chap", false),
+                            config.bool(prefix + "mschap", false),
+                            verifier));
         }
         Map<String, List<String>> perNas = new Object2ObjectHashMap<>();
         for (String nas : config.names("nas")) {
@@ -161,10 +144,71 @@ record AuthStores(
                 perNas.put(nas, List.copyOf(list));
             }
         }
+        return new Plan(stores, verifiers, perNas);
+    }
+
+    /** As {@link #from(Config, int, Dictionary)}, with providers given in code next to the plug-ins. */
+    static AuthStores from(Config config, int workers, Dictionary dictionary, AuthPlugins plugins) {
+        Plan plan = plan(config); // every reference checked before a plug-in loads or a store opens
+        ClassLoader loader = plugins(config);
+        Map<String, IdentityStoreProvider> providers = providers(IdentityStoreProvider.class, loader);
+        inCode(providers, plugins.stores(), IdentityStoreProvider::type, "identity store");
+        Map<String, CredentialVerifierProvider> verifierProviders = providers(CredentialVerifierProvider.class, loader);
+        inCode(verifierProviders, plugins.verifiers(), CredentialVerifierProvider::type, "credential verifier");
+        Map<String, IdentityStore> stores = new Object2ObjectHashMap<>();
+        Map<String, CredentialVerifier> verifiers = new Object2ObjectHashMap<>();
+        try {
+            for (Map.Entry<String, Plan.Store> e : plan.stores().entrySet()) {
+                String name = e.getKey();
+                IdentityStoreProvider provider = providers.get(e.getValue().type());
+                if (provider == null) {
+                    throw new ConfigException("auth.store." + name + ".type: no identity store of type "
+                            + e.getValue().type() + " (known: " + providers.keySet() + ")");
+                }
+                try {
+                    stores.put(
+                            name,
+                            provider.create(new StoreContext(
+                                    name, e.getValue().settings(), workers, item -> replyProblem(dictionary, item))));
+                } catch (IllegalArgumentException ex) {
+                    throw new ConfigException(ex.getMessage(), ex);
+                }
+            }
+            for (Map.Entry<String, Plan.Verifier> e : plan.verifiers().entrySet()) {
+                String name = e.getKey();
+                CredentialVerifierProvider provider =
+                        verifierProviders.get(e.getValue().type());
+                if (provider == null) {
+                    throw new ConfigException("auth.verifier." + name + ".type: no credential verifier of type "
+                            + e.getValue().type() + " (known: " + verifierProviders.keySet() + ")");
+                }
+                try {
+                    verifiers.put(
+                            name,
+                            provider.create(new StoreContext(name, e.getValue().settings(), workers)));
+                } catch (IllegalArgumentException ex) {
+                    throw new ConfigException(ex.getMessage(), ex);
+                }
+            }
+        } catch (RuntimeException e) {
+            stores.values().forEach(IdentityStore::close);
+            verifiers.values().forEach(CredentialVerifier::close);
+            throw e;
+        }
+        Map<String, Boolean> chap = new Object2ObjectHashMap<>();
+        Map<String, Boolean> mschap = new Object2ObjectHashMap<>();
+        Map<String, String> storeVerifiers = new Object2ObjectHashMap<>();
+        plan.stores().forEach((name, store) -> {
+            chap.put(name, store.chap());
+            mschap.put(name, store.mschap());
+            if (store.verifier() != null) {
+                storeVerifiers.put(name, store.verifier());
+            }
+        });
         return new AuthStores(
                 stores,
-                List.copyOf(names),
-                perNas,
+                List.copyOf(plan.stores().keySet()),
+                plan.perNas(),
                 chap,
                 config.duration("auth.cache.ttl", Duration.ofSeconds(5)),
                 config.integer("auth.cache.max", 100_000),
