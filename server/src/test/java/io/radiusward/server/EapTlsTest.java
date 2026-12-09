@@ -96,20 +96,9 @@ class EapTlsTest {
                 mschap,
                 verifiers,
                 storeVerifiers,
-                new EapConfig(
-                        methods,
-                        Duration.ofSeconds(30),
-                        1000,
-                        200,
-                        tls,
-                        peapInner,
-                        binding,
-                        peapCertificate,
-                        EapConfig.DEFAULT_TTLS_INNER,
-                        teapInner,
-                        EapConfig.DEFAULT_AUTHORITY_ID,
-                        List.of(),
-                        EapConfig.DEFAULT_AUTHORITY_ID),
+                EapConfig.basic(methods, Duration.ofSeconds(30), 1000, 200, tls)
+                        .withPeap(peapInner, binding, peapCertificate)
+                        .withTeapInner(teapInner),
                 AuthPlugins.NONE);
         return new StoreAccessHandler(auth, HandlerFixture.DICTIONARY, System::currentTimeMillis);
     }

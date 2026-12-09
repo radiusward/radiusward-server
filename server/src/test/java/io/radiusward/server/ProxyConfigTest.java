@@ -8,8 +8,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.radiusward.common.config.Config;
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.jupiter.api.Test;
@@ -200,5 +202,36 @@ class ProxyConfigTest {
                     .isInstanceOf(io.radiusward.common.config.ConfigException.class)
                     .hasMessageContaining("home.a.address: expected a port from 1 to 65535");
         }
+    }
+
+    @Test
+    void poolsAndRealmsAreReadOnTheirOwn() {
+        Config config = Config.of(base());
+        Map<String, ProxyConfig.Pool> pools = ProxyConfig.pools(config, java.util.Set.of("a", "b"));
+        assertThat(pools.get("p").servers()).containsExactly("a", "b");
+        assertThatThrownBy(() -> ProxyConfig.pools(config, java.util.Set.of("a")))
+                .hasMessageContaining("pool.p.servers: no home.b.*");
+        List<ProxyConfig.Realm> realms = ProxyConfig.realms(config, pools.keySet());
+        assertThat(realms)
+                .extracting(ProxyConfig.Realm::name)
+                .as("by name, * last")
+                .containsExactly("partner.example", "*");
+        assertThatThrownBy(() -> ProxyConfig.realms(config, java.util.Set.of()))
+                .hasMessageContaining("realm.partner.pool: no pool.p.*");
+    }
+
+    @Test
+    void homeServersAreResolvedThroughTheGivenResolver() throws Exception {
+        Map<String, String> settings = base();
+        settings.put("home.b.address", "home.partner.test");
+        InetAddress fixed = InetAddress.getByAddress("home.partner.test", new byte[] {10, 0, 0, 7});
+        ProxyConfig c = ProxyConfig.from(
+                Config.of(settings), host -> host.equals("home.partner.test") ? fixed : InetAddress.getByName(host));
+        assertThat(c.homes().get("b").address()).isEqualTo(fixed);
+        assertThat(c.homes().get("b").host()).isEqualTo("home.partner.test");
+        assertThatThrownBy(() -> ProxyConfig.from(Config.of(settings), host -> {
+                    throw new java.net.UnknownHostException(host);
+                }))
+                .hasMessageContaining("home.a.address: unknown host 127.0.0.1");
     }
 }

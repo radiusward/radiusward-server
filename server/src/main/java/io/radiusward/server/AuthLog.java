@@ -73,9 +73,9 @@ final class AuthLog implements AutoCloseable {
 
     /** {@code auth.log.*}; {@code null} without {@code auth.log.dir} or {@code auth.log.sql.url}. */
     static AuthLog from(Config config) {
-        String dir = config.string("auth.log.dir", "").trim();
+        Path dir = config.optionalPath("auth.log.dir");
         String url = config.string("auth.log.sql.url", "").trim();
-        if (dir.isEmpty() && url.isEmpty()) {
+        if (dir == null && url.isEmpty()) {
             return null;
         }
         String table = config.string("auth.log.sql.table", "auth_log").trim();
@@ -86,8 +86,7 @@ final class AuthLog implements AutoCloseable {
         Properties properties = new Properties();
         properties.setProperty("user", config.string("auth.log.sql.user", ""));
         properties.setProperty("password", config.string("auth.log.sql.password", ""));
-        return new AuthLog(
-                capacity, dir.isEmpty() ? null : Path.of(dir), url.isEmpty() ? null : url, properties, table);
+        return new AuthLog(capacity, dir, url.isEmpty() ? null : url, properties, table);
     }
 
     /** Offers an entry; {@code false} (and counted) if the queue is full. */

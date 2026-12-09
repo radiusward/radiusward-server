@@ -119,80 +119,28 @@ public record RadsecConfig(
     public static RadsecConfig from(Config config, String listenHost) {
         boolean tcp = config.bool("radsec.enabled", false);
         boolean udp = config.bool("radsec.dtls.enabled", false);
-        Plain plain = Plain.DISABLED;
-        if (config.bool("radius.tcp.enabled", false)) {
-            java.util.Set<String> names = config.namesWhere("nas", "tcp");
-            if (names.isEmpty()) {
-                throw new ConfigException("radius.tcp.enabled: no NAS entry allows it; set nas.<name>.tcp = true");
-            }
-            plain = new Plain(
-                    true,
-                    config.port("radius.tcp.auth.port", 1812),
-                    config.port("radius.tcp.acct.port", 1813),
-                    java.util.Set.copyOf(names));
+        Plain plain = plain(config);
+        if (!tcp && !udp && !plain.enabled()) {
+            return DISABLED;
         }
-        if (!tcp && !udp) {
-            return plain.enabled()
-                    ? new RadsecConfig(
-                            true,
-                            listenHost,
-                            2083,
-                            null,
-                            List.of(),
-                            connections(config),
-                            config.duration("radsec.handshake.timeout", Duration.ofSeconds(10)),
-                            handshakeThreads(config),
-                            config.duration("radsec.idle.timeout", Duration.ZERO),
-                            Map.of(),
-                            false,
-                            Dtls.DISABLED,
-                            plain)
-                    : DISABLED;
+        boolean tls = tcp || udp;
+        if (tls) {
+            requireCa(config);
         }
-        String certificate = config.string("radsec.certificate");
-        String ca = config.string("radsec.ca", "");
-        if (ca.isBlank()) {
-            throw new ConfigException(
-                    "radsec.ca: required, RadSec and DTLS clients authenticate with certificates (RFC 6614, RFC 7360)");
-        }
-        List<String> versions = TlsCredentials.versions(config, "radsec.versions");
-        int connections = connections(config);
         Map<String, Client> clients = tcp ? clients(config, "radsec", DEFAULT_SECRET) : Map.of();
         if (tcp && clients.isEmpty()) {
             throw new ConfigException("radsec.enabled: no NAS entry allows it; set nas.<name>.radsec = true");
         }
-        Dtls dtls = Dtls.DISABLED;
-        if (udp) {
-            Map<String, Client> dtlsClients = clients(config, "dtls", DEFAULT_DTLS_SECRET);
-            if (dtlsClients.isEmpty()) {
-                throw new ConfigException("radsec.dtls.enabled: no NAS entry allows it; set nas.<name>.dtls = true");
-            }
-            int associations = config.atLeast("radsec.dtls.associations", 256, 1);
-            Duration retransmit = config.positive("radsec.dtls.retransmit", Duration.ofSeconds(1));
-            dtls = new Dtls(
-                    true,
-                    config.port("radsec.dtls.port", 2083),
-                    associations,
-                    config.duration("radsec.dtls.idle.timeout", Duration.ofMinutes(15)),
-                    retransmit,
-                    dtlsClients,
-                    (int) config.bytes("server.socket.receive.buffer", 4L << 20));
-        }
+        Dtls dtls = udp ? dtls(config) : Dtls.DISABLED;
         return new RadsecConfig(
                 true,
                 listenHost,
-                config.port("radsec.port", 2083),
-                TlsCredentials.from(
-                        config,
-                        "radsec.",
-                        Path.of(certificate),
-                        Path.of(config.string("radsec.key")),
-                        ca,
-                        config.duration("radsec.session.timeout", Duration.ofHours(1))),
-                List.copyOf(versions),
-                connections,
+                tls ? config.port("radsec.port", 2083) : 2083,
+                tls ? credentials(config) : null,
+                tls ? TlsCredentials.versions(config, "radsec.versions") : List.of(),
+                config.atLeast("radsec.connections", 256, 1),
                 config.duration("radsec.handshake.timeout", Duration.ofSeconds(10)),
-                handshakeThreads(config),
+                config.atLeast("radsec.handshake.threads", 2, 1),
                 config.duration("radsec.idle.timeout", Duration.ZERO),
                 clients,
                 tcp,
@@ -200,16 +148,58 @@ public record RadsecConfig(
                 plain);
     }
 
-    private static int handshakeThreads(Config config) {
-        return config.atLeast("radsec.handshake.threads", 2, 1);
+    /** RADIUS over plain TCP ({@code radius.tcp.*}); no certificates involved. */
+    static Plain plain(Config config) {
+        if (!config.bool("radius.tcp.enabled", false)) {
+            return Plain.DISABLED;
+        }
+        java.util.Set<String> names = config.namesWhere("nas", "tcp");
+        if (names.isEmpty()) {
+            throw new ConfigException("radius.tcp.enabled: no NAS entry allows it; set nas.<name>.tcp = true");
+        }
+        return new Plain(
+                true,
+                config.port("radius.tcp.auth.port", 1812),
+                config.port("radius.tcp.acct.port", 1813),
+                java.util.Set.copyOf(names));
     }
 
-    private static int connections(Config config) {
-        return config.atLeast("radsec.connections", 256, 1);
+    /** The DTLS listener's settings ({@code radsec.dtls.*}, {@code nas.<name>.dtls*}); its certificates are RadSec's. */
+    static Dtls dtls(Config config) {
+        Map<String, Client> clients = clients(config, "dtls", DEFAULT_DTLS_SECRET);
+        if (clients.isEmpty()) {
+            throw new ConfigException("radsec.dtls.enabled: no NAS entry allows it; set nas.<name>.dtls = true");
+        }
+        return new Dtls(
+                true,
+                config.port("radsec.dtls.port", 2083),
+                config.atLeast("radsec.dtls.associations", 256, 1),
+                config.duration("radsec.dtls.idle.timeout", Duration.ofMinutes(15)),
+                config.positive("radsec.dtls.retransmit", Duration.ofSeconds(1)),
+                clients,
+                (int) config.bytes("server.socket.receive.buffer", 4L << 20));
+    }
+
+    private static void requireCa(Config config) {
+        if (config.string("radsec.ca", "").isBlank()) {
+            throw new ConfigException(
+                    "radsec.ca: required, RadSec and DTLS clients authenticate with certificates (RFC 6614, RFC 7360)");
+        }
+    }
+
+    /** The server's certificate and key and the CAs of client certificates, read from their files now. */
+    private static TlsCredentials credentials(Config config) {
+        return TlsCredentials.from(
+                config,
+                "radsec.",
+                Path.of(config.string("radsec.certificate")),
+                Path.of(config.string("radsec.key")),
+                config.string("radsec.ca"),
+                config.duration("radsec.session.timeout", Duration.ofHours(1)));
     }
 
     /** The NAS entries with {@code nas.<name>.<key> = true}, their {@code .secret} and {@code .identity}. */
-    private static Map<String, Client> clients(Config config, String key, String defaultSecret) {
+    static Map<String, Client> clients(Config config, String key, String defaultSecret) {
         Map<String, Client> clients = new TreeMap<>();
         for (String name : config.names("nas")) {
             String prefix = "nas." + name + "." + key;

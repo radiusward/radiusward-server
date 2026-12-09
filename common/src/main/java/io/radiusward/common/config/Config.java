@@ -319,6 +319,12 @@ public final class Config {
         return List.copyOf(values);
     }
 
+    /** An optional file: its path, or {@code null} when the key is unset or blank. */
+    public Path optionalPath(String key) {
+        String value = string(key, "").trim();
+        return value.isEmpty() ? null : Path.of(value);
+    }
+
     /**
      * The names below {@code prefix} whose {@code <prefix>.<name>.<flag>} is true, e.g.
      * {@code namesWhere("nas", "tcp")} for the NAS entries allowed over TCP. Sorted.
