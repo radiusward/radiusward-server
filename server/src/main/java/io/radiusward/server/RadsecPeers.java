@@ -81,16 +81,25 @@ final class RadsecPeers {
                     "{} connection from {} refused: {}",
                     transport,
                     remote,
-                    nas == null
-                            ? "no NAS entry for the address"
-                            : client == null
-                                    ? "NAS entry " + nas.name() + " does not allow " + transport
-                                    : "certificate " + certificate.getSubjectX500Principal() + " does not name "
-                                            + client.identity());
+                    refusal(nas, client, certificate, transport));
             throw new Refused();
         }
         LOG.info("{} connection from {} for NAS {}", transport, remote, nas.name());
         return index;
+    }
+
+    private static String refusal(
+            NasClient nas, RadsecConfig.Client client, X509Certificate certificate, String transport) {
+        if (nas == null) {
+            return "no NAS entry for the address";
+        }
+        if (client == null) {
+            return "NAS entry " + nas.name() + " does not allow " + transport;
+        }
+        if (certificate == null) {
+            return "no client certificate";
+        }
+        return "certificate " + certificate.getSubjectX500Principal() + " does not name " + client.identity();
     }
 
     private static X509Certificate peerCertificate(SSLEngine engine) {
