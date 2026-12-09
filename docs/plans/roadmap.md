@@ -14,7 +14,8 @@
 | **H** | An HTTP identity store and credential verifier: a fixed JSON contract with every request attribute, vendor-specific ones included, and reply items for any attribute, so services that are not Java plug-ins decide who connects | local, Docker | accepted: [ADR 0073](../adr/0073-http-identity-store.md), steps H1–H7; after TACACS+ |
 
 **Releases:** `0.1.0-rc.1` (2026-11-11), `0.1.0-rc.2` (2026-11-20), `0.1.0` (2026-11-30), `0.2.0` (2026-12-05, the
-Kafka sink), `0.3.0` (2026-12-08, the bounded sweep and less allocation in the RADIUS servers, EAP and the exporter):
+Kafka sink), `0.3.0` (2026-12-08, the bounded sweep and less allocation in the RADIUS servers, EAP and the exporter), `0.4.0`
+(2026-12-10, one implementation where there were several, strict settings and their fixes):
 the container image, the Helm chart, `radiusward.jar` and the libraries for developers
 ([releases](https://github.com/radiusward/radiusward-server/releases), [release.md](../operations/release.md)).
 
