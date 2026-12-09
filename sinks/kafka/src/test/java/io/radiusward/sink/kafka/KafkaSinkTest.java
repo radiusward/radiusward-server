@@ -7,6 +7,8 @@ package io.radiusward.sink.kafka;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.radiusward.export.AccountingSink;
+import io.radiusward.export.AccountingSinkContract;
 import io.radiusward.export.Attributes;
 import io.radiusward.export.Batch;
 import io.radiusward.export.ExportEvent;
@@ -46,7 +48,7 @@ import org.testcontainers.DockerClientFactory;
 import org.testcontainers.kafka.KafkaContainer;
 
 /** Against a real broker (the official {@code apache/kafka} image, KRaft), as the sink guide asks of every sink. */
-class KafkaSinkTest {
+class KafkaSinkTest extends AccountingSinkContract {
 
     private static final Attributes ATTRIBUTES = new Attributes(DictionaryLoader.loadBundled());
     private static final AtomicInteger RUNS = new AtomicInteger();
@@ -111,6 +113,11 @@ class KafkaSinkTest {
         KafkaSink sink = new KafkaSink();
         sink.open(new SinkContext(name, 0, settings, ATTRIBUTES));
         return sink;
+    }
+
+    @Override
+    protected AccountingSink openSink() throws Exception {
+        return open("sessions+events");
     }
 
     private KafkaSink open(String mode) throws Exception {
