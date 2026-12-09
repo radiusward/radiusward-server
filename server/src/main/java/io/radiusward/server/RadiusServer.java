@@ -174,6 +174,27 @@ public final class RadiusServer implements AutoCloseable {
      * The access handler of a RADIUS server with identity stores ({@code auth.stores}, ADR 0021): what {@code server} runs
      * with {@code server.auth.enabled=true}.
      */
+    /**
+     * A RADIUS server started from its settings, as the {@code server} command starts one: the server and its NAS
+     * entries, authentication with the identity stores (and {@code plugins} given in code), RadSec, CoA, proxying and
+     * the reject delay. What only a process needs (the management API, reload, tracing) is the caller's.
+     */
+    public static RadiusServer fromConfig(
+            io.radiusward.common.config.Config config, NasRegistry registry, AuthPlugins plugins) {
+        ServerConfig serverConfig = ServerConfig.from(config);
+        AuthConfig auth = AuthConfig.from(config);
+        java.time.Duration delay = rejectDelay(config); // a bad value fails before anything starts
+        RadiusServer server = builder(serverConfig, registry)
+                .auth(auth)
+                .handlerFactory(auth.enabled() ? storeHandler(config, auth, plugins) : dictionary -> null)
+                .radsec(RadsecConfig.from(config, serverConfig.listenHost()))
+                .coa(CoaConfig.from(config))
+                .proxy(ProxyConfig.from(config))
+                .start();
+        server.rejectDelay(delay);
+        return server;
+    }
+
     public static java.util.function.Function<Dictionary, AccessHandler> storeHandler(
             io.radiusward.common.config.Config config, AuthConfig auth) {
         return storeHandler(config, auth, AuthPlugins.NONE);

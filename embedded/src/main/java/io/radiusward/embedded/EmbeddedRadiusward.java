@@ -17,17 +17,12 @@ import io.radiusward.export.AccountingSink;
 import io.radiusward.export.ExportEvent;
 import io.radiusward.export.SinkProvider;
 import io.radiusward.exporter.ExportConfig;
-import io.radiusward.server.AuthConfig;
 import io.radiusward.server.AuthPlugins;
-import io.radiusward.server.CoaConfig;
 import io.radiusward.server.CoaService;
 import io.radiusward.server.EventKeys;
 import io.radiusward.server.NasClient;
 import io.radiusward.server.NasRegistry;
-import io.radiusward.server.ProxyConfig;
 import io.radiusward.server.RadiusServer;
-import io.radiusward.server.RadsecConfig;
-import io.radiusward.server.ServerConfig;
 import io.radiusward.server.UserKeys;
 import io.radiusward.tools.admin.AdminClient;
 import java.io.IOException;
@@ -475,17 +470,7 @@ public final class EmbeddedRadiusward implements AutoCloseable {
     }
 
     private RadiusServer launchServer(Config c) {
-        ServerConfig serverConfig = ServerConfig.from(c);
-        AuthConfig auth = AuthConfig.from(c);
-        RadiusServer server = RadiusServer.builder(serverConfig, registry)
-                .auth(auth)
-                .handlerFactory(auth.enabled() ? RadiusServer.storeHandler(c, auth, plugins) : dictionary -> null)
-                .radsec(RadsecConfig.from(c, serverConfig.listenHost()))
-                .coa(CoaConfig.from(c))
-                .proxy(ProxyConfig.from(c))
-                .start();
-        server.rejectDelay(RadiusServer.rejectDelay(c));
-        return server;
+        return RadiusServer.fromConfig(c, registry, plugins);
     }
 
     private void start() {

@@ -25,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.agrona.CloseHelper;
 
 /**
@@ -295,24 +296,17 @@ public final class LocalCluster implements AutoCloseable {
             CoaConfig coa,
             ProxyConfig proxy,
             String listenHost) {
-        ServerConfig config = new ServerConfig(
-                serverId,
-                listenHost,
-                radiusPort,
-                1 << 20,
-                members(),
-                basePort,
-                "localhost",
-                Profile.SMALL,
-                4096,
-                Duration.ofSeconds(5),
-                Duration.ofSeconds(1),
-                Duration.ofSeconds(30),
-                false,
-                Profile.SMALL.idleStrategyName(),
-                new File(baseDir, "aeron/server-" + serverId).getPath(),
-                null,
-                Duration.ZERO);
+        // through the parser a deployment's settings take, the rest of them at their defaults
+        ServerConfig config = ServerConfig.from(io.radiusward.common.config.Config.of(Map.of(
+                "server.id", Integer.toString(serverId),
+                "server.listen.host", listenHost,
+                "server.listen.port", Integer.toString(radiusPort),
+                "server.socket.receive.buffer", "1m",
+                "cluster.members", String.join(",", members()),
+                "cluster.base.port", Integer.toString(basePort),
+                "server.pending.capacity", "4096",
+                "server.aeron.dir", new File(baseDir, "aeron/server-" + serverId).getPath(),
+                "dictionary.dir", new File(baseDir, "no-dictionary.d").getPath()))); // none: the bundled ones alone
         RadiusServer radiusServer = Reports.step(
                 "start RADIUS server " + serverId,
                 () -> RadiusServer.builder(config, registry)
