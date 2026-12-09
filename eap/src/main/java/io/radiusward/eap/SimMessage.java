@@ -202,6 +202,37 @@ public final class SimMessage {
     }
 
     /**
+     * Adds AT_MAC to {@code b} and signs it: HMAC-SHA1-128 over the packet with the MAC zeroed and {@code extra}
+     * (RFC 4186 §10.14, RFC 4187 §10.15), HMAC-SHA-256-128 for EAP-AKA′ (RFC 9048). Returns the type data.
+     *
+     * @param code the packet's code: a request from the server, a response from the peer
+     * @param extra what the MAC covers after the packet (EAP-SIM: NONCE_MT or the SRESes), or {@code null}
+     */
+    public static byte[] sign(Builder b, int code, int identifier, int type, byte[] kAut, byte[] extra) {
+        byte[] data = b.mac().build();
+        byte[] mac = mac(type, kAut, packet(code, identifier, type, data, b.macOffset()), extra);
+        System.arraycopy(mac, 0, data, b.macOffset(), 16);
+        return data;
+    }
+
+    /** Whether {@code data}, parsed as {@code m}, carries an AT_MAC that {@link #sign} would have computed. */
+    public static boolean verify(
+            byte[] data, SimMessage m, int code, int identifier, int type, byte[] kAut, byte[] extra) {
+        int at = m.macOffset();
+        if (at < 0) {
+            return false;
+        }
+        byte[] expected = mac(type, kAut, packet(code, identifier, type, data, at), extra);
+        return java.security.MessageDigest.isEqual(expected, Arrays.copyOfRange(data, at, at + 16));
+    }
+
+    private static byte[] mac(int type, byte[] kAut, byte[] packet, byte[] extra) {
+        return type == EapPacket.TYPE_AKA_PRIME
+                ? SimKeys.macSha256(kAut, packet, extra)
+                : SimKeys.macSha1(kAut, packet, extra);
+    }
+
+    /**
      * The whole EAP packet over which AT_MAC is computed: code, identifier, length, type, then the type data with the
      * MAC zeroed (RFC 4186 §10.14).
      */

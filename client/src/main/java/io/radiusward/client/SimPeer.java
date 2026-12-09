@@ -9,7 +9,6 @@ import io.radiusward.eap.Milenage;
 import io.radiusward.eap.SimKeys;
 import io.radiusward.eap.SimMessage;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.Arrays;
 
 /**
@@ -124,21 +123,17 @@ final class SimPeer {
         byte[] autn = Arrays.copyOfRange(autnAttribute, 2, 18);
         Milenage milenage = login.card.milenage();
         try {
-            Milenage.Quintet q = milenage.f2345(rand);
-            byte[] sqn = new byte[6];
-            for (int i = 0; i < 6; i++) {
-                sqn[i] = (byte) (autn[i] ^ q.ak()[i]);
-            }
-            byte[] mac = milenage.f1(rand, sqn, Arrays.copyOfRange(autn, 6, 8));
-            if (!MessageDigest.isEqual(Arrays.copyOfRange(mac, 0, 8), Arrays.copyOfRange(autn, 8, 16))) {
+            byte[] sqn = milenage.verifyAutn(rand, autn);
+            if (sqn == null) {
                 return new SimMessage.Builder(AKA_AUTHENTICATION_REJECT).build(); // not our network
             }
+            Milenage.Quintet q = milenage.f2345(rand);
             long received = 0;
             for (byte b : sqn) {
                 received = received << 8 | (b & 0xFF);
             }
             if (received <= login.card.sqn()) {
-                return synchronizationFailure(milenage, rand, q);
+                return synchronizationFailure(milenage, rand);
             }
             SimKeys.Keys keys;
             if (login.method == EapLogin.Method.AKA_PRIME) {
@@ -168,42 +163,23 @@ final class SimPeer {
     }
 
     /** AUTS: the card's SQN concealed with AK* and signed with MAC-S (f1*), so the network can resume from it. */
-    private byte[] synchronizationFailure(Milenage milenage, byte[] rand, Milenage.Quintet q) {
+    private byte[] synchronizationFailure(Milenage milenage, byte[] rand) {
         long ms = login.card.sqn();
         byte[] sqnMs = new byte[6];
         for (int i = 0; i < 6; i++) {
             sqnMs[i] = (byte) (ms >>> (40 - 8 * i));
         }
-        byte[] auts = new byte[14];
-        for (int i = 0; i < 6; i++) {
-            auts[i] = (byte) (sqnMs[i] ^ q.akStar()[i]);
-        }
-        System.arraycopy(milenage.f1(rand, sqnMs, new byte[2]), 8, auts, 6, 8);
         return new SimMessage.Builder(AKA_SYNCHRONIZATION_FAILURE)
-                .add(SimMessage.AT_AUTS, auts)
+                .add(SimMessage.AT_AUTS, milenage.auts(rand, sqnMs))
                 .build();
     }
 
     private boolean serverMacValid(int identifier, byte[] request, SimMessage m, byte[] kAut, byte[] extra) {
-        int at = m.macOffset();
-        if (at < 0) {
-            return false;
-        }
-        byte[] packet = SimMessage.packet(EapPacket.CODE_REQUEST, identifier, type, request, at);
-        return MessageDigest.isEqual(mac(kAut, packet, extra), Arrays.copyOfRange(request, at, at + 16));
+        return SimMessage.verify(request, m, EapPacket.CODE_REQUEST, identifier, type, kAut, extra);
     }
 
     private byte[] signed(SimMessage.Builder b, int identifier, byte[] kAut, byte[] extra) {
-        byte[] data = b.mac().build();
-        byte[] packet = SimMessage.packet(EapPacket.CODE_RESPONSE, identifier, type, data, b.macOffset());
-        System.arraycopy(mac(kAut, packet, extra), 0, data, b.macOffset(), 16);
-        return data;
-    }
-
-    private byte[] mac(byte[] kAut, byte[] packet, byte[] extra) {
-        return type == EapPacket.TYPE_AKA_PRIME
-                ? SimKeys.macSha256(kAut, packet, extra)
-                : SimKeys.macSha1(kAut, packet, extra);
+        return SimMessage.sign(b, EapPacket.CODE_RESPONSE, identifier, type, kAut, extra);
     }
 
     /** Client-Error with code 0, "unable to process packet": the server ends the conversation. */

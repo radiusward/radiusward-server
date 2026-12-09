@@ -331,26 +331,11 @@ final class EapAka implements EapMethod {
 
     /** Adds AT_MAC over the request and returns the type data. */
     private byte[] signed(SimMessage.Builder b, int identifier, byte[] kAut) {
-        b.mac();
-        byte[] data = b.build();
-        byte[] mac =
-                mac(kAut, SimMessage.packet(EapPacket.CODE_REQUEST, identifier, type(), data, b.macOffset()), null);
-        System.arraycopy(mac, 0, data, b.macOffset(), 16);
-        return data;
+        return SimMessage.sign(b, EapPacket.CODE_REQUEST, identifier, type(), kAut, null);
     }
 
     private boolean macValid(int identifier, byte[] data, SimMessage m, byte[] kAut, byte[] extra) {
-        if (m.macOffset() < 0) {
-            return false;
-        }
-        byte[] received = Arrays.copyOfRange(data, m.macOffset(), m.macOffset() + 16);
-        byte[] expected =
-                mac(kAut, SimMessage.packet(EapPacket.CODE_RESPONSE, identifier, type(), data, m.macOffset()), extra);
-        return MessageDigest.isEqual(received, expected);
-    }
-
-    private byte[] mac(byte[] kAut, byte[] packet, byte[] extra) {
-        return prime ? SimKeys.macSha256(kAut, packet, extra) : SimKeys.macSha1(kAut, packet, extra);
+        return SimMessage.verify(data, m, EapPacket.CODE_RESPONSE, identifier, type(), kAut, extra);
     }
 
     /** Zeroes Ki and OPc, kept until the challenge is answered in case the USIM asks for resynchronisation. */

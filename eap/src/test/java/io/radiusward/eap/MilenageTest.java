@@ -103,4 +103,32 @@ class MilenageTest {
         assertThatThrownBy(() -> m.f1(new byte[16], new byte[5], new byte[2]))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    /** 3GPP TS 35.208 test set 1, as above: what the network sends, the USIM checks and answers. */
+    @Test
+    void theUsimChecksTheNetworksAutnAndItsAutsResynchronisesTheNetwork() {
+        byte[] k = hex("465b5ce8 b199b49f aa5f0a2e e238a6bc");
+        byte[] rand = hex("23553cbe 9637a89d 218ae64d ae47bf35");
+        byte[] sqn = hex("ff9bb4d0 b607");
+        Milenage m = new Milenage(k, Milenage.opc(k, hex("cdc202d5 123e20f6 2b6d676a c72cb318")));
+        byte[] autn = m.autn(rand, sqn, hex("b9b9"));
+        assertThat(m.verifyAutn(rand, autn)).as("the SQN the network sent").isEqualTo(sqn);
+        byte[] forged = autn.clone();
+        forged[15] ^= 1;
+        assertThat(m.verifyAutn(rand, forged)).as("MAC-A changed").isNull();
+        byte[] otherKey = hex("0396eb31 7b6d1c36 f19c1c84 cd6ffd16");
+        Milenage stranger = new Milenage(otherKey, Milenage.opc(otherKey, hex("cdc202d5 123e20f6 2b6d676a c72cb318")));
+        assertThat(stranger.verifyAutn(rand, autn))
+                .as("a network without this card's key")
+                .isNull();
+        assertThat(m.verifyAutn(rand, new byte[15])).isNull();
+
+        byte[] sqnMs = hex("000000 000123");
+        byte[] auts = m.auts(rand, sqnMs);
+        assertThat(auts).hasSize(14);
+        assertThat(m.resync(rand, auts))
+                .as("the network reads the card's SQN back")
+                .isEqualTo(sqnMs);
+        assertThat(stranger.resync(rand, auts)).isNull();
+    }
 }

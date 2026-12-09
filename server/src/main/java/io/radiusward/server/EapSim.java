@@ -9,7 +9,6 @@ import io.radiusward.eap.Milenage;
 import io.radiusward.eap.SimKeys;
 import io.radiusward.eap.SimMessage;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
 
@@ -260,22 +259,11 @@ final class EapSim implements EapMethod {
     }
 
     private static byte[] signed(SimMessage.Builder b, int identifier, byte[] kAut, byte[] extra) {
-        b.mac();
-        byte[] data = b.build();
-        byte[] mac = SimKeys.macSha1(
-                kAut, SimMessage.packet(EapPacket.CODE_REQUEST, identifier, TYPE, data, b.macOffset()), extra);
-        System.arraycopy(mac, 0, data, b.macOffset(), 16);
-        return data;
+        return SimMessage.sign(b, EapPacket.CODE_REQUEST, identifier, TYPE, kAut, extra);
     }
 
     private static boolean macValid(int identifier, byte[] data, SimMessage m, byte[] kAut, byte[] extra) {
-        if (m.macOffset() < 0) {
-            return false;
-        }
-        byte[] received = Arrays.copyOfRange(data, m.macOffset(), m.macOffset() + 16);
-        byte[] expected = SimKeys.macSha1(
-                kAut, SimMessage.packet(EapPacket.CODE_RESPONSE, identifier, TYPE, data, m.macOffset()), extra);
-        return MessageDigest.isEqual(received, expected);
+        return SimMessage.verify(data, m, EapPacket.CODE_RESPONSE, identifier, TYPE, kAut, extra);
     }
 
     private Step fail() {
