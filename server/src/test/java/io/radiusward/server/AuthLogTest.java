@@ -9,8 +9,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.radiusward.common.config.Config;
 import io.radiusward.common.config.ConfigException;
+import io.radiusward.testing.Await;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -23,13 +25,6 @@ class AuthLogTest {
     @TempDir
     Path dir;
 
-    static void await(java.util.function.BooleanSupplier done) throws InterruptedException {
-        long deadline = System.nanoTime() + 5_000_000_000L;
-        while (!done.getAsBoolean() && System.nanoTime() < deadline) {
-            Thread.sleep(10);
-        }
-    }
-
     @Test
     void dailyJsonLinesFiles() throws Exception {
         try (AuthLog log = AuthLog.from(
@@ -39,7 +34,7 @@ class AuthLogTest {
                     .isTrue();
             log.record(new AuthLog.Entry(
                     Instant.parse("2027-01-15T00:00:01Z"), "edge-1", "bo\"b", null, false, "user not in any store"));
-            await(() -> log.written() == 2);
+            Await.until(Duration.ofSeconds(5), "log.written() == 2", () -> log.written() == 2);
             assertThat(Files.readAllLines(dir.resolve("auth/auth-2027-01-14.jsonl")))
                     .containsExactly("{\"time\":\"2027-01-14T23:59:59Z\",\"nas\":\"edge-1\",\"user\":\"alice\","
                             + "\"station\":\"aa-bb\",\"result\":\"accept\"}");
@@ -60,7 +55,7 @@ class AuthLogTest {
                 }
             }
             int accepted = offered;
-            await(() -> log.failed() == accepted);
+            Await.until(Duration.ofSeconds(5), "log.failed() == accepted", () -> log.failed() == accepted);
             assertThat(log.dropped()).isEqualTo(1000 - offered).isPositive();
             assertThat(log.written()).isZero();
             io.radiusward.common.management.PrometheusWriter w = new io.radiusward.common.management.PrometheusWriter();

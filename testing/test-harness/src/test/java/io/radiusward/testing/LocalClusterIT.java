@@ -300,11 +300,11 @@ class LocalClusterIT {
                 cluster.radiusServer(0).radiusPort(),
                 AccountingRequest.request(1, 1, "s-9", 0)); // the log needs a recording to report
         try (AdminClient admin = cluster.admin()) {
-            LocalCluster.await(
+            Await.until(
                     Duration.ofSeconds(30),
                     "every member reported its supported version",
                     () -> admin.state().lowestSupportedVersion() == supported);
-            LocalCluster.await(
+            Await.until(
                     Duration.ofSeconds(30),
                     "every member runs it: activated automatically",
                     () -> admin.state().activeVersion() == supported);
@@ -400,7 +400,7 @@ class LocalClusterIT {
         nas.ack(port, interim);
         cluster.awaitConverged();
         assertThat(cluster.awaitLeader().requestSnapshot()).isTrue();
-        LocalCluster.await(
+        Await.until(
                 Duration.ofSeconds(30),
                 "snapshot on every member",
                 () -> cluster.node(0).stats().snapshots() > 0

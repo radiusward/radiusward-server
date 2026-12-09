@@ -25,7 +25,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.BooleanSupplier;
 import org.agrona.CloseHelper;
 
 /**
@@ -150,7 +149,7 @@ public final class LocalCluster implements AutoCloseable {
 
         public LocalCluster start() {
             LocalCluster cluster = new LocalCluster(
-                    baseDir, basePort < 0 ? freePortBase(members) : basePort, members, snapshotInterval);
+                    baseDir, basePort < 0 ? Ports.freePortBase(members) : basePort, members, snapshotInterval);
             cluster.export = export;
             cluster.purge = purge;
             cluster.settings = settings;
@@ -352,7 +351,7 @@ public final class LocalCluster implements AutoCloseable {
     /** Waits for a leader among the running members and returns it. */
     public ClusterNode awaitLeader() {
         ClusterNode[] leader = new ClusterNode[1];
-        await(Duration.ofSeconds(30), "leader elected", () -> {
+        Await.until(Duration.ofSeconds(30), "leader elected", () -> {
             for (ClusterNode n : nodes) {
                 if (n != null && "LEADER".equals(n.stats().role())) {
                     leader[0] = n;
@@ -368,7 +367,7 @@ public final class LocalCluster implements AutoCloseable {
     public void awaitServersConnected() {
         Reports.step(
                 "RADIUS servers connected",
-                () -> await(
+                () -> Await.until(
                         Duration.ofSeconds(30),
                         "RADIUS servers connected",
                         () -> radiusServers.stream().allMatch(g -> g.stats().connected())));
@@ -380,7 +379,7 @@ public final class LocalCluster implements AutoCloseable {
     }
 
     private void awaitConvergedQuietly() {
-        await(Duration.ofSeconds(30), "replicas converged", () -> {
+        Await.until(Duration.ofSeconds(30), "replicas converged", () -> {
             Long digest = null;
             Long applied = null;
             for (ClusterNode n : nodes) {
@@ -400,21 +399,6 @@ public final class LocalCluster implements AutoCloseable {
 
     public AdminClient admin() {
         return new AdminClient(members(), basePort);
-    }
-
-    /** {@link Await#until}. */
-    public static void await(Duration timeout, String what, BooleanSupplier condition) {
-        Await.until(timeout, what, condition);
-    }
-
-    /** {@link Ports#freePortBase}. */
-    public static int freePortBase(int members) {
-        return Ports.freePortBase(members);
-    }
-
-    /** {@link Ports#freePort}. */
-    public static int freePort() {
-        return Ports.freePort();
     }
 
     @Override

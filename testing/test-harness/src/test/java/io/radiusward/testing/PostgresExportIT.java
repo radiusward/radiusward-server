@@ -59,19 +59,7 @@ class PostgresExportIT {
                 DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
         postgres = new PostgreSQLContainer("postgres:17-alpine");
         postgres.start();
-        long deadline = System.nanoTime() + 30_000_000_000L; // Colima forwards the port shortly after start
-        while (true) {
-            try (Connection c = connect()) {
-                if (c.isValid(5)) {
-                    return;
-                }
-            } catch (SQLException e) {
-                if (System.nanoTime() > deadline) {
-                    throw e;
-                }
-                Thread.sleep(250);
-            }
-        }
+        Await.database(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
     }
 
     @AfterAll
@@ -125,7 +113,7 @@ class PostgresExportIT {
             cluster.awaitLeader();
             cluster.awaitConverged();
             ClusterNode node = cluster.node(next);
-            LocalCluster.await(Duration.ofSeconds(60), "export caught up", () -> caughtUp(node));
+            Await.until(Duration.ofSeconds(60), "export caught up", () -> caughtUp(node));
 
             long events = count("SELECT count(*) FROM accounting_event");
             long distinct = count("SELECT count(DISTINCT event_id) FROM accounting_event");
@@ -253,7 +241,7 @@ class PostgresExportIT {
                                 "resync", "--members", members, "--base-port", port, "--sink", "pg", "--position", "0"))
                         .startsWith("resync of pg from log position 0 requested")
                         .contains("pg ");
-                LocalCluster.await(Duration.ofSeconds(60), "resync re-exported", () -> {
+                Await.until(Duration.ofSeconds(60), "resync re-exported", () -> {
                     AdminClient.SinkInfo s = admin.sinks().sinks().get(0);
                     return !s.resyncPending() && s.checkpoint() >= node.stats().lastPosition();
                 });
@@ -294,7 +282,7 @@ class PostgresExportIT {
 
     private static int awaitExporter(LocalCluster cluster, int not) {
         int[] found = {-1};
-        LocalCluster.await(Duration.ofSeconds(30), "a member exports", () -> {
+        Await.until(Duration.ofSeconds(30), "a member exports", () -> {
             for (int i = 0; i < 3; i++) {
                 ClusterNode n = cluster.node(i);
                 if (i != not && n != null && n.stateJson().contains("\"exporting\":true")) {

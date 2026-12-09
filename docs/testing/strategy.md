@@ -98,6 +98,20 @@ verified answers), and `CoaListener` plays the NAS that receives CoA and Disconn
 tests of the codec itself, of an encoder, or of allocation write packets with
 `RadiusPacketEncoder` directly.
 
+## Waiting in tests
+
+A test waits for something to happen with `Await` from `testing/test-support`, never with a loop of its own or a
+fixed sleep:
+
+- `Await.until(timeout, what, condition)` polls every 10 ms and fails with `what` once the time is up;
+- `Await.value(timeout, what, supplier)` returns the first non-null result;
+- `Await.succeeds(timeout, what, attempt)` retries something that throws until it does not, and keeps the last
+  failure as the cause;
+- `Await.database(url, user, password)`: a container that has started but whose port Colima forwards a moment later.
+
+`what` is what the failure says, so name what was awaited (the condition itself will do). Reading a socket until a
+deadline is I/O, not waiting, and stays where it is.
+
 ## Test images
 
 The images tests run next to radiusward are prebuilt and published, so a test run does not depend on package mirrors

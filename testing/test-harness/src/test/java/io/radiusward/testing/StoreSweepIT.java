@@ -111,7 +111,7 @@ class StoreSweepIT {
         int port = radiusServer.radiusPort();
         nas.ack(port, SessionIdentityIT.start(9, "warm-up", "nobody", "aa-bb-cc-00-00-09"));
         try (AdminClient admin = cluster.admin()) {
-            LocalCluster.await(
+            Await.until(
                     Duration.ofSeconds(30),
                     "state version 7",
                     () -> admin.state().activeVersion() >= 7);
@@ -120,8 +120,7 @@ class StoreSweepIT {
         nas.ack(port, SessionIdentityIT.start(2, "s-bob", "bob", "aa-bb-cc-00-00-02"));
         nas.ack(port, SessionIdentityIT.start(3, "s-carol", "carol", "aa-bb-cc-00-00-03"));
         long before = sweeps(radiusServer); // sweeps run from the start: one now may have begun before the sessions
-        LocalCluster.await(
-                Duration.ofSeconds(10), "a whole sweep that saw them", () -> sweeps(radiusServer) >= before + 2);
+        Await.until(Duration.ofSeconds(10), "a whole sweep that saw them", () -> sweeps(radiusServer) >= before + 2);
         assertThat(requests).as("nothing changed yet").isEmpty();
 
         Files.writeString(users, """
@@ -129,13 +128,13 @@ class StoreSweepIT {
                         Session-Timeout = 600
                 bob     Cleartext-Password := "b", Auth-Type := Reject
                 """);
-        LocalCluster.await(
+        Await.until(
                 Duration.ofSeconds(15),
                 "bob disconnected and alice changed",
                 () -> requests.stream().anyMatch(r -> r[0] == 40)
                         && requests.stream().anyMatch(r -> r[0] == 43));
         long done = sweeps(radiusServer);
-        LocalCluster.await(Duration.ofSeconds(10), "another sweep", () -> sweeps(radiusServer) > done + 1);
+        Await.until(Duration.ofSeconds(10), "another sweep", () -> sweeps(radiusServer) > done + 1);
 
         // bob's session stays active (this NAS sends no Stop), so every sweep asks again; carol is in no store any
         // more, but kept (coa.sweep.missing = keep)

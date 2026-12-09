@@ -104,7 +104,7 @@ class ExporterIT {
             cluster.awaitLeader();
             cluster.awaitConverged();
             ClusterNode any = cluster.node(next);
-            LocalCluster.await(Duration.ofSeconds(30), "export caught up", () -> caughtUp(any));
+            Await.until(Duration.ofSeconds(30), "export caught up", () -> caughtUp(any));
 
             Export export = read(exportDir);
             Export mirror = read(dir.resolve("mirror"));
@@ -167,13 +167,13 @@ class ExporterIT {
             try {
                 int port = cluster.radiusServer(0).radiusPort();
                 nas.ack(port, AccountingRequest.request(1, 1, "s-1", 0));
-                LocalCluster.await(Duration.ofSeconds(30), "first batch written", () -> FaultySink.written.get() > 0);
+                Await.until(Duration.ofSeconds(30), "first batch written", () -> FaultySink.written.get() > 0);
 
                 // another member wrote with a newer epoch: this one steps back, asks for the lease again, resumes
                 FaultySink.fenceNext.set(1);
                 nas.ack(port, AccountingRequest.request(2, 3, "s-1", 60));
-                LocalCluster.await(Duration.ofSeconds(30), "the write was fenced", () -> FaultySink.fenced.get() == 1);
-                LocalCluster.await(
+                Await.until(Duration.ofSeconds(30), "the write was fenced", () -> FaultySink.fenced.get() == 1);
+                Await.until(
                         Duration.ofSeconds(30),
                         "exporting again, caught up",
                         () -> caughtUp(node) && node.stateJson().contains("\"exporting\":true"));
@@ -182,8 +182,8 @@ class ExporterIT {
                 int opened = FaultySink.opened.get();
                 FaultySink.failNext.set(1);
                 nas.ack(port, AccountingRequest.request(3, 2, "s-1", 120));
-                LocalCluster.await(Duration.ofSeconds(30), "the write failed", () -> FaultySink.failed.get() == 1);
-                LocalCluster.await(
+                Await.until(Duration.ofSeconds(30), "the write failed", () -> FaultySink.failed.get() == 1);
+                Await.until(
                         Duration.ofSeconds(30),
                         "reopened and caught up",
                         () -> caughtUp(node) && FaultySink.opened.get() > opened);
@@ -242,7 +242,7 @@ class ExporterIT {
             try {
                 int port = cluster.radiusServer(0).radiusPort();
                 nas.ack(port, AccountingRequest.request(1, 1, "s-1", 0));
-                LocalCluster.await(
+                Await.until(
                         Duration.ofSeconds(30),
                         "member 2 exports, caught up",
                         () -> caughtUp(exporting) && exporting.stateJson().contains("\"exporting\":true"));
@@ -258,7 +258,7 @@ class ExporterIT {
                 for (int i = 2; i <= 5; i++) {
                     nas.ack(port, AccountingRequest.request(i, 3, "s-1", 60 * i));
                 }
-                LocalCluster.await(
+                Await.until(
                         Duration.ofSeconds(60),
                         "member 2 exports again, caught up",
                         () -> caughtUp(exporting)
@@ -290,7 +290,7 @@ class ExporterIT {
     /** The member that exports the sink, other than {@code not}. */
     private static int awaitExporter(LocalCluster cluster, int not) {
         int[] found = {-1};
-        LocalCluster.await(Duration.ofSeconds(30), "a member exports", () -> {
+        Await.until(Duration.ofSeconds(30), "a member exports", () -> {
             for (int i = 0; i < 3; i++) {
                 ClusterNode n = cluster.node(i);
                 if (i != not && n != null && n.stateJson().contains("\"exporting\":true")) {

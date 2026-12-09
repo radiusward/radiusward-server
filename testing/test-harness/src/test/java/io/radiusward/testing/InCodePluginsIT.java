@@ -163,8 +163,7 @@ class InCodePluginsIT {
                 nas.ack(server.radiusPort(), AccountingRequest.request(1, 1, "s-in-code", 0));
                 nas.ack(server.radiusPort(), AccountingRequest.request(2, 2, "s-in-code", 60));
             }
-            LocalCluster.await(
-                    Duration.ofSeconds(30), "the sink has the Start and the Stop", () -> sink.events.size() >= 2);
+            Await.until(Duration.ofSeconds(30), "the sink has the Start and the Stop", () -> sink.events.size() >= 2);
             assertThat(sink.colour).as("the sink's own settings").isEqualTo("blue");
             assertThat(sink.events)
                     .extracting(ExportEvent::acctSessionId, ExportEvent::statusType)

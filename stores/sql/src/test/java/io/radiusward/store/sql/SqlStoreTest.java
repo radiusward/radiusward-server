@@ -12,6 +12,7 @@ import io.radiusward.auth.IdentityStore;
 import io.radiusward.auth.StoreContext;
 import io.radiusward.auth.StoreUnavailableException;
 import io.radiusward.auth.UserRecord;
+import io.radiusward.testing.Await;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -38,19 +39,7 @@ class SqlStoreTest {
                 DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
         postgres = new PostgreSQLContainer("postgres:17-alpine");
         postgres.start();
-        long deadline = System.nanoTime() + 30_000_000_000L;
-        while (true) {
-            try (Connection c = connect()) {
-                if (c.isValid(5)) {
-                    break;
-                }
-            } catch (SQLException e) {
-                if (System.nanoTime() > deadline) {
-                    throw new IllegalStateException("PostgreSQL not reachable", e);
-                }
-                Thread.sleep(250);
-            }
-        }
+        Await.database(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
         try (Connection c = connect();
                 Statement st = c.createStatement()) {
             // the FreeRADIUS layout (columns as the radcheck schema names them)

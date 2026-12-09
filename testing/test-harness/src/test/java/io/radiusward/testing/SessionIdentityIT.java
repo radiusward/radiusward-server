@@ -57,12 +57,12 @@ class SessionIdentityIT {
                 .radiusServers(0)
                 .purge(new io.radiusward.cluster.node.LogPurgeConfig(true, false, 128 << 20, Duration.ofSeconds(1)))
                 .start();
-        cluster.startServer(1, LocalCluster.freePort());
+        cluster.startServer(1, Ports.freePort());
         cluster.awaitLeader();
         cluster.awaitServersConnected();
         nas.ack(cluster.radiusServer(0).radiusPort(), start(9, "warm-up", "nobody", "aa-bb-cc-00-00-09"));
         try (AdminClient admin = cluster.admin()) {
-            LocalCluster.await(
+            Await.until(
                     Duration.ofSeconds(20),
                     "state version 7 active",
                     () -> admin.state().activeVersion() >= 7);

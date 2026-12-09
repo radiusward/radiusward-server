@@ -56,7 +56,7 @@ class LogPurgeIT {
             snapshot(cluster, 2);
             load(cluster, 200_000);
             try {
-                LocalCluster.await(Duration.ofSeconds(60), "every member purged", () -> {
+                Await.until(Duration.ofSeconds(60), "every member purged", () -> {
                     for (int i = 0; i < 3; i++) {
                         if (logStart(cluster.node(i)) <= 0) {
                             return false;
@@ -98,8 +98,8 @@ class LogPurgeIT {
 
     static void snapshot(LocalCluster cluster, int expected) {
         ClusterNode leader = cluster.awaitLeader();
-        LocalCluster.await(Duration.ofSeconds(10), "snapshot requested", leader::requestSnapshot);
-        LocalCluster.await(
+        Await.until(Duration.ofSeconds(10), "snapshot requested", leader::requestSnapshot);
+        Await.until(
                 Duration.ofSeconds(30),
                 "snapshot " + expected,
                 () -> leader.stats().snapshots() >= expected);
