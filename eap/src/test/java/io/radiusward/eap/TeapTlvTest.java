@@ -17,4 +17,30 @@ class TeapTlvTest {
         assertThat(TeapTlv.encode(TeapTlv.AUTHORITY_ID, new byte[300])).startsWith(0, 1, 1, 44);
         assertThat(TeapTlv.MSK_MAC_AT + TeapKeys.MAC_LENGTH).isEqualTo(TeapTlv.BINDING_LENGTH);
     }
+
+    @Test
+    void parseReadsEveryTlvAndRefusesOneThatIsCutOff() {
+        byte[] result = TeapTlv.encode(TeapTlv.MANDATORY | TeapTlv.RESULT, new byte[] {0, TeapTlv.SUCCESS});
+        byte[] nak = TeapTlv.encode(TeapTlv.NAK, new byte[] {1, 2, 3});
+        byte[] both = new byte[result.length + nak.length];
+        System.arraycopy(result, 0, both, 0, result.length);
+        System.arraycopy(nak, 0, both, result.length, nak.length);
+
+        java.util.List<TeapTlv.Tlv> tlvs = TeapTlv.parse(both);
+        assertThat(tlvs).hasSize(2);
+        assertThat(tlvs.get(0).type()).isEqualTo(TeapTlv.RESULT);
+        assertThat(tlvs.get(0).mandatory()).isTrue();
+        assertThat(tlvs.get(0).value()).containsExactly(0, TeapTlv.SUCCESS);
+        assertThat(tlvs.get(0).whole()).isEqualTo(result);
+        assertThat(tlvs.get(1).mandatory()).isFalse();
+        assertThat(tlvs.get(1).value()).containsExactly(1, 2, 3);
+        assertThat(TeapTlv.parse(new byte[0])).isEmpty();
+
+        assertThat(TeapTlv.parse(java.util.Arrays.copyOf(both, both.length - 1)))
+                .as("a value one byte short: refused, not padded with zeros")
+                .isNull();
+        assertThat(TeapTlv.parse(java.util.Arrays.copyOf(both, result.length + 2)))
+                .as("half a header")
+                .isNull();
+    }
 }

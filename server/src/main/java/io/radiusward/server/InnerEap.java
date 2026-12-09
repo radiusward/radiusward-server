@@ -4,6 +4,7 @@
  */
 package io.radiusward.server;
 
+import io.radiusward.eap.EapMsChapV2;
 import io.radiusward.eap.EapPacket;
 import io.radiusward.eap.MsChap;
 import io.radiusward.server.EapMethod.Credentials;
@@ -172,13 +173,13 @@ final class InnerEap {
      * flags, name.
      */
     private Step msChapV2(byte[] data, Credentials credentials) {
-        if (data.length < 4 + 1 + 49 || data[0] != 2 || (data[1] & 0xFF) != msChapId || (data[4] & 0xFF) != 49) {
+        EapMsChapV2.Response r = EapMsChapV2.parse(data, 0);
+        if (r == null || r.id() != msChapId) {
             return Step.FAILED;
         }
-        byte[] peerChallenge = Arrays.copyOfRange(data, 5, 21);
-        byte[] ntResponse = Arrays.copyOfRange(data, 29, 53);
-        byte[] name = Arrays.copyOfRange(data, 54, data.length);
-        byte[] hash = MsChap.challengeHash(peerChallenge, challenge, MsChap.v2UserName(name));
+        byte[] peerChallenge = r.peerChallenge();
+        byte[] ntResponse = r.ntResponse();
+        byte[] hash = MsChap.challengeHash(peerChallenge, challenge, MsChap.v2UserName(r.name()));
         Inner checked = credentials
                 .inner()
                 .msChapV2(

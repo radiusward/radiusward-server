@@ -84,10 +84,7 @@ final class TtlsInner implements UnaryOperator<byte[]> {
                 EapBytes.RANDOM.nextBytes(peer);
                 challengeHash = MsChap.challengeHash(peer, challenge, MsChap.v2UserName(name));
                 ntResponse = MsChap.challengeResponse(challengeHash, MsChap.ntHash(login.password));
-                byte[] response = new byte[50];
-                response[0] = implicit[16];
-                System.arraycopy(peer, 0, response, 2, 16);
-                System.arraycopy(ntResponse, 0, response, 26, 24);
+                byte[] response = MsChap.v2Response(implicit[16], peer, ntResponse);
                 yield EapBytes.concat(
                         user,
                         TtlsAvp.encode(Microsoft.CHAP_CHALLENGE, Microsoft.VENDOR_ID, challenge),
@@ -104,8 +101,8 @@ final class TtlsInner implements UnaryOperator<byte[]> {
         int length = b.getInt(4) & 0xFFFFFF;
         if (code == Microsoft.CHAP2_SUCCESS && length > 13 && challengeHash != null) {
             String text = new String(in, 13, length - 13, StandardCharsets.US_ASCII);
-            serverProved =
-                    text.equals(MsChap.authenticatorResponse(MsChap.ntHash(login.password), ntResponse, challengeHash));
+            serverProved = MsChap.verifiesAuthenticatorResponse(
+                    text, MsChap.ntHash(login.password), ntResponse, challengeHash);
             if (!serverProved) {
                 throw new IllegalStateException("the server's MS-CHAPv2 authenticator response does not verify");
             }

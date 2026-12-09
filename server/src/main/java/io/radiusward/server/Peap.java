@@ -4,9 +4,11 @@
  */
 package io.radiusward.server;
 
+import io.radiusward.eap.EapMsChapV2;
 import io.radiusward.eap.EapPacket;
 import io.radiusward.eap.MsChap;
 import io.radiusward.eap.PeapCryptoBinding;
+import io.radiusward.eap.TeapTlv;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Arrays;
@@ -35,7 +37,6 @@ final class Peap extends TlsTunnel {
     static final int GTC = 6;
     private static final byte[] GTC_PROMPT = "Password: ".getBytes(StandardCharsets.US_ASCII);
     private static final int OP_CHALLENGE = 1;
-    private static final int OP_RESPONSE = 2;
     private static final int OP_SUCCESS = 3;
     private static final int OP_FAILURE = 4;
     private static final byte[] SERVER_NAME = "radiusward".getBytes(StandardCharsets.US_ASCII);
@@ -272,19 +273,16 @@ final class Peap extends TlsTunnel {
     }
 
     private Step response(byte[] data, Credentials credentials) {
-        // type, opcode, id, ms-length(2), value-size 49, peer challenge 16, reserved 8, NT response 24, flags, name
-        if (data.length < 5 + 1 + 49
-                || (data[0] & 0xFF) != MS_CHAP_V2
-                || data[1] != OP_RESPONSE
-                || (data[5] & 0xFF) != 49) {
+        // the EAP type, then the EAP-MSCHAPv2 Response from its OpCode on
+        EapMsChapV2.Response r = data.length > 0 && (data[0] & 0xFF) == MS_CHAP_V2 ? EapMsChapV2.parse(data, 1) : null;
+        if (r == null) {
             return Step.FAILED;
         }
-        byte[] peerChallenge = Arrays.copyOfRange(data, 6, 22);
-        byte[] ntResponse = Arrays.copyOfRange(data, 30, 54);
-        byte[] name = Arrays.copyOfRange(data, 55, data.length);
-        byte[] challengeHash = MsChap.challengeHash(peerChallenge, authenticatorChallenge, MsChap.v2UserName(name));
+        byte[] challengeHash =
+                MsChap.challengeHash(r.peerChallenge(), authenticatorChallenge, MsChap.v2UserName(r.name()));
         return check(
-                new MsChapV2(challengeHash, ntResponse, authenticatorChallenge.clone(), peerChallenge, msChapId),
+                new MsChapV2(
+                        challengeHash, r.ntResponse(), authenticatorChallenge.clone(), r.peerChallenge(), msChapId),
                 credentials);
     }
 
@@ -381,18 +379,16 @@ final class Peap extends TlsTunnel {
         byte[] tlvs = p.data();
         boolean resultOk = false;
         byte[] peerBinding = null;
-        for (int at = 0; at + 4 <= tlvs.length; ) {
-            int type = ((tlvs[at] & 0x3F) << 8) | (tlvs[at + 1] & 0xFF);
-            int length = ((tlvs[at + 2] & 0xFF) << 8) | (tlvs[at + 3] & 0xFF);
-            if (at + 4 + length > tlvs.length) {
-                return false;
+        java.util.List<TeapTlv.Tlv> parsed = TeapTlv.parse(tlvs); // PEAP's TLVs have TEAP's format
+        if (parsed == null) {
+            return false;
+        }
+        for (TeapTlv.Tlv tlv : parsed) {
+            if (tlv.type() == TeapTlv.RESULT && tlv.value().length == 2) {
+                resultOk = tlv.value()[0] == 0 && tlv.value()[1] == 1;
+            } else if (tlv.type() == PeapCryptoBinding.TLV_TYPE) {
+                peerBinding = tlv.whole();
             }
-            if (type == 3 && length == 2) {
-                resultOk = tlvs[at + 4] == 0 && tlvs[at + 5] == 1;
-            } else if (type == PeapCryptoBinding.TLV_TYPE) {
-                peerBinding = Arrays.copyOfRange(tlvs, at, at + 4 + length);
-            }
-            at += 4 + length;
         }
         if (!resultOk) {
             return false;

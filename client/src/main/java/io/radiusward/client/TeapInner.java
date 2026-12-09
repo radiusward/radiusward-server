@@ -53,23 +53,24 @@ final class TeapInner implements UnaryOperator<byte[]> {
         boolean basicAsked = false;
         byte[] eap = null;
         int result = 0;
-        for (int at = 0; at + 4 <= in.length; ) {
-            int type = ((in[at] & 0xFF) << 8 | (in[at + 1] & 0xFF)) & 0x3FFF;
-            int length = (in[at + 2] & 0xFF) << 8 | (in[at + 3] & 0xFF);
-            byte[] value = Arrays.copyOfRange(in, at + 4, Math.min(in.length, at + 4 + length));
-            switch (type) {
+        java.util.List<TeapTlv.Tlv> tlvs = TeapTlv.parse(in);
+        if (tlvs == null) {
+            throw new IllegalStateException("TEAP: the server's last TLV is cut off");
+        }
+        for (TeapTlv.Tlv tlv : tlvs) {
+            byte[] value = tlv.value();
+            switch (tlv.type()) {
                 case TeapTlv.RESULT -> {
                     result = value.length > 1 ? value[1] : 0;
                     resultAsked = true;
                 }
-                case TeapTlv.CRYPTO_BINDING -> binding = Arrays.copyOfRange(in, at, at + 4 + length);
+                case TeapTlv.CRYPTO_BINDING -> binding = tlv.whole();
                 case TeapTlv.BASIC_PASSWORD_AUTH_REQ -> basicAsked = true;
                 case TeapTlv.EAP_PAYLOAD -> eap = value;
                 default -> {
                     // other TLVs (Identity-Type, Error) need no answer of their own here
                 }
             }
-            at += 4 + length;
         }
         if (result == TeapTlv.FAILURE) {
             return TeapTlv.encode(TeapTlv.MANDATORY | TeapTlv.RESULT, new byte[] {0, TeapTlv.FAILURE});

@@ -5,10 +5,12 @@
 package io.radiusward.client;
 
 import io.radiusward.auth.Md4;
+import io.radiusward.eap.EapMsChapV2;
 import io.radiusward.eap.EapPacket;
 import io.radiusward.eap.EapTlsPeer;
 import io.radiusward.eap.MsChap;
 import io.radiusward.eap.PeapCryptoBinding;
+import io.radiusward.eap.TeapTlv;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.function.Supplier;
@@ -73,24 +75,14 @@ final class PeapInner implements UnaryOperator<byte[]> {
             byte[] name = login.user.getBytes(StandardCharsets.UTF_8);
             challengeHash = MsChap.challengeHash(peer, authChallenge, MsChap.v2UserName(name));
             ntResponse = MsChap.challengeResponse(challengeHash, MsChap.ntHash(login.password));
-            int msLength = 4 + 1 + 49 + name.length;
-            byte[] out = new byte[1 + msLength];
-            out[0] = (byte) EapPacket.TYPE_MSCHAPV2;
-            out[1] = 2;
-            out[2] = (byte) id;
-            out[3] = (byte) (msLength >>> 8);
-            out[4] = (byte) msLength;
-            out[5] = 49;
-            System.arraycopy(peer, 0, out, 6, 16);
-            System.arraycopy(ntResponse, 0, out, 30, 24);
-            System.arraycopy(name, 0, out, 55, name.length);
-            return out;
+            return EapBytes.concat(
+                    new byte[] {(byte) EapPacket.TYPE_MSCHAPV2}, EapMsChapV2.response(id, peer, ntResponse, name));
         }
         if (op == 3) { // Success: the server proves it knew the password before the device accepts it
             String text = new String(in, 5, in.length - 5, StandardCharsets.US_ASCII);
             serverProved = challengeHash != null
-                    && text.startsWith(
-                            MsChap.authenticatorResponse(MsChap.ntHash(login.password), ntResponse, challengeHash));
+                    && MsChap.verifiesAuthenticatorResponse(
+                            text, MsChap.ntHash(login.password), ntResponse, challengeHash);
             if (!serverProved) {
                 throw new IllegalStateException("the server's MS-CHAPv2 authenticator response does not verify");
             }
@@ -104,18 +96,13 @@ final class PeapInner implements UnaryOperator<byte[]> {
         byte[] tlvs = request.data();
         int status = 2;
         byte[] binding = null;
-        for (int at = 0; at + 4 <= tlvs.length; ) {
-            int type = ((tlvs[at] & 0x3F) << 8) | (tlvs[at + 1] & 0xFF);
-            int length = ((tlvs[at + 2] & 0xFF) << 8) | (tlvs[at + 3] & 0xFF);
-            if (at + 4 + length > tlvs.length) {
-                break;
+        java.util.List<TeapTlv.Tlv> parsed = TeapTlv.parse(tlvs); // PEAP's TLVs have TEAP's format
+        for (TeapTlv.Tlv tlv : parsed == null ? java.util.List.<TeapTlv.Tlv>of() : parsed) {
+            if (tlv.type() == TeapTlv.RESULT && tlv.value().length == 2) {
+                status = tlv.value()[1] & 0xFF;
+            } else if (tlv.type() == PeapCryptoBinding.TLV_TYPE) {
+                binding = tlv.whole();
             }
-            if (type == 3 && length == 2) {
-                status = tlvs[at + 5] & 0xFF;
-            } else if (type == PeapCryptoBinding.TLV_TYPE) {
-                binding = Arrays.copyOfRange(tlvs, at, at + 4 + length);
-            }
-            at += 4 + length;
         }
         byte[] result = {(byte) 0x80, 3, 0, 2, 0, (byte) status};
         byte[] answer = new byte[0];

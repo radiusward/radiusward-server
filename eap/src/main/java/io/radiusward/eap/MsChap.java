@@ -105,6 +105,41 @@ public final class MsChap {
         return Arrays.copyOf(sha.digest(), 8);
     }
 
+    /**
+     * RFC 2759 GenerateNTResponse: the ChallengeHash of the two challenges and the user name (without a domain), then
+     * ChallengeResponse with the NT hash.
+     */
+    public static byte[] ntResponse(
+            byte[] authenticatorChallenge, byte[] peerChallenge, byte[] userName, byte[] ntHash) {
+        return challengeResponse(challengeHash(peerChallenge, authenticatorChallenge, v2UserName(userName)), ntHash);
+    }
+
+    /** Length of MS-CHAP2-Response (RFC 2548 §2.3.2). */
+    public static final int V2_RESPONSE_LENGTH = 50;
+
+    /**
+     * The value of MS-CHAP2-Response (RFC 2548 §2.3.2), also inside TTLS: Ident, Flags 0, the 16-byte peer challenge,
+     * 8 reserved bytes and the 24-byte NT response.
+     */
+    public static byte[] v2Response(int ident, byte[] peerChallenge, byte[] ntResponse) {
+        byte[] response = new byte[V2_RESPONSE_LENGTH];
+        response[0] = (byte) ident;
+        System.arraycopy(peerChallenge, 0, response, 2, 16);
+        System.arraycopy(ntResponse, 0, response, 26, 24);
+        return response;
+    }
+
+    /**
+     * Whether {@code message}, the server's success message, proves it knew the password: it begins with the expected
+     * {@code S=} authenticator response, followed by nothing or by a space and {@code M=} text (RFC 2759 §5).
+     */
+    public static boolean verifiesAuthenticatorResponse(
+            String message, byte[] ntHash, byte[] ntResponse, byte[] challengeHash) {
+        String expected = authenticatorResponse(ntHash, ntResponse, challengeHash);
+        return message.startsWith(expected)
+                && (message.length() == expected.length() || message.charAt(expected.length()) == ' ');
+    }
+
     /** The user name as MS-CHAPv2 hashes it: without a {@code DOMAIN\} prefix. */
     public static byte[] v2UserName(byte[] userName) {
         for (int i = userName.length - 1; i >= 0; i--) {
