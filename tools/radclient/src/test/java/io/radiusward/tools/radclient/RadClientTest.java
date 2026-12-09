@@ -345,6 +345,7 @@ class RadClientTest {
         assertThat(o.timeout()).isEqualTo(Duration.ofMillis(1500));
         assertThat(o.retries()).isZero();
         assertThat(o.server().getPort()).isEqualTo(1813);
+        assertThat(Options.parse(new String[] {"acct"}).timeout()).isEqualTo(Duration.ofSeconds(3));
         assertThat(Options.parse(new String[] {"acct", "--timeout", "250ms"}).timeout())
                 .isEqualTo(Duration.ofMillis(250));
         assertThat(Options.parse(new String[] {"acct", "--timeout", "2"}).timeout())
