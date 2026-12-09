@@ -113,8 +113,7 @@ record LdapSettings(
         if (pool < 1) {
             throw new IllegalArgumentException(prefix + "pool: at least 1");
         }
-        if (context.setting("bind.dn", "").isBlank()
-                && !Boolean.parseBoolean(context.setting("bind.anonymous", "false"))) {
+        if (context.setting("bind.dn", "").isBlank() && !context.bool("bind.anonymous", false)) {
             throw new IllegalArgumentException(prefix + "bind.dn: required (a service account), or " + prefix
                     + "bind.anonymous = true for a directory that allows anonymous searches");
         }
@@ -130,7 +129,7 @@ record LdapSettings(
                 context.required("base.dn"),
                 filter,
                 context.setting("group.attribute", "memberOf"),
-                Boolean.parseBoolean(context.setting("group.nested", "false")),
+                context.bool("group.nested", false),
                 Units.list(context.setting("require.groups", "")),
                 List.copyOf(policies),
                 Map.copyOf(check),
@@ -138,6 +137,6 @@ record LdapSettings(
                 context.duration("timeout", "1500ms"),
                 pool,
                 tlsCa,
-                Boolean.parseBoolean(context.setting("strip.domain", "true")));
+                context.bool("strip.domain", true));
     }
 }

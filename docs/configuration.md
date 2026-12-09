@@ -5,7 +5,10 @@ Every key can be overridden by an environment variable — `cluster.node.id` →
 and values may reference the environment: `${env:NAS_SECRET}`, `${env:X:-default}` ([ADR 0010](adr/0010-configuration.md)).
 Durations: `500ms`, `10s`, `5m`, `2h`, `1d`; sizes: `512`, `64k`, `4m`, `1g`, the same in every key, including the
 sinks' and identity stores' settings. A number without a unit means milliseconds in the server's own keys and
-seconds in `sink.<name>.timeout`; the other sink and store durations need their unit (`0` aside). Examples: [config/local](../config/local).
+seconds in `sink.<name>.timeout`; the other sink and store durations need their unit (`0` aside). A yes or no is
+`true`, `yes`, `on` or `1`, or `false`, `no`, `off` or `0`, in any case and in every key, the plug-ins' included; any
+other value stops the start with the key named, so a typo is never read as no. A port is a number from 1 to 65535.
+Examples: [config/local](../config/local).
 
 RADIUS servers reload NAS entries, identity stores, counters, pools, TOTP, CUI, the reject delay, rules and trace conditions on SIGHUP or
 `POST /reload` ([ADR 0054](adr/0054-config-reload.md)); everything else needs a restart.

@@ -189,7 +189,7 @@ final class ClusterClientAgent implements Agent, EgressListener {
             default -> 0;
         };
         if (msgType != 0 && !fromCluster.write(msgType, buffer, offset, length)) {
-            stats.increment(Counter.RING_FULL); // the NAS retransmit will be answered as a duplicate
+            stats.incrementShared(Counter.RING_FULL); // the NAS retransmit will be answered as a duplicate
         }
     }
 
@@ -201,7 +201,7 @@ final class ClusterClientAgent implements Agent, EgressListener {
 
     private void notifyNewLeader() {
         if (!fromCluster.write(UdpAgent.NEW_LEADER_MSG, signal, 0, 1)) {
-            stats.increment(Counter.RING_FULL); // NAS retransmits remain the fallback
+            stats.incrementShared(Counter.RING_FULL); // NAS retransmits remain the fallback
         }
     }
 

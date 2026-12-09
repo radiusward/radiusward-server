@@ -348,7 +348,7 @@ final class UdpAgent implements Agent {
         pending.command(slot, commandBuffer, 0, commandLength);
         if (!toCluster.write(COMMAND_MSG, commandBuffer, 0, commandLength)) {
             pending.release(slot);
-            stats.increment(Counter.RING_FULL);
+            stats.incrementShared(Counter.RING_FULL);
             return;
         }
         cache.put(
@@ -436,7 +436,7 @@ final class UdpAgent implements Agent {
             if (toCluster.write(COMMAND_MSG, pending.commands(slot), pending.commandOffset(slot), length)) {
                 stats.increment(Counter.RESUBMITTED_ON_NEW_LEADER);
             } else {
-                stats.increment(Counter.RING_FULL);
+                stats.incrementShared(Counter.RING_FULL);
                 return;
             }
         }

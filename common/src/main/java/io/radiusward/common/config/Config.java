@@ -179,12 +179,12 @@ public final class Config {
         if (!has(key)) {
             return fallback;
         }
-        String value = string(key).toLowerCase(Locale.ROOT);
-        return switch (value) {
-            case "true", "yes", "on", "1" -> true;
-            case "false", "no", "off", "0" -> false;
-            default -> throw invalid(key, value, "true or false");
-        };
+        String value = string(key);
+        try {
+            return Units.bool(value); // the same words as the plug-ins' settings
+        } catch (IllegalArgumentException e) {
+            throw invalid(key, value, "true or false");
+        }
     }
 
     /** Durations: {@code 250ms}, {@code 10s}, {@code 5m}, {@code 2h}, {@code 1d}; a bare number means milliseconds. */

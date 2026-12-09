@@ -73,11 +73,24 @@ record NetlogonSettings(
                 context.setting("server.name", servers.isEmpty() ? dnsDomain : servers.get(0)),
                 Integer.parseInt(context.setting("endpoint.mapper.port", "135")),
                 Integer.parseInt(context.setting("netlogon.port", "0")),
-                Boolean.parseBoolean(context.setting("strip.realm", "true")),
+                bool(context, prefix, "strip.realm", true),
                 context.duration("timeout", "2s"),
                 connections,
                 dnsDomain,
                 context.setting("dns.server", "").trim(),
                 context.duration("dns.refresh", "10m"));
+    }
+
+    /** A yes or no under the verifier's own prefix ({@code auth.verifier.<name>.}); a typo is refused, not read as no. */
+    private static boolean bool(StoreContext context, String prefix, String key, boolean fallback) {
+        String text = context.settings().get(key);
+        if (text == null) {
+            return fallback;
+        }
+        try {
+            return io.radiusward.units.Units.bool(text);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(prefix + key + ": " + e.getMessage());
+        }
     }
 }

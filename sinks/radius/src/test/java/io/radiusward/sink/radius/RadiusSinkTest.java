@@ -204,4 +204,11 @@ class RadiusSinkTest {
         assertThatThrownBy(() -> sink(Map.of("servers", silent.server(), "mode", "sessions")))
                 .hasMessageContaining("sessions+events");
     }
+
+    @Test
+    void aServersPortThatIsNoPortNamesTheSetting() {
+        assertThatThrownBy(() -> sink(Map.of("servers", "127.0.0.1:18x3")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("sink.home.servers: expected a port from 1 to 65535, got \"18x3\"");
+    }
 }

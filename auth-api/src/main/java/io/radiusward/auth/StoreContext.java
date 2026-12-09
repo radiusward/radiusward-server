@@ -44,6 +44,22 @@ public record StoreContext(
         }
     }
 
+    /**
+     * A yes or no ({@code true}/{@code yes}/{@code on}/{@code 1}, {@code false}/{@code no}/{@code off}/{@code 0}); any
+     * other value is refused, so a typo is not read as no.
+     */
+    public boolean bool(String key, boolean fallback) {
+        String text = settings.get(key);
+        if (text == null) {
+            return fallback;
+        }
+        try {
+            return io.radiusward.units.Units.bool(text);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("auth.store." + name + "." + key + ": " + e.getMessage());
+        }
+    }
+
     public String required(String key) {
         String value = settings.get(key);
         if (value == null || value.isBlank()) {

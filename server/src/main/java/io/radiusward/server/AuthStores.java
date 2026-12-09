@@ -108,8 +108,8 @@ record AuthStores(
                 if (verifierName != null) {
                     storeVerifiers.put(name, verifierName);
                 }
-                chap.put(name, Boolean.parseBoolean(settings.getOrDefault("chap", "false")));
-                mschap.put(name, Boolean.parseBoolean(settings.getOrDefault("mschap", "false")));
+                chap.put(name, config.bool(prefix + "chap", false));
+                mschap.put(name, config.bool(prefix + "mschap", false));
                 try {
                     stores.put(
                             name,
