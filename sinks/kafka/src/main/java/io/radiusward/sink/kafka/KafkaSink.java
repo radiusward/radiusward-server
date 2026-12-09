@@ -25,6 +25,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
@@ -80,6 +81,8 @@ public final class KafkaSink implements AccountingSink {
     private static final String KAFKA = "kafka.";
     private static final long BUFFER_MEMORY = 8L << 20;
     private static final Duration CHECKPOINT_READ = Duration.ofSeconds(30);
+    /** How long a topic created just before may take to show in a broker's metadata. */
+    static final Duration TOPIC_APPEARS = Duration.ofSeconds(5);
 
     private String name;
     private Attributes attributes;
@@ -196,6 +199,27 @@ public final class KafkaSink implements AccountingSink {
         }
     }
 
+    /**
+     * A topic's partitions, waiting up to {@code wait} for a topic created just before: a broker learns of a new topic
+     * a moment after the controller confirmed it, and until then answers that it does not exist. Empty when it still
+     * does not.
+     */
+    static List<PartitionInfo> partitions(Consumer<?, ?> consumer, String topic, Duration wait) {
+        long deadline = System.nanoTime() + wait.toNanos();
+        while (true) {
+            List<PartitionInfo> partitions = consumer.partitionsFor(topic, wait);
+            if ((partitions != null && !partitions.isEmpty()) || System.nanoTime() - deadline >= 0) {
+                return partitions == null ? List.of() : partitions;
+            }
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return List.of();
+            }
+        }
+    }
+
     /** The last committed checkpoint record of this sink: the compacted topic holds one per sink name. */
     private void readCheckpoint(Properties client) {
         Properties p = new Properties();
@@ -207,7 +231,7 @@ public final class KafkaSink implements AccountingSink {
         p.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
         p.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
         try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(p)) {
-            List<PartitionInfo> partitions = consumer.partitionsFor(checkpointsTopic, CHECKPOINT_READ);
+            List<PartitionInfo> partitions = partitions(consumer, checkpointsTopic, TOPIC_APPEARS);
             if (partitions == null || partitions.isEmpty()) {
                 throw new IllegalStateException("sink " + name + ": topic " + checkpointsTopic
                         + " does not exist; create it compacted with one partition, or set create.topics = true");
