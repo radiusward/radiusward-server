@@ -360,7 +360,11 @@ class LocalClusterIT {
         cluster.stopNode(2);
         cluster.startNode(2);
         cluster.awaitConverged();
-        assertThat(cluster.node(2).stats().activeVersion()).isEqualTo(supported);
+        // converged compares the sessions; the activation is a log entry of its own, replayed a moment later
+        Await.until(
+                Duration.ofSeconds(30),
+                "the restarted member applies the active version",
+                () -> cluster.node(2).stats().activeVersion() == supported);
         assertThat(cluster.node(2).stats().fatal()).isNull();
     }
 
