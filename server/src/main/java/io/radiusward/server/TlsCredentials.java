@@ -127,9 +127,20 @@ final class TlsCredentials {
         nextCheck = System.currentTimeMillis() + checkEveryMillis;
     }
 
-    /** The TLS versions to offer ({@code <key>}): TLSv1.2 and TLSv1.3 by default; nothing older. */
+    /** TLS 1.3, whose key material is exported differently from 1.2's. */
+    static final String TLS13 = "TLSv1.3";
+
+    /** The TLS versions radiusward speaks, and offers unless a setting narrows them; nothing older. */
+    static final List<String> VERSIONS = List.of("TLSv1.2", TLS13);
+
+    /** The same, for {@code setEnabledProtocols}. */
+    static String[] versions() {
+        return VERSIONS.toArray(String[]::new);
+    }
+
+    /** The TLS versions to offer ({@code <key>}): some of {@link #VERSIONS}, all of them by default. */
     static List<String> versions(Config config, String key) {
-        return config.choices(key, List.of("TLSv1.2", "TLSv1.3"), "TLSv1.2", "TLSv1.3");
+        return config.choices(key, VERSIONS, versions());
     }
 
     /**

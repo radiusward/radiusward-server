@@ -282,7 +282,7 @@ abstract class TlsTunnel implements EapMethod {
         try {
             drive(message, out, application);
             if (!wasFinished && finished) {
-                boolean tls13 = engine.getSession().getProtocol().equals("TLSv1.3");
+                boolean tls13 = engine.getSession().getProtocol().equals(TlsCredentials.TLS13);
                 boolean resumed = resumed();
                 if (resumed) {
                     config.context().resumed();
@@ -462,7 +462,7 @@ abstract class TlsTunnel implements EapMethod {
     /** RFC 5216 (TLS 1.2: the method's label, no context) or RFC 9190 / RFC 9427 (TLS 1.3: the EAP type). */
     private void keys() throws SSLException {
         ExtendedSSLSession session = (ExtendedSSLSession) engine.getSession();
-        byte[] material = session.getProtocol().equals("TLSv1.3")
+        byte[] material = session.getProtocol().equals(TlsCredentials.TLS13)
                 ? session.exportKeyingMaterialData("EXPORTER_EAP_TLS_Key_Material", new byte[] {(byte) type()}, 128)
                 : session.exportKeyingMaterialData(keyLabel(), null, 128);
         msk = Arrays.copyOf(material, 64);
