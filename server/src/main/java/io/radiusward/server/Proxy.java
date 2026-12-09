@@ -220,7 +220,7 @@ final class Proxy {
         from[slot] = sender;
         nas[slot] = client;
         request.buffer().getBytes(request.authenticatorOffset(), nasAuthenticators, slot * 16, 16);
-        h.counts.incrementAndGet(Counter.REQUESTS.ordinal());
+        h.counts.increment(Counter.REQUESTS);
         transmit(slot, now);
         return TAKEN;
     }
@@ -254,7 +254,7 @@ final class Proxy {
             }
         }
         if (sent[slot]++ > 0) {
-            h.counts.incrementAndGet(Counter.RESENT.ordinal());
+            h.counts.increment(Counter.RESENT);
         }
         deadline[slot] = now + config.timeout().toNanos();
         if (h.waitingSince == 0) {
@@ -332,7 +332,7 @@ final class Proxy {
 
     private void onAnswer(HomeState h, int len, long now) {
         if (response.wrap(received, 0, len) != DecodeStatus.OK) {
-            h.counts.incrementAndGet(Counter.INVALID.ordinal());
+            h.counts.increment(Counter.INVALID);
             return;
         }
         int id = response.identifier();
@@ -347,7 +347,7 @@ final class Proxy {
         }
         int slot = h.slotById[id];
         if (slot < 0 || !inUse[slot] || homes.get(home[slot]) != h) {
-            h.counts.incrementAndGet(Counter.INVALID.ordinal());
+            h.counts.increment(Counter.INVALID);
             return;
         }
         int code = response.code();
@@ -356,14 +356,14 @@ final class Proxy {
                         && code != RadiusCode.ACCESS_CHALLENGE)
                 || !authenticator.verifyResponse(
                         response, ourAuthenticators, slot * 16, h.config.secret(), requireMessageAuthenticator)) {
-            h.counts.incrementAndGet(Counter.INVALID.ordinal());
+            h.counts.increment(Counter.INVALID);
             return;
         }
         homes.alive(h);
-        h.counts.incrementAndGet((code == RadiusCode.ACCESS_ACCEPT
+        h.counts.increment(
+                code == RadiusCode.ACCESS_ACCEPT
                         ? Counter.ACCEPTED
-                        : code == RadiusCode.ACCESS_REJECT ? Counter.REJECTED : Counter.CHALLENGED)
-                .ordinal());
+                        : code == RadiusCode.ACCESS_REJECT ? Counter.REJECTED : Counter.CHALLENGED);
         int out = codec.answer(
                 response, code, nasIdentifier[slot], realmOfSlot[slot], h.config.secret(), nas[slot].secret(), slot);
         if (out > 0) {
@@ -384,7 +384,7 @@ final class Proxy {
             if (sent[slot] <= config.retries()) {
                 transmit(slot, now);
             } else {
-                homes.get(home[slot]).counts.incrementAndGet(Counter.TIMEOUTS.ordinal());
+                homes.get(home[slot]).counts.increment(Counter.TIMEOUTS);
                 replies.drop(cacheKey[slot]);
                 release(slot);
             }

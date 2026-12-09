@@ -14,7 +14,6 @@ import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
@@ -40,7 +39,8 @@ final class HomeServers {
     HomeServers(ProxyConfig config) {
         this.config = config;
         Map<String, Integer> index = new HashMap<>();
-        for (ProxyConfig.Home h : config.homes().values()) {
+        // in name order: the configuration's map has none, and /metrics lists them in this order
+        for (ProxyConfig.Home h : new java.util.TreeMap<>(config.homes()).values()) {
             index.put(h.name(), all.size());
             HomeState s = new HomeState(all.size(), h);
             all.add(s);
@@ -194,16 +194,7 @@ final class HomeServers {
     void writeMetrics(PrometheusWriter w, String radiusServer) {
         w.counter("radiusward_server_proxy_requests_total", "Access-Requests proxied to home servers (ADR 0037)");
         for (HomeState h : all) {
-            for (Proxy.Counter c : Proxy.Counter.values()) {
-                w.sample(
-                        h.counts.get(c.ordinal()),
-                        "server",
-                        radiusServer,
-                        "home",
-                        h.config.name(),
-                        "result",
-                        c.name().toLowerCase(Locale.ROOT));
-            }
+            h.counts.write(w, radiusServer, "home", h.config.name());
         }
         w.gauge("radiusward_server_proxy_home_alive", "1 while a home server answers");
         for (HomeState h : all) {

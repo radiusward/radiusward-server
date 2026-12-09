@@ -12,7 +12,6 @@ import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicLongArray;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import org.agrona.concurrent.UnsafeBuffer;
@@ -57,7 +56,7 @@ final class RadsecPeers {
             Map<String, Integer> indexes,
             List<NasClient> byCertificate,
             String transport,
-            AtomicLongArray counters)
+            EnumCounters<RadsecAgent.Counter> counters)
             throws Refused {
         X509Certificate certificate = peerCertificate(engine);
         NasClient nas = registry.lookup(remote.getAddress());
@@ -77,7 +76,7 @@ final class RadsecPeers {
         if (certificate == null
                 || client == null
                 || (client.identity() != null && !CertificateIdentity.matches(certificate, client.identity()))) {
-            counters.incrementAndGet(Counter.NAS_REFUSED.ordinal());
+            counters.increment(Counter.NAS_REFUSED);
             LOG.info(
                     "{} connection from {} refused: {}",
                     transport,
@@ -119,7 +118,7 @@ final class RadsecPeers {
             int code,
             int offset,
             int length,
-            AtomicLongArray counters,
+            EnumCounters<RadsecAgent.Counter> counters,
             boolean accountingPort) {
         if (code == DynamicAuthorization.DISCONNECT_ACK
                 || code == DynamicAuthorization.DISCONNECT_NAK
@@ -130,13 +129,13 @@ final class RadsecPeers {
                 link.fromNas.buffer().putInt(index, nas);
                 link.fromNas.buffer().putBytes(index + 4, packet, offset, length);
                 link.fromNas.commit(index);
-                counters.incrementAndGet(Counter.COA_ANSWERS.ordinal());
+                counters.increment(Counter.COA_ANSWERS);
             } else {
-                counters.incrementAndGet(Counter.DROPPED.ordinal());
+                counters.increment(Counter.DROPPED);
             }
             return true;
         }
-        counters.incrementAndGet(Counter.REQUESTS.ordinal());
+        counters.increment(Counter.REQUESTS);
         RingBuffer ring = switch (code) {
             case RadiusCode.ACCESS_REQUEST -> auth ? link.toAuth : null;
             case RadiusCode.ACCOUNTING_REQUEST -> link.toAccounting;
@@ -144,11 +143,11 @@ final class RadsecPeers {
             default -> null;
         };
         if (ring == null) {
-            counters.incrementAndGet(Counter.NOT_HANDLED.ordinal());
+            counters.increment(Counter.NOT_HANDLED);
             return true;
         }
         if (!RadsecLink.request(ring, route, nas, packet, offset, length)) {
-            counters.decrementAndGet(Counter.REQUESTS.ordinal()); // counted again when it goes through
+            counters.add(Counter.REQUESTS, -1); // counted again when it goes through
             return false;
         }
         return true;

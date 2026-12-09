@@ -432,15 +432,11 @@ public final class RadiusServer implements AutoCloseable {
                 .field("pending", stats.pending())
                 .field("responseCache", stats.cacheSize())
                 .object("packets");
-        for (ServerStats.Counter c : ServerStats.counters()) {
-            json.field(c.name().toLowerCase(java.util.Locale.ROOT), stats.get(c));
-        }
+        stats.counters().write(json);
         json.end();
         if (authAgent != null) {
             json.object("access").field("inFlight", authStats.inFlight()).field("replyCache", authStats.cached());
-            for (AuthStats.Counter c : AuthStats.counters()) {
-                json.field(c.name().toLowerCase(java.util.Locale.ROOT), authStats.get(c));
-            }
+            authStats.counters().write(json);
             json.end();
         }
         return json.object("log")
@@ -454,9 +450,7 @@ public final class RadiusServer implements AutoCloseable {
         String id = Integer.toString(config.serverId());
         PrometheusWriter w = new PrometheusWriter();
         w.counter("radiusward_server_packets_total", "RADIUS packets and requests by what happened to them");
-        for (ServerStats.Counter c : ServerStats.counters()) {
-            w.sample(stats.get(c), "server", id, "result", c.name().toLowerCase(java.util.Locale.ROOT));
-        }
+        stats.counters().write(w, id);
         w.gauge("radiusward_server_pending_requests", "Requests waiting for a commit")
                 .sample(stats.pending(), "server", id);
         w.gauge("radiusward_server_response_cache_entries", "Entries in the RFC 5080 response cache")
@@ -465,9 +459,7 @@ public final class RadiusServer implements AutoCloseable {
                 .sample(stats.connected() ? 1 : 0, "server", id);
         if (authAgent != null) {
             w.counter("radiusward_server_access_requests_total", "Access-Requests by what happened to them");
-            for (AuthStats.Counter c : AuthStats.counters()) {
-                w.sample(authStats.get(c), "server", id, "result", c.name().toLowerCase(java.util.Locale.ROOT));
-            }
+            authStats.counters().write(w, id);
             w.counter("radiusward_server_access_rejects_total", "Access-Rejects by the cause the handler recorded");
             authStats.rejectsByCause().forEach((cause, n) -> w.sample(n, "server", id, "cause", cause));
             w.gauge("radiusward_server_access_in_flight", "Access-Requests handed to the workers, not answered yet")

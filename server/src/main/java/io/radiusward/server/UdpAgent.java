@@ -72,6 +72,7 @@ final class UdpAgent implements Agent {
     private final RadiusPacket packet = new RadiusPacket();
     private final RadiusAuthenticator authenticator = new RadiusAuthenticator();
     private final AccountingResponses responses = new AccountingResponses(authenticator);
+    private final RequestVerifier verifier = new RequestVerifier(authenticator);
     private final RadiusPacketEncoder encoder = new RadiusPacketEncoder();
     private final AccountingAttributeExtractor extractor;
     private final AccountingFields fields = new AccountingFields();
@@ -209,29 +210,47 @@ final class UdpAgent implements Agent {
             return;
         }
         byte[] secret = nas.secret();
-        if (!authenticator.verifyAccountingRequest(packet, secret)) {
-            stats.increment(Counter.AUTHENTICATOR_FAILED);
-            return;
+        int verdict = verifier.accounting(packet, nas);
+        switch (RequestVerifier.status(verdict)) {
+            case RequestVerifier.OK -> {}
+            case RequestVerifier.AUTHENTICATOR_FAILED -> {
+                stats.increment(Counter.AUTHENTICATOR_FAILED);
+                return;
+            }
+            default -> {
+                stats.increment(Counter.MESSAGE_AUTHENTICATOR_FAILED);
+                return;
+            }
         }
-        boolean hasMa = packet.hasMessageAuthenticator();
-        NasClient.MessageAuthenticatorPolicy policy = nas.messageAuthenticator();
-        if (policy != NasClient.MessageAuthenticatorPolicy.OFF
-                && (hasMa || policy == NasClient.MessageAuthenticatorPolicy.REQUIRED)
-                && (!hasMa || !authenticator.verifyRequestMessageAuthenticator(packet, secret))) {
-            stats.increment(Counter.MESSAGE_AUTHENTICATOR_FAILED);
-            return;
-        }
-        boolean respondWithMa = policy == NasClient.MessageAuthenticatorPolicy.REQUIRED
-                || (policy == NasClient.MessageAuthenticatorPolicy.OPTIONAL && hasMa);
-
-        int auth = packet.authenticatorOffset();
+        boolean respondWithMa = (verdict & RequestVerifier.RESPOND_WITH_MESSAGE_AUTHENTICATOR) != 0;
         long cacheKey = ResponseCache.requestKey(from, route, packet, received);
+        if (answeredFromCache(cacheKey, from, route, secret, respondWithMa)) {
+            return;
+        }
+        if (!readFields(nas)) {
+            return;
+        }
+        computeKeys(nas);
+        long correlationId = allocatePending(cacheKey, from, route, nas, respondWithMa);
+        if (correlationId < 0) {
+            return;
+        }
+        submit((int) correlationId, cacheKey, correlationId, encodeCommand(correlationId, nas));
+    }
+
+    /**
+     * A retransmission: answered again when its command was committed, ignored while the first is still on its way,
+     * and submitted again (true is then not returned) when it has waited longer than {@code resubmit.after}.
+     *
+     * @return whether the request is dealt with
+     */
+    private boolean answeredFromCache(
+            long cacheKey, InetSocketAddress from, long route, byte[] secret, boolean respondWithMa) {
         long cached = cache.get(cacheKey);
         if (ResponseCache.state(cached) == ResponseCache.COMMITTED) {
             stats.increment(Counter.CACHE_HITS);
-            int responseLength = responses.encode(packet, sending, 0, secret, respondWithMa);
-            send(from, route, responseLength);
-            return;
+            send(from, route, responses.encode(packet, sending, 0, secret, respondWithMa));
+            return true;
         }
         if (ResponseCache.state(cached) == ResponseCache.PENDING) {
             int previous = pending.slotOf(ResponseCache.correlationId(cached));
@@ -239,7 +258,7 @@ final class UdpAgent implements Agent {
                     && now - pending.createdAt(previous)
                             < config.resubmitAfter().toNanos()) {
                 stats.increment(Counter.RETRANSMIT_IN_FLIGHT); // the original is still on its way
-                return;
+                return true;
             }
             // pending for a while: the command may have been lost with a failed leader; submit it again,
             // the cluster's dedup makes that safe and a late commit of the old one is ignored
@@ -248,59 +267,87 @@ final class UdpAgent implements Agent {
             }
             stats.increment(Counter.RESUBMITTED);
         }
+        return false;
+    }
 
+    /**
+     * The request's accounting fields into {@link #request}: the status type, Acct-Session-Id where one is needed
+     * (RFC 2866 §5.5), times, 64-bit octets and the device behind a NAS entry that tells devices apart (ADR 0019).
+     *
+     * @return false when the request cannot be accounted (counted)
+     */
+    private boolean readFields(NasClient nas) {
         extractor.extract(packet, fields);
         if (!fields.has(AccountingFields.STATUS_TYPE)) {
             stats.increment(Counter.MALFORMED);
-            return;
+            return false;
         }
-        long statusType = fields.statusType();
-        boolean hasSessionId = fields.has(AccountingFields.SESSION_ID);
-        if (!hasSessionId && statusType <= 3) { // Start, Stop, Interim need Acct-Session-Id (RFC 2866 §5.5)
+        Request r = request;
+        r.statusType = fields.statusType();
+        r.hasSessionId = fields.has(AccountingFields.SESSION_ID);
+        if (!r.hasSessionId && r.statusType <= 3) { // Start, Stop, Interim need Acct-Session-Id
             stats.increment(Counter.MISSING_SESSION_ID);
-            return;
+            return false;
         }
-        long sessionTime = fields.has(AccountingFields.SESSION_TIME) ? fields.sessionTime() : 0;
-        long eventTimestamp = fields.has(AccountingFields.EVENT_TIMESTAMP) ? fields.eventTimestamp() : 0;
-        long inputOctets = octets64(AccountingFields.INPUT_OCTETS, AccountingFields.INPUT_GIGAWORDS, true);
-        long outputOctets = octets64(AccountingFields.OUTPUT_OCTETS, AccountingFields.OUTPUT_GIGAWORDS, false);
-        int presence = (fields.has(AccountingFields.SESSION_TIME) ? 1 : 0)
+        r.sessionTime = fields.has(AccountingFields.SESSION_TIME) ? fields.sessionTime() : 0;
+        r.eventTimestamp = fields.has(AccountingFields.EVENT_TIMESTAMP) ? fields.eventTimestamp() : 0;
+        r.inputOctets = octets64(AccountingFields.INPUT_OCTETS, AccountingFields.INPUT_GIGAWORDS, true);
+        r.outputOctets = octets64(AccountingFields.OUTPUT_OCTETS, AccountingFields.OUTPUT_GIGAWORDS, false);
+        r.presence = (fields.has(AccountingFields.SESSION_TIME) ? 1 : 0)
                 | (fields.has(AccountingFields.EVENT_TIMESTAMP) ? 2 : 0);
-        // devices behind one NAS entry (NAT): the identity attribute tells them apart (ADR 0019)
-        int deviceLength = nas.identifiesDevices() ? device.resolve(nas, fields) : 0;
-        boolean deviceUnknown = nas.identifiesDevices() && deviceLength == 0;
-        if (deviceUnknown) {
+        r.deviceLength = nas.identifiesDevices() ? device.resolve(nas, fields) : 0;
+        r.deviceUnknown = nas.identifiesDevices() && r.deviceLength == 0;
+        if (r.deviceUnknown) {
             stats.increment(Counter.IDENTITY_MISSING);
-        } else if (deviceLength > 0 && device.fallback()) {
+        } else if (r.deviceLength > 0 && device.fallback()) {
             stats.increment(Counter.IDENTITY_FALLBACK);
         }
+        return true;
+    }
+
+    /** The session, exact and scope keys of {@link #request} ({@link EventKeys}). */
+    private void computeKeys(NasClient nas) {
+        Request r = request;
         keys.compute(
                 nas.id(),
                 device.buffer(),
-                deviceLength,
-                statusType,
-                presence,
-                sessionTime,
-                eventTimestamp,
-                inputOctets,
-                outputOctets,
+                r.deviceLength,
+                r.statusType,
+                r.presence,
+                r.sessionTime,
+                r.eventTimestamp,
+                r.inputOctets,
+                r.outputOctets,
                 fields.buffer(),
-                hasSessionId ? fields.sessionIdOffset() : 0,
-                hasSessionId ? fields.sessionIdLength() : 0);
+                r.hasSessionId ? fields.sessionIdOffset() : 0,
+                r.hasSessionId ? fields.sessionIdLength() : 0);
+    }
 
+    /**
+     * A pending entry for the answer, with the request's authenticator and Proxy-States.
+     *
+     * @return its correlation id, or -1 when the table is full or there are too many Proxy-States (counted)
+     */
+    private long allocatePending(
+            long cacheKey, InetSocketAddress from, long route, NasClient nas, boolean respondWithMa) {
         long correlationId = pending.allocate(cacheKey, now, from, route, nas, packet.identifier(), respondWithMa);
         if (correlationId < 0) {
             stats.increment(Counter.PENDING_FULL);
-            return;
+            return -1;
         }
         int slot = (int) correlationId;
-        pending.authenticator(slot, received, auth);
+        pending.authenticator(slot, received, packet.authenticatorOffset());
         if (!copyProxyStates(slot)) {
             pending.release(slot);
             stats.increment(Counter.TOO_MANY_PROXY_STATES);
-            return;
+            return -1;
         }
+        return correlationId;
+    }
 
+    /** The AccountingCommand into {@link #commandBuffer}; returns its length with the header. */
+    private int encodeCommand(long correlationId, NasClient nas) {
+        Request r = request;
         commandEncoder
                 .wrapAndApplyHeader(commandBuffer, 0, headerEncoder)
                 .correlationId(correlationId)
@@ -310,11 +357,11 @@ final class UdpAgent implements Agent {
                 .sessionKeyLo(keys.sessionLo())
                 .exactKeyHi(keys.exactHi())
                 .exactKeyLo(keys.exactLo())
-                .statusType(statusType)
-                .sessionTime(sessionTime)
-                .eventTimestamp(eventTimestamp)
-                .inputOctets(inputOctets)
-                .outputOctets(outputOctets)
+                .statusType(r.statusType)
+                .sessionTime(r.sessionTime)
+                .eventTimestamp(r.eventTimestamp)
+                .inputOctets(r.inputOctets)
+                .outputOctets(r.outputOctets)
                 .nasClientId(nas.id())
                 .identityFingerprint(nas.identityFingerprint())
                 .idleTimeoutMinutes(nas.idleTimeoutMinutes())
@@ -332,19 +379,23 @@ final class UdpAgent implements Agent {
         commandEncoder
                 .flags()
                 .clear()
-                .sessionTimePresent((presence & 1) != 0)
-                .eventTimestampPresent((presence & 2) != 0)
-                .sessionIdPresent(hasSessionId)
-                .deviceUnknown(deviceUnknown);
-        if (hasSessionId) {
+                .sessionTimePresent((r.presence & 1) != 0)
+                .eventTimestampPresent((r.presence & 2) != 0)
+                .sessionIdPresent(r.hasSessionId)
+                .deviceUnknown(r.deviceUnknown);
+        if (r.hasSessionId) {
             commandEncoder.putSessionId(fields.buffer(), fields.sessionIdOffset(), fields.sessionIdLength());
         } else {
             commandEncoder.putSessionId(received, 0, 0);
         }
         commandEncoder.putRawAttributes(
                 received, packet.attributesOffset(), packet.length() - RadiusPacket.HEADER_LENGTH);
-        commandEncoder.putNasDevice(device.buffer(), 0, deviceLength);
-        int commandLength = MessageHeaderEncoder.ENCODED_LENGTH + commandEncoder.encodedLength();
+        commandEncoder.putNasDevice(device.buffer(), 0, r.deviceLength);
+        return MessageHeaderEncoder.ENCODED_LENGTH + commandEncoder.encodedLength();
+    }
+
+    /** The command kept for a resubmission and written to the cluster; the cache then knows it as pending. */
+    private void submit(int slot, long cacheKey, long correlationId, int commandLength) {
         pending.command(slot, commandBuffer, 0, commandLength);
         if (!toCluster.write(COMMAND_MSG, commandBuffer, 0, commandLength)) {
             pending.release(slot);
@@ -357,6 +408,21 @@ final class UdpAgent implements Agent {
                 now + config.pendingTimeout().toNanos());
         stats.increment(Counter.SUBMITTED);
     }
+
+    /** The accounting fields of the request being handled: one per agent, reused, so nothing is allocated. */
+    private static final class Request {
+        long statusType;
+        boolean hasSessionId;
+        long sessionTime;
+        long eventTimestamp;
+        long inputOctets;
+        long outputOctets;
+        int presence;
+        int deviceLength;
+        boolean deviceUnknown;
+    }
+
+    private final Request request = new Request();
 
     private long octets64(int octetsField, int gigawordsField, boolean input) {
         if (!fields.has(octetsField)) {
@@ -471,9 +537,7 @@ final class UdpAgent implements Agent {
             stats.increment(Counter.UNKNOWN_NAS);
             return;
         }
-        if (!packet.hasMessageAuthenticator()
-                || !authenticator.verifyRequestMessageAuthenticator(packet, nas.secret())
-                || !stats.connected()) {
+        if (verifier.statusServer(packet, nas) != RequestVerifier.OK || !stats.connected()) {
             stats.increment(Counter.STATUS_SERVER_IGNORED);
             return;
         }

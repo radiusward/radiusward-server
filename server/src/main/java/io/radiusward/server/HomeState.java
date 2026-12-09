@@ -5,7 +5,6 @@
 package io.radiusward.server;
 
 import java.net.InetSocketAddress;
-import java.util.concurrent.atomic.AtomicLongArray;
 
 /** A home server: its identifiers in flight, its health, its counters. Used by the proxy's thread; counters and liveness are read by metrics. */
 final class HomeState {
@@ -14,7 +13,7 @@ final class HomeState {
     final InetSocketAddress address;
     final int[] slotById = new int[256];
     final byte[] statusAuthenticator = new byte[16];
-    final AtomicLongArray counts = new AtomicLongArray(Proxy.Counter.values().length);
+    final EnumCounters<Proxy.Counter> counts = new EnumCounters<>(Proxy.Counter.class);
     int nextId;
     volatile boolean alive = true;
     long waitingSince; // first request sent since the last answer; 0 while answered
