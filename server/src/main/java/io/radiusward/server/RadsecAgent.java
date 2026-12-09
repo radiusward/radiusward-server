@@ -87,14 +87,12 @@ final class RadsecAgent implements Agent {
     private final boolean auth;
     private final UdpAgent.NanoClock clock;
     private final List<NasClient> certificateOnly;
-    private final StreamConnection[] connections;
-    private final int[] generations;
+    private final PeerSlots<StreamConnection> connections;
     private final EnumCounters<Counter> counts = new EnumCounters<>(Counter.class);
     private final EnumCounters<Counter> tcpCounts = new EnumCounters<>(Counter.class);
     private final MessageHandler replyHandler = this::onReply;
     private final MessageHandler coaHandler = this::onCoa;
     private final StreamConnection.Handshakes handshakes = this::established;
-    private final java.util.concurrent.atomic.AtomicIntegerArray connectedNas;
     private final ByteBuffer reply = ByteBuffer.allocate(RadiusPacket.MAX_LENGTH);
 
     private ServerSocketChannel server;
@@ -103,7 +101,6 @@ final class RadsecAgent implements Agent {
     private final RadsecPeers peers;
     private final DtlsServer dtls; // null without DTLS
     private Selector selector;
-    private final java.util.concurrent.atomic.AtomicInteger open = new java.util.concurrent.atomic.AtomicInteger();
     private volatile boolean bound;
     private long now;
     private long nextHousekeeping;
@@ -129,14 +126,9 @@ final class RadsecAgent implements Agent {
         this.tcpIndex = Map.copyOf(tcpIndex);
         this.auth = auth;
         this.clock = clock;
-        this.certificateOnly = registry.clients().stream()
-                .filter(NasClient::certificateOnly)
-                .filter(n -> config.clients().containsKey(n.name()))
-                .sorted(java.util.Comparator.comparing(NasClient::name))
-                .toList();
-        this.connectedNas = new java.util.concurrent.atomic.AtomicIntegerArray(Math.max(1, link.clients.length));
-        this.connections = new StreamConnection[config.connections()];
-        this.generations = new int[config.connections()];
+        this.certificateOnly = PeerSlots.certificateOnly(registry, config.clients());
+        var connectedNas = new java.util.concurrent.atomic.AtomicIntegerArray(Math.max(1, link.clients.length));
+        this.connections = new PeerSlots<>(config.connections(), connectedNas);
         this.peers = new RadsecPeers(registry, link, auth);
         this.tasks = new HandshakeTasks(
                 config.handshakeThreads(), config.connections() + config.dtls().associations());
@@ -277,7 +269,7 @@ final class RadsecAgent implements Agent {
         while ((waiting = tasks.poll()) != null) {
             work++;
             if (waiting instanceof StreamConnection c) {
-                if (connections[c.index] != c) {
+                if (!connections.holds(c.index, c)) {
                     continue; // closed meanwhile: timed out, or the agent closing
                 }
                 try {
@@ -309,7 +301,7 @@ final class RadsecAgent implements Agent {
         for (int i = paused.size() - 1; i >= 0; i--) {
             StreamConnection c = paused.get(i);
             boolean done;
-            if (connections[c.index] != c) {
+            if (!connections.holds(c.index, c)) {
                 done = true; // closed meanwhile
             } else {
                 try {
@@ -319,7 +311,7 @@ final class RadsecAgent implements Agent {
                 } catch (IOException e) {
                     failed(c, e);
                 }
-                done = !c.paused || connections[c.index] != c;
+                done = !c.paused || !connections.holds(c.index, c);
             }
             if (done) {
                 c.listed = false;
@@ -338,7 +330,7 @@ final class RadsecAgent implements Agent {
     private void accept() throws IOException {
         SocketChannel channel;
         while ((channel = server.accept()) != null) {
-            int index = freeIndex();
+            int index = connections.free();
             if (index < 0) {
                 increment(Counter.CONNECTIONS_REFUSED);
                 channel.close();
@@ -352,11 +344,10 @@ final class RadsecAgent implements Agent {
             engine.setNeedClientAuth(true);
             engine.setEnabledProtocols(config.versions().toArray(String[]::new));
             StreamConnection c = new StreamConnection(
-                    index, generations[index], channel, engine, now, 0, counts, peers, handshakes, tasks);
+                    index, connections.generation(index), channel, engine, now, 0, counts, peers, handshakes, tasks);
             engine.beginHandshake();
             c.key = channel.register(selector, SelectionKey.OP_READ, c);
-            connections[index] = c;
-            open.incrementAndGet();
+            connections.open(index, c);
             increment(Counter.CONNECTIONS_ACCEPTED);
         }
     }
@@ -368,7 +359,7 @@ final class RadsecAgent implements Agent {
             InetSocketAddress remote = (InetSocketAddress) channel.getRemoteAddress();
             NasClient nas = registry.lookup(remote.getAddress());
             Integer nasIndex = nas == null ? null : tcpIndex.get(nas.name());
-            int index = freeIndex();
+            int index = connections.free();
             if (nasIndex == null || index < 0) {
                 tcpCounts.increment(nasIndex == null ? Counter.NAS_REFUSED : Counter.CONNECTIONS_REFUSED);
                 channel.close();
@@ -378,28 +369,27 @@ final class RadsecAgent implements Agent {
             channel.setOption(StandardSocketOptions.TCP_NODELAY, true);
             channel.setOption(StandardSocketOptions.SO_KEEPALIVE, true);
             StreamConnection c = new StreamConnection(
-                    index, generations[index], channel, null, now, port, tcpCounts, peers, handshakes, tasks);
+                    index,
+                    connections.generation(index),
+                    channel,
+                    null,
+                    now,
+                    port,
+                    tcpCounts,
+                    peers,
+                    handshakes,
+                    tasks);
             c.nas = nasIndex;
             c.key = channel.register(selector, SelectionKey.OP_READ, c);
-            connections[index] = c;
-            open.incrementAndGet();
+            connections.open(index, c);
             tcpCounts.increment(Counter.CONNECTIONS_ACCEPTED);
         }
-    }
-
-    private int freeIndex() {
-        for (int i = 0; i < connections.length; i++) {
-            if (connections[i] == null) {
-                return i;
-            }
-        }
-        return -1;
     }
 
     /** The handshake is done: the connection belongs to the NAS entry of its address, if that allows RadSec. */
     private void established(StreamConnection c) throws IOException {
         c.nas = peers.nasOf(c.engine, c.remote, config.clients(), clientIndex, certificateOnly, "RadSec", counts);
-        connectedNas.incrementAndGet(c.nas);
+        connections.established(c.nas);
         if (c.engine.getSession().getCreationTime() < c.acceptedAt) {
             increment(Counter.HANDSHAKES_RESUMED); // a session from an earlier connection
         }
@@ -407,13 +397,14 @@ final class RadsecAgent implements Agent {
 
     /** Whether a NAS index of {@link RadsecLink#clients} has an established connection (CoA goes there). */
     boolean connected(int nas) {
-        return nas >= 0 && nas < connectedNas.length() && connectedNas.get(nas) > 0;
+        return connections.connected(nas);
     }
 
     /** A CoA or Disconnect-Request for a NAS: to its first established connection (RFC 6614 §2.5). */
     private void onCoa(int msgTypeId, DirectBuffer buffer, int index, int length) {
         int nas = buffer.getInt(index);
-        for (StreamConnection c : connections) {
+        for (int i = 0; i < connections.capacity(); i++) {
+            StreamConnection c = connections.get(i);
             if (c != null && c.nas == nas) {
                 reply.clear();
                 buffer.getBytes(index + 4, reply, length - 4);
@@ -438,15 +429,15 @@ final class RadsecAgent implements Agent {
     private void onReply(int msgTypeId, DirectBuffer buffer, int index, int length) {
         long route = buffer.getLong(index);
         int slot = RadsecLink.connection(route);
-        if (slot >= connections.length) {
+        if (slot >= connections.capacity()) {
             if (dtls != null) {
-                dtls.reply(slot - connections.length, RadsecLink.generation(route), buffer, index + 8, length - 8);
+                dtls.reply(slot - connections.capacity(), RadsecLink.generation(route), buffer, index + 8, length - 8);
             } else {
                 increment(Counter.REPLIES_STALE);
             }
             return;
         }
-        StreamConnection c = slot >= 0 && slot < connections.length ? connections[slot] : null;
+        StreamConnection c = connections.get(slot);
         if (c == null || c.generation != RadsecLink.generation(route) || c.nas < 0) {
             increment(Counter.REPLIES_STALE);
             return;
@@ -466,7 +457,8 @@ final class RadsecAgent implements Agent {
     private void housekeeping() {
         long handshake = config.handshakeTimeout().toNanos();
         long idle = config.idleTimeout().toNanos();
-        for (StreamConnection c : connections) {
+        for (int i = 0; i < connections.capacity(); i++) {
+            StreamConnection c = connections.get(i);
             if (c == null) {
                 continue;
             }
@@ -481,15 +473,9 @@ final class RadsecAgent implements Agent {
     }
 
     private void close(StreamConnection c) {
-        if (connections[c.index] != c) {
+        if (!connections.close(c.index, c, c.generation, c.nas)) {
             return;
         }
-        connections[c.index] = null;
-        if (c.nas >= 0) {
-            connectedNas.decrementAndGet(c.nas);
-        }
-        generations[c.index] = (c.generation + 1) & 0x7FFF_FFFF;
-        open.decrementAndGet();
         c.counters.increment(Counter.CONNECTIONS_CLOSED);
         try {
             c.shut();
@@ -523,7 +509,7 @@ final class RadsecAgent implements Agent {
     }
 
     int openConnections() {
-        return open.get();
+        return connections.open();
     }
 
     /** The server certificate of RadSec and DTLS; {@code null} without one. */
@@ -535,7 +521,7 @@ final class RadsecAgent implements Agent {
         w.counter("radiusward_server_radsec_total", "RadSec connections and packets by what happened to them");
         counts.write(w, radiusServer);
         w.gauge("radiusward_server_radsec_connections", "Open RadSec connections")
-                .sample(open.get(), "server", radiusServer);
+                .sample(connections.open(), "server", radiusServer);
         if (tcpAuth != null) {
             w.counter("radiusward_server_tcp_total", "Plain TCP connections and packets by what happened to them");
             tcpCounts.write(w, radiusServer);
@@ -558,7 +544,8 @@ final class RadsecAgent implements Agent {
     @Override
     public void onClose() {
         tasks.close();
-        for (StreamConnection c : connections) {
+        for (int i = 0; i < connections.capacity(); i++) {
+            StreamConnection c = connections.get(i);
             if (c != null) {
                 close(c);
             }

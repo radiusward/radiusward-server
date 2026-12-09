@@ -43,10 +43,8 @@ final class DtlsServer {
     private final RadsecPeers peers;
     private final Map<String, Integer> dtlsIndex;
     private final List<NasClient> certificateOnly;
-    private final AtomicIntegerArray connectedNas;
     private final int routeOffset;
-    private final Association[] associations;
-    private final int[] generations;
+    private final PeerSlots<Association> associations;
     private final Map<InetSocketAddress, Association> byAddress = new HashMap<>();
     private final HandshakeTasks tasks;
     private final EnumCounters<Counter> counts = new EnumCounters<>(Counter.class);
@@ -56,7 +54,6 @@ final class DtlsServer {
     private DatagramChannel channel;
     private ByteBuffer datagramIn;
     private ByteBuffer datagramOut;
-    private final java.util.concurrent.atomic.AtomicInteger openCount = new java.util.concurrent.atomic.AtomicInteger();
     private long now;
 
     /**
@@ -77,15 +74,9 @@ final class DtlsServer {
         this.registry = registry;
         this.peers = peers;
         this.dtlsIndex = Map.copyOf(dtlsIndex);
-        this.connectedNas = connectedNas;
         this.routeOffset = routeOffset;
-        this.certificateOnly = registry.clients().stream()
-                .filter(NasClient::certificateOnly)
-                .filter(n -> config.dtls().clients().containsKey(n.name()))
-                .sorted(java.util.Comparator.comparing(NasClient::name))
-                .toList();
-        this.associations = new Association[config.dtls().associations()];
-        this.generations = new int[associations.length];
+        this.certificateOnly = PeerSlots.certificateOnly(registry, config.dtls().clients());
+        this.associations = new PeerSlots<>(config.dtls().associations(), connectedNas);
     }
 
     /** One DTLS association: a NAS address and port, its engine, and the plaintext of the record being read. */
@@ -199,7 +190,7 @@ final class DtlsServer {
 
     /** An association's handshake tasks are done ({@link HandshakeTasks#poll}): driven on over the rest of its datagram. */
     void resume(Object waiting, long time) {
-        if (!(waiting instanceof Association a) || associations[a.index] != a) {
+        if (!(waiting instanceof Association a) || !associations.holds(a.index, a)) {
             return; // closed meanwhile
         }
         now = time;
@@ -237,12 +228,7 @@ final class DtlsServer {
             counts.increment(Counter.NAS_REFUSED); // no state for strangers
             return null;
         }
-        int index = -1;
-        for (int i = 0; i < associations.length && index < 0; i++) {
-            if (associations[i] == null) {
-                index = i;
-            }
-        }
+        int index = associations.free();
         if (index < 0) {
             counts.increment(Counter.CONNECTIONS_REFUSED);
             return null;
@@ -253,15 +239,14 @@ final class DtlsServer {
         engine.setEnabledProtocols(new String[] {"DTLSv1.2"});
         Association a = new Association(
                 index,
-                generations[index],
+                associations.generation(index),
                 engine,
                 from,
                 now,
                 config.dtls().retransmit().toNanos());
         engine.beginHandshake();
-        associations[index] = a;
+        associations.open(index, a);
         byAddress.put(from, a);
-        openCount.incrementAndGet();
         counts.increment(Counter.CONNECTIONS_ACCEPTED);
         return a;
     }
@@ -337,7 +322,7 @@ final class DtlsServer {
             return;
         }
         a.nas = peers.nasOf(a.engine, a.remote, config.dtls().clients(), dtlsIndex, certificateOnly, "DTLS", counts);
-        connectedNas.incrementAndGet(a.nas);
+        associations.established(a.nas);
         if (a.engine.getSession().getCreationTime() < a.startedAt) {
             counts.increment(Counter.HANDSHAKES_RESUMED);
         }
@@ -390,7 +375,7 @@ final class DtlsServer {
      * @param offset where the packet starts in {@code buffer}
      */
     void reply(int slot, int generation, DirectBuffer buffer, int offset, int length) {
-        Association a = slot < associations.length ? associations[slot] : null;
+        Association a = associations.get(slot);
         if (a == null || a.generation != generation || a.nas < 0) {
             counts.increment(Counter.REPLIES_STALE);
             return;
@@ -412,7 +397,8 @@ final class DtlsServer {
      * @param offset where the packet starts in {@code buffer}
      */
     boolean coa(int nas, DirectBuffer buffer, int offset, int length) {
-        for (Association a : associations) {
+        for (int i = 0; i < associations.capacity(); i++) {
+            Association a = associations.get(i);
             if (a != null && a.nas == nas) {
                 reply.clear();
                 buffer.getBytes(offset, reply, length);
@@ -433,7 +419,8 @@ final class DtlsServer {
     void housekeeping(long time, long handshakeTimeout) {
         now = time;
         long idle = config.dtls().idleTimeout().toNanos();
-        for (Association a : associations) {
+        for (int i = 0; i < associations.capacity(); i++) {
+            Association a = associations.get(i);
             if (a == null) {
                 continue;
             }
@@ -449,16 +436,10 @@ final class DtlsServer {
     }
 
     private void close(Association a) {
-        if (associations[a.index] != a) {
+        if (!associations.close(a.index, a, a.generation, a.nas)) {
             return;
         }
-        associations[a.index] = null;
         byAddress.remove(a.remote, a);
-        if (a.nas >= 0) {
-            connectedNas.decrementAndGet(a.nas);
-        }
-        generations[a.index] = (a.generation + 1) & 0x7FFF_FFFF;
-        openCount.decrementAndGet();
         counts.increment(Counter.CONNECTIONS_CLOSED);
         try {
             a.engine.closeOutbound();
@@ -482,12 +463,13 @@ final class DtlsServer {
     }
 
     int openAssociations() {
-        return openCount.get();
+        return associations.open();
     }
 
     /** Closes every association (with a close_notify) and the socket. */
     void close() throws IOException {
-        for (Association a : associations) {
+        for (int i = 0; i < associations.capacity(); i++) {
+            Association a = associations.get(i);
             if (a != null) {
                 close(a);
             }
