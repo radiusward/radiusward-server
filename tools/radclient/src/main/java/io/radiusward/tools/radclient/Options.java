@@ -79,11 +79,13 @@ final class Options {
         return values.getOrDefault(key, List.of());
     }
 
+    /** The option's (last) value; its absence is a usage error, so the value is never {@code null}. */
     String required(String key) {
-        if (!has(key)) {
+        List<String> list = values.get(key);
+        if (list == null) {
             throw new UsageException("--" + key + " is required");
         }
-        return value(key);
+        return list.get(list.size() - 1);
     }
 
     String positional(String name) {
