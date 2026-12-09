@@ -7,7 +7,9 @@ package io.radiusward.tools.radclient;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import io.radiusward.server.TestPki;
+import io.radiusward.testing.DtlsResponder;
+import io.radiusward.testing.StreamResponder;
+import io.radiusward.testing.TestPki;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.net.InetSocketAddress;

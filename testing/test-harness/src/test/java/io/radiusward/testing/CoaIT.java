@@ -25,7 +25,6 @@ import io.radiusward.server.DynamicAuthorization;
 import io.radiusward.server.RadiusServer;
 import io.radiusward.server.RadsecClient;
 import io.radiusward.server.RadsecConfig;
-import io.radiusward.server.TestPki;
 import io.radiusward.tools.admin.AdminMain;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;

@@ -2,7 +2,7 @@
  * Copyright 2026 The radiusward Authors
  * SPDX-License-Identifier: Apache-2.0
  */
-package io.radiusward.tools.radclient;
+package io.radiusward.testing;
 
 import io.radiusward.radius.codec.AccountingResponses;
 import io.radiusward.radius.codec.DecodeStatus;
@@ -26,7 +26,7 @@ import org.agrona.concurrent.UnsafeBuffer;
  * A minimal RADIUS server over a stream on 127.0.0.1: plain TCP, or TLS with client certificates required (RadSec).
  * Answers every authentic Accounting-Request; can drop a connection after some packets, as a server that restarts.
  */
-final class StreamResponder implements AutoCloseable {
+public final class StreamResponder implements AutoCloseable {
 
     private final ServerSocket server;
     private final byte[] secret;
@@ -35,16 +35,18 @@ final class StreamResponder implements AutoCloseable {
     private final AtomicInteger open = new AtomicInteger();
     private final Thread acceptor;
     private final List<Socket> sockets = new CopyOnWriteArrayList<>();
-    final AtomicInteger connections = new AtomicInteger();
-    final AtomicInteger received = new AtomicInteger();
+    public final AtomicInteger connections = new AtomicInteger();
+    public final AtomicInteger received = new AtomicInteger();
+    /** The authentic Accounting-Requests, as they arrived. */
+    public final List<byte[]> packets = new CopyOnWriteArrayList<>();
     /** Connections closed right after accepting: more were open than {@code maxOpen}. */
-    final AtomicInteger refused = new AtomicInteger();
+    public final AtomicInteger refused = new AtomicInteger();
 
     /**
      * @param tls the server's TLS context, {@code null} for plain TCP
      * @param closeAfter close the first connection after this many packets (0: never)
      */
-    StreamResponder(byte[] secret, SSLContext tls, int closeAfter) throws IOException {
+    public StreamResponder(byte[] secret, SSLContext tls, int closeAfter) throws IOException {
         this(secret, tls, closeAfter, Integer.MAX_VALUE);
     }
 
@@ -52,7 +54,7 @@ final class StreamResponder implements AutoCloseable {
      * @param maxOpen connections served at once; a further one is closed right after accepting, as a RADIUS server at
      *     its connection limit does
      */
-    StreamResponder(byte[] secret, SSLContext tls, int closeAfter, int maxOpen) throws IOException {
+    public StreamResponder(byte[] secret, SSLContext tls, int closeAfter, int maxOpen) throws IOException {
         this.secret = secret;
         this.closeAfter = closeAfter;
         this.maxOpen = maxOpen;
@@ -69,7 +71,7 @@ final class StreamResponder implements AutoCloseable {
         acceptor.start();
     }
 
-    String address() {
+    public String address() {
         return "127.0.0.1:" + server.getLocalPort();
     }
 
@@ -114,6 +116,7 @@ final class StreamResponder implements AutoCloseable {
                 received.incrementAndGet();
                 if (packet.wrap(new UnsafeBuffer(data), 0, length) == DecodeStatus.OK
                         && authenticator.verifyAccountingRequest(packet, secret)) {
+                    packets.add(data);
                     int n = responses.encode(packet, out, 0, secret, packet.hasMessageAuthenticator());
                     os.write(outBytes, 0, n);
                     os.flush();

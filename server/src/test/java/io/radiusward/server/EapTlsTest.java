@@ -11,6 +11,7 @@ import io.radiusward.auth.IdentityStore;
 import io.radiusward.eap.EapPacket;
 import io.radiusward.eap.MsChap;
 import io.radiusward.radius.codec.RadiusPacket;
+import io.radiusward.testing.TestPki;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;

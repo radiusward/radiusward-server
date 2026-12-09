@@ -14,6 +14,7 @@ import io.radiusward.eap.EapPacket;
 import io.radiusward.radius.codec.RadiusPacket;
 import io.radiusward.radius.dictionary.Dictionary;
 import io.radiusward.radius.dictionary.DictionaryLoader;
+import io.radiusward.testing.TestPki;
 import io.radiusward.verifier.netlogon.SambaAd;
 import java.nio.file.Path;
 import java.util.HashMap;

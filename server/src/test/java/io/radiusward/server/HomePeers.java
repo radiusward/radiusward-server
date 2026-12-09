@@ -4,6 +4,7 @@
  */
 package io.radiusward.server;
 
+import io.radiusward.testing.TestPki;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;

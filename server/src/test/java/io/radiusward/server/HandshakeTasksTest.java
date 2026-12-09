@@ -6,6 +6,8 @@ package io.radiusward.server;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.radiusward.testing.Await;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -13,13 +15,9 @@ import org.junit.jupiter.api.Test;
 
 class HandshakeTasksTest {
 
-    private static Object awaitDone(HandshakeTasks tasks) throws InterruptedException {
-        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        Object done;
-        while ((done = tasks.poll()) == null && System.nanoTime() < until) {
-            Thread.sleep(5);
-        }
-        return done;
+    /** The next connection whose tasks are done. */
+    private static Object awaitDone(HandshakeTasks tasks) {
+        return Await.value(Duration.ofSeconds(10), "a connection whose tasks are done", tasks::poll);
     }
 
     @Test

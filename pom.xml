@@ -61,6 +61,7 @@
     <modules>
         <module>units</module>
         <module>testing/test-support</module>
+        <module>testing/test-peers</module>
         <module>radius-dictionary</module>
         <module>radius-dictionary-freeradius</module>
         <module>radius-codegen</module>
@@ -226,6 +227,11 @@
             <dependency>
                 <groupId>io.radiusward</groupId>
                 <artifactId>radiusward-test-support</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.radiusward</groupId>
+                <artifactId>radiusward-test-peers</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

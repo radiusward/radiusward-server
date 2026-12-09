@@ -18,6 +18,11 @@
     <dependencies>
         <dependency>
             <groupId>io.radiusward</groupId>
+            <artifactId>radiusward-test-peers</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.radiusward</groupId>
             <artifactId>radiusward-client</artifactId>
             <scope>test</scope>
         </dependency>
@@ -44,16 +49,6 @@
             <artifactId>radiusward-server</artifactId>
             <type>test-jar</type>
             <version>${project.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>org.bouncycastle</groupId>
-            <artifactId>bcpkix-jdk18on</artifactId>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>org.bouncycastle</groupId>
-            <artifactId>bcprov-jdk18on</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>

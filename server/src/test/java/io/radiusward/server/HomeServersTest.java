@@ -10,6 +10,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.radiusward.common.config.Config;
 import io.radiusward.common.config.ConfigException;
 import io.radiusward.radius.codec.RadiusPacket;
+import io.radiusward.testing.TestPki;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.time.Duration;
