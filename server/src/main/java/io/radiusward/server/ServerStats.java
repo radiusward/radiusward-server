@@ -50,18 +50,16 @@ public final class ServerStats {
         CLUSTER_DISCONNECTS
     }
 
-    private static final Counter[] COUNTERS = Counter.values();
-
-    private final AtomicLongArray values = new AtomicLongArray(COUNTERS.length + 4);
-    private static final int CONNECTED = COUNTERS.length;
-    private static final int BOUND = COUNTERS.length + 1;
-    private static final int PENDING = COUNTERS.length + 2;
-    private static final int CACHE = COUNTERS.length + 3;
+    private final EnumCounters<Counter> counters = new EnumCounters<>(Counter.class);
+    private final AtomicLongArray values = new AtomicLongArray(4);
+    private static final int CONNECTED = 0;
+    private static final int BOUND = 1;
+    private static final int PENDING = 2;
+    private static final int CACHE = 3;
 
     /** Single-writer increment (each counter is only touched by one agent thread). */
     void increment(Counter counter) {
-        int i = counter.ordinal();
-        values.setRelease(i, values.getPlain(i) + 1);
+        counters.incrementSingleWriter(counter);
     }
 
     /**
@@ -70,7 +68,7 @@ public final class ServerStats {
      * full ring), so the atomic add costs nothing that matters.
      */
     void incrementShared(Counter counter) {
-        values.getAndIncrement(counter.ordinal());
+        counters.increment(counter);
     }
 
     void connected(boolean connected) {
@@ -87,7 +85,11 @@ public final class ServerStats {
     }
 
     public long get(Counter counter) {
-        return values.getAcquire(counter.ordinal());
+        return counters.get(counter);
+    }
+
+    EnumCounters<Counter> counters() {
+        return counters;
     }
 
     public boolean connected() {
@@ -104,9 +106,5 @@ public final class ServerStats {
 
     public long cacheSize() {
         return values.getAcquire(CACHE);
-    }
-
-    static Counter[] counters() {
-        return COUNTERS;
     }
 }

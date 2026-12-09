@@ -11,7 +11,6 @@ import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.SocketChannel;
-import java.util.concurrent.atomic.AtomicLongArray;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLEngineResult;
 import javax.net.ssl.SSLException;
@@ -42,7 +41,7 @@ final class StreamConnection {
     /** Plain TCP (no engine): {@link RadsecAgent#AUTH_PORT} or {@link RadsecAgent#ACCOUNTING_PORT}; 0 for TLS. */
     final int port;
     /** The agent's counters this connection counts in: RadSec's, or plain TCP's. */
-    final AtomicLongArray counters;
+    final EnumCounters<RadsecAgent.Counter> counters;
 
     SelectionKey key;
     long lastActivity;
@@ -77,7 +76,7 @@ final class StreamConnection {
             SSLEngine engine,
             long now,
             int port,
-            AtomicLongArray counters,
+            EnumCounters<RadsecAgent.Counter> counters,
             RadsecPeers peers,
             Handshakes handshakes,
             HandshakeTasks tasks)
@@ -158,7 +157,7 @@ final class StreamConnection {
             if (hs == SSLEngineResult.HandshakeStatus.NEED_TASK) {
                 // certificate checks; OCSP may wait for its timeout (ADR 0033): never on the agent's thread
                 if (!tasks.submit(engine, this)) {
-                    counters.incrementAndGet(RadsecAgent.Counter.HANDSHAKE_POOL_FULL.ordinal());
+                    counters.increment(RadsecAgent.Counter.HANDSHAKE_POOL_FULL);
                     throw new SSLException("handshake pool full");
                 }
                 tasksPending = true;
@@ -295,7 +294,7 @@ final class StreamConnection {
                 int at = in.position();
                 int length = in.getShort(at + 2) & 0xFFFF;
                 if (length < RadiusPacket.HEADER_LENGTH || length > RadiusPacket.MAX_LENGTH || nas < 0) {
-                    counters.incrementAndGet(RadsecAgent.Counter.MALFORMED.ordinal());
+                    counters.increment(RadsecAgent.Counter.MALFORMED);
                     throw new IOException("malformed RADIUS packet over TCP"); // RFC 6613 §2.6.4: close
                 }
                 if (in.remaining() < length) {
@@ -304,11 +303,11 @@ final class StreamConnection {
                 int code = in.get(at) & 0xFF;
                 if ((port == RadsecAgent.AUTH_PORT && code == RadiusCode.ACCOUNTING_REQUEST)
                         || (port == RadsecAgent.ACCOUNTING_PORT && code == RadiusCode.ACCESS_REQUEST)) {
-                    counters.incrementAndGet(RadsecAgent.Counter.NOT_HANDLED.ordinal()); // the other port's kind
+                    counters.increment(RadsecAgent.Counter.NOT_HANDLED); // the other port's kind
                 } else if (!peers.forward(
                         route(), nas, appView, code, at, length, counters, port == RadsecAgent.ACCOUNTING_PORT)) {
                     paused = true; // keep it: offered again by resumeDispatch, the socket unread meanwhile
-                    counters.incrementAndGet(RadsecAgent.Counter.PAUSED.ordinal());
+                    counters.increment(RadsecAgent.Counter.PAUSED);
                     break;
                 }
                 in.position(at + length);

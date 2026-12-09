@@ -18,7 +18,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicIntegerArray;
-import java.util.concurrent.atomic.AtomicLongArray;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLEngineResult;
 import javax.net.ssl.SSLException;
@@ -50,7 +49,7 @@ final class DtlsServer {
     private final int[] generations;
     private final Map<InetSocketAddress, Association> byAddress = new HashMap<>();
     private final HandshakeTasks tasks;
-    private final AtomicLongArray counts = new AtomicLongArray(Counter.values().length);
+    private final EnumCounters<Counter> counts = new EnumCounters<>(Counter.class);
     private final ByteBuffer reply = ByteBuffer.allocate(RadiusPacket.MAX_LENGTH);
     private final ByteBuffer empty = ByteBuffer.allocate(0);
 
@@ -165,7 +164,7 @@ final class DtlsServer {
             Association a = byAddress.get(from);
             try {
                 if (a != null && a.nas >= 0 && clientHello(datagramIn)) {
-                    counts.incrementAndGet(Counter.RESTARTED.ordinal()); // RFC 6347 §4.2.8
+                    counts.increment(Counter.RESTARTED); // RFC 6347 §4.2.8
                     close(a);
                     a = null;
                 }
@@ -192,7 +191,7 @@ final class DtlsServer {
 
     private void failed(Association a, Exception e) {
         if (a.nas < 0 && !(e instanceof RadsecPeers.Refused)) {
-            counts.incrementAndGet(Counter.HANDSHAKES_FAILED.ordinal());
+            counts.increment(Counter.HANDSHAKES_FAILED);
             LOG.debug("DTLS handshake with {} failed: {}", a.remote, e.getMessage());
         }
         close(a);
@@ -217,7 +216,7 @@ final class DtlsServer {
     /** Hands the engine's tasks to the handshake threads, keeping what is left of the datagram. */
     private void startTasks(Association a, ByteBuffer in) throws IOException {
         if (!tasks.submit(a.engine, a)) {
-            counts.incrementAndGet(Counter.HANDSHAKE_POOL_FULL.ordinal());
+            counts.increment(Counter.HANDSHAKE_POOL_FULL);
             throw new javax.net.ssl.SSLException("handshake pool full");
         }
         a.tasksPending = true;
@@ -230,12 +229,12 @@ final class DtlsServer {
      */
     private Association associate(InetSocketAddress from) throws IOException {
         if (!clientHello(datagramIn)) {
-            counts.incrementAndGet(Counter.NOT_ASSOCIATED.ordinal());
+            counts.increment(Counter.NOT_ASSOCIATED);
             return null;
         }
         NasClient nas = registry.lookup(from.getAddress());
         if ((nas == null || !dtlsIndex.containsKey(nas.name())) && certificateOnly.isEmpty()) {
-            counts.incrementAndGet(Counter.NAS_REFUSED.ordinal()); // no state for strangers
+            counts.increment(Counter.NAS_REFUSED); // no state for strangers
             return null;
         }
         int index = -1;
@@ -245,7 +244,7 @@ final class DtlsServer {
             }
         }
         if (index < 0) {
-            counts.incrementAndGet(Counter.CONNECTIONS_REFUSED.ordinal());
+            counts.increment(Counter.CONNECTIONS_REFUSED);
             return null;
         }
         SSLEngine engine = config.credentials().currentDtls().createSSLEngine(from.getHostString(), from.getPort());
@@ -263,7 +262,7 @@ final class DtlsServer {
         associations[index] = a;
         byAddress.put(from, a);
         openCount.incrementAndGet();
-        counts.incrementAndGet(Counter.CONNECTIONS_ACCEPTED.ordinal());
+        counts.increment(Counter.CONNECTIONS_ACCEPTED);
         return a;
     }
 
@@ -324,12 +323,12 @@ final class DtlsServer {
         }
         int declared = length >= 4 ? a.appView.getShort(2, java.nio.ByteOrder.BIG_ENDIAN) & 0xFFFF : -1;
         if (declared < RadiusPacket.HEADER_LENGTH || declared > length) {
-            counts.incrementAndGet(Counter.MALFORMED.ordinal());
+            counts.increment(Counter.MALFORMED);
             return;
         }
         a.lastActivity = now;
         if (!peers.forward(route(a), a.nas, a.appView, a.appView.getByte(0) & 0xFF, 0, declared, counts, false)) {
-            counts.incrementAndGet(Counter.DROPPED.ordinal()); // a datagram: the NAS retransmits
+            counts.increment(Counter.DROPPED); // a datagram: the NAS retransmits
         }
     }
 
@@ -340,7 +339,7 @@ final class DtlsServer {
         a.nas = peers.nasOf(a.engine, a.remote, config.dtls().clients(), dtlsIndex, certificateOnly, "DTLS", counts);
         connectedNas.incrementAndGet(a.nas);
         if (a.engine.getSession().getCreationTime() < a.startedAt) {
-            counts.incrementAndGet(Counter.HANDSHAKES_RESUMED.ordinal());
+            counts.increment(Counter.HANDSHAKES_RESUMED);
         }
     }
 
@@ -370,7 +369,7 @@ final class DtlsServer {
         long first = config.dtls().retransmit().toNanos();
         a.retransmitInterval = Math.min(a.retransmitInterval * 2, first * 8);
         a.nextRetransmit = now + a.retransmitInterval;
-        counts.incrementAndGet(Counter.RETRANSMISSIONS.ordinal());
+        counts.increment(Counter.RETRANSMISSIONS);
         try {
             do {
                 wrap(a, empty); // the JDK sends its last flight again when wrapping while it waits for the peer
@@ -393,13 +392,13 @@ final class DtlsServer {
     void reply(int slot, int generation, DirectBuffer buffer, int offset, int length) {
         Association a = slot < associations.length ? associations[slot] : null;
         if (a == null || a.generation != generation || a.nas < 0) {
-            counts.incrementAndGet(Counter.REPLIES_STALE.ordinal());
+            counts.increment(Counter.REPLIES_STALE);
             return;
         }
         reply.clear();
         buffer.getBytes(offset, reply, length);
         reply.flip();
-        counts.incrementAndGet(Counter.REPLIES.ordinal()); // before sending: the NAS may read it first
+        counts.increment(Counter.REPLIES); // before sending: the NAS may read it first
         try {
             wrap(a, reply);
         } catch (IOException e) {
@@ -420,7 +419,7 @@ final class DtlsServer {
                 reply.flip();
                 try {
                     wrap(a, reply);
-                    counts.incrementAndGet(Counter.COA_SENT.ordinal());
+                    counts.increment(Counter.COA_SENT);
                 } catch (IOException e) {
                     close(a);
                 }
@@ -439,7 +438,7 @@ final class DtlsServer {
                 continue;
             }
             if ((a.nas < 0 && now - a.openedAt > handshakeTimeout) || (idle > 0 && now - a.lastActivity > idle)) {
-                counts.incrementAndGet(Counter.TIMED_OUT.ordinal());
+                counts.increment(Counter.TIMED_OUT);
                 close(a);
             } else if (!a.tasksPending
                     && now - a.nextRetransmit >= 0
@@ -460,7 +459,7 @@ final class DtlsServer {
         }
         generations[a.index] = (a.generation + 1) & 0x7FFF_FFFF;
         openCount.decrementAndGet();
-        counts.incrementAndGet(Counter.CONNECTIONS_CLOSED.ordinal());
+        counts.increment(Counter.CONNECTIONS_CLOSED);
         try {
             a.engine.closeOutbound();
             datagramOut.clear();
@@ -475,7 +474,11 @@ final class DtlsServer {
     }
 
     long get(Counter counter) {
-        return counts.get(counter.ordinal());
+        return counts.get(counter);
+    }
+
+    EnumCounters<Counter> counters() {
+        return counts;
     }
 
     int openAssociations() {

@@ -4,8 +4,6 @@
  */
 package io.radiusward.server;
 
-import java.util.concurrent.atomic.AtomicLongArray;
-
 /** Counters of the Access-Request path; written by the auth agent and the workers, read by management. */
 public final class AuthStats {
 
@@ -43,17 +41,16 @@ public final class AuthStats {
     /** The cause of a reject whose handler recorded none. */
     static final String UNKNOWN_CAUSE = "credentials or method rejected";
 
-    private static final Counter[] COUNTERS = Counter.values();
     // keyed by the handler's constant cause strings: a bounded set, nothing allocated after the first of each
     private final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.LongAdder> rejects =
             new java.util.concurrent.ConcurrentHashMap<>();
-    private final AtomicLongArray values = new AtomicLongArray(COUNTERS.length);
+    private final EnumCounters<Counter> counters = new EnumCounters<>(Counter.class);
     private volatile boolean bound;
     private volatile int inFlight;
     private volatile int cached;
 
     void increment(Counter counter) {
-        values.getAndIncrement(counter.ordinal());
+        counters.increment(counter);
     }
 
     /** An Access-Reject and its recorded cause ({@code null}: none recorded). */
@@ -70,11 +67,11 @@ public final class AuthStats {
     }
 
     public long get(Counter counter) {
-        return values.get(counter.ordinal());
+        return counters.get(counter);
     }
 
-    public static Counter[] counters() {
-        return COUNTERS;
+    EnumCounters<Counter> counters() {
+        return counters;
     }
 
     void bound(boolean value) {

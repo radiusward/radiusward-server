@@ -4,13 +4,16 @@
  */
 package io.radiusward.server;
 
+import io.radiusward.common.management.JsonWriter;
 import io.radiusward.common.management.PrometheusWriter;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicLongArray;
 
 /**
- * One counter per value of an enum, safe to bump from any thread without allocating, written to {@code /metrics} as
- * one sample per value labelled {@code result="<value in lower case>"}.
+ * One counter per value of an enum, bumped without allocating, written to {@code /metrics} as one sample per value
+ * labelled {@code result="<value in lower case>"} and to {@code /state} as one field per value. {@link #increment}
+ * is safe from any thread; {@link #incrementSingleWriter} is cheaper, for a counter only one thread writes. The
+ * labels are made once, so a scrape lowercases nothing.
  */
 final class EnumCounters<E extends Enum<E>> {
 
@@ -31,6 +34,12 @@ final class EnumCounters<E extends Enum<E>> {
         counts.incrementAndGet(counter.ordinal());
     }
 
+    /** An increment by the counter's only writer: a plain read and a release write, no atomic add. */
+    void incrementSingleWriter(E counter) {
+        int i = counter.ordinal();
+        counts.setRelease(i, counts.getPlain(i) + 1);
+    }
+
     void add(E counter, long n) {
         counts.addAndGet(counter.ordinal(), n);
     }
@@ -43,6 +52,20 @@ final class EnumCounters<E extends Enum<E>> {
     void write(PrometheusWriter w, String radiusServer) {
         for (E v : values) {
             w.sample(counts.get(v.ordinal()), "server", radiusServer, "result", labels[v.ordinal()]);
+        }
+    }
+
+    /** As {@link #write(PrometheusWriter, String)}, with one more label before {@code result}, such as the home server. */
+    void write(PrometheusWriter w, String radiusServer, String label, String value) {
+        for (E v : values) {
+            w.sample(counts.get(v.ordinal()), "server", radiusServer, label, value, "result", labels[v.ordinal()]);
+        }
+    }
+
+    /** One field per value, named as its {@code result} label, into an object the caller has opened. */
+    void write(JsonWriter json) {
+        for (E v : values) {
+            json.field(labels[v.ordinal()], counts.get(v.ordinal()));
         }
     }
 }

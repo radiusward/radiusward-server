@@ -16,9 +16,7 @@ import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicLongArray;
 import javax.net.ssl.SSLEngine;
 import org.agrona.DirectBuffer;
 import org.agrona.concurrent.Agent;
@@ -91,8 +89,8 @@ final class RadsecAgent implements Agent {
     private final List<NasClient> certificateOnly;
     private final StreamConnection[] connections;
     private final int[] generations;
-    private final AtomicLongArray counts = new AtomicLongArray(Counter.values().length);
-    private final AtomicLongArray tcpCounts = new AtomicLongArray(Counter.values().length);
+    private final EnumCounters<Counter> counts = new EnumCounters<>(Counter.class);
+    private final EnumCounters<Counter> tcpCounts = new EnumCounters<>(Counter.class);
     private final MessageHandler replyHandler = this::onReply;
     private final MessageHandler coaHandler = this::onCoa;
     private final StreamConnection.Handshakes handshakes = this::established;
@@ -372,8 +370,7 @@ final class RadsecAgent implements Agent {
             Integer nasIndex = nas == null ? null : tcpIndex.get(nas.name());
             int index = freeIndex();
             if (nasIndex == null || index < 0) {
-                tcpCounts.incrementAndGet(
-                        (nasIndex == null ? Counter.NAS_REFUSED : Counter.CONNECTIONS_REFUSED).ordinal());
+                tcpCounts.increment(nasIndex == null ? Counter.NAS_REFUSED : Counter.CONNECTIONS_REFUSED);
                 channel.close();
                 continue;
             }
@@ -386,7 +383,7 @@ final class RadsecAgent implements Agent {
             c.key = channel.register(selector, SelectionKey.OP_READ, c);
             connections[index] = c;
             open.incrementAndGet();
-            tcpCounts.incrementAndGet(Counter.CONNECTIONS_ACCEPTED.ordinal());
+            tcpCounts.increment(Counter.CONNECTIONS_ACCEPTED);
         }
     }
 
@@ -459,7 +456,7 @@ final class RadsecAgent implements Agent {
         reply.flip();
         try {
             c.send(reply);
-            c.counters.incrementAndGet(Counter.REPLIES.ordinal()); // before the flush: the NAS may read it first
+            c.counters.increment(Counter.REPLIES); // before the flush: the NAS may read it first
             c.flush();
         } catch (IOException e) {
             close(c);
@@ -493,7 +490,7 @@ final class RadsecAgent implements Agent {
         }
         generations[c.index] = (c.generation + 1) & 0x7FFF_FFFF;
         open.decrementAndGet();
-        c.counters.incrementAndGet(Counter.CONNECTIONS_CLOSED.ordinal());
+        c.counters.increment(Counter.CONNECTIONS_CLOSED);
         try {
             c.shut();
         } catch (IOException e) {
@@ -502,15 +499,15 @@ final class RadsecAgent implements Agent {
     }
 
     private void increment(Counter counter) {
-        counts.incrementAndGet(counter.ordinal());
+        counts.increment(counter);
     }
 
     long get(Counter counter) {
-        return counts.get(counter.ordinal());
+        return counts.get(counter);
     }
 
     long getTcp(Counter counter) {
-        return tcpCounts.get(counter.ordinal());
+        return tcpCounts.get(counter);
     }
 
     long getDtls(Counter counter) {
@@ -536,22 +533,16 @@ final class RadsecAgent implements Agent {
 
     void writeMetrics(PrometheusWriter w, String radiusServer) {
         w.counter("radiusward_server_radsec_total", "RadSec connections and packets by what happened to them");
-        for (Counter c : Counter.values()) {
-            w.sample(get(c), "server", radiusServer, "result", c.name().toLowerCase(Locale.ROOT));
-        }
+        counts.write(w, radiusServer);
         w.gauge("radiusward_server_radsec_connections", "Open RadSec connections")
                 .sample(open.get(), "server", radiusServer);
         if (tcpAuth != null) {
             w.counter("radiusward_server_tcp_total", "Plain TCP connections and packets by what happened to them");
-            for (Counter c : Counter.values()) {
-                w.sample(getTcp(c), "server", radiusServer, "result", c.name().toLowerCase(Locale.ROOT));
-            }
+            tcpCounts.write(w, radiusServer);
         }
         if (dtls != null) {
             w.counter("radiusward_server_dtls_total", "DTLS associations and packets by what happened to them");
-            for (Counter c : Counter.values()) {
-                w.sample(getDtls(c), "server", radiusServer, "result", c.name().toLowerCase(Locale.ROOT));
-            }
+            dtls.counters().write(w, radiusServer);
             w.gauge("radiusward_server_dtls_associations", "Open DTLS associations")
                     .sample(dtls.openAssociations(), "server", radiusServer);
         }
