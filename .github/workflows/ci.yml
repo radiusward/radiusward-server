@@ -97,7 +97,10 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: test-reports-java-${{ matrix.java }}
-          path: '**/target/*-reports/'
+          # eap-comparison: every eapol_test exchange of ExternalEapComparisonIT and the external server's debug log
+          path: |
+            **/target/*-reports/
+            server/target/eap-comparison/
       - name: Upload integration test results (published by reports.yml)
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
