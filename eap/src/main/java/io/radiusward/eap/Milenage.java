@@ -104,6 +104,37 @@ public final class Milenage {
     }
 
     /**
+     * The USIM's side of {@link #autn}: the SQN the network sent, or {@code null} if MAC-A does not verify, that is
+     * if the challenge did not come from a network that knows this card's key (TS 33.102 §6.3.3).
+     */
+    public byte[] verifyAutn(byte[] rand, byte[] autn) {
+        if (autn.length != 16) {
+            return null;
+        }
+        byte[] ak = f2345(rand).ak();
+        byte[] sqn = new byte[6];
+        for (int i = 0; i < 6; i++) {
+            sqn[i] = (byte) (autn[i] ^ ak[i]);
+        }
+        byte[] macA = java.util.Arrays.copyOfRange(f1(rand, sqn, java.util.Arrays.copyOfRange(autn, 6, 8)), 0, 8);
+        return java.security.MessageDigest.isEqual(macA, java.util.Arrays.copyOfRange(autn, 8, 16)) ? sqn : null;
+    }
+
+    /**
+     * The USIM's side of {@link #resync}: AUTS = SQN_MS ⊕ AK* ‖ MAC-S, the card's own SQN concealed and signed so the
+     * network can resume from it (TS 33.102 §6.3.5; the AMF of MAC-S is zero).
+     */
+    public byte[] auts(byte[] rand, byte[] sqnMs) {
+        byte[] akStar = f2345(rand).akStar();
+        byte[] auts = new byte[14];
+        for (int i = 0; i < 6; i++) {
+            auts[i] = (byte) (sqnMs[i] ^ akStar[i]);
+        }
+        System.arraycopy(f1(rand, sqnMs, new byte[2]), 8, auts, 6, 8);
+        return auts;
+    }
+
+    /**
      * The SQN of a USIM that rejected a challenge as out of step, from its AUTS = SQN_MS ⊕ AK* ‖ MAC-S, or
      * {@code null} if MAC-S does not verify (TS 33.102 §6.3.5; the AMF of the check is zero).
      */

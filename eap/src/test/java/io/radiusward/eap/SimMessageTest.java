@@ -81,4 +81,58 @@ class SimMessageTest {
         assertThat(triplet[0]).as("SRES").hasSize(4);
         assertThat(triplet[1]).as("Kc").hasSize(8);
     }
+
+    @Test
+    void whatOneSideSignsTheOtherVerifiesWithTheHashOfItsMethod() {
+        byte[] kAut = new byte[32];
+        for (int i = 0; i < kAut.length; i++) {
+            kAut[i] = (byte) i;
+        }
+        byte[] extra = {9, 9, 9};
+        for (int type : new int[] {EapPacket.TYPE_SIM, EapPacket.TYPE_AKA, EapPacket.TYPE_AKA_PRIME}) {
+            byte[] data = SimMessage.sign(
+                    new SimMessage.Builder(1).uint16(SimMessage.AT_COUNTER, 7),
+                    EapPacket.CODE_REQUEST,
+                    42,
+                    type,
+                    kAut,
+                    extra);
+            SimMessage m = SimMessage.parse(data);
+            assertThat(SimMessage.verify(data, m, EapPacket.CODE_REQUEST, 42, type, kAut, extra))
+                    .as("type " + type)
+                    .isTrue();
+            assertThat(SimMessage.verify(data, m, EapPacket.CODE_RESPONSE, 42, type, kAut, extra))
+                    .as("signed as a request, not as a response")
+                    .isFalse();
+            assertThat(SimMessage.verify(data, m, EapPacket.CODE_REQUEST, 43, type, kAut, extra))
+                    .as("another identifier")
+                    .isFalse();
+            assertThat(SimMessage.verify(data, m, EapPacket.CODE_REQUEST, 42, type, kAut, null))
+                    .as("without what the MAC also covers")
+                    .isFalse();
+            byte[] tampered = data.clone();
+            tampered[5] ^= 1; // the counter
+            assertThat(SimMessage.verify(
+                            tampered, SimMessage.parse(tampered), EapPacket.CODE_REQUEST, 42, type, kAut, extra))
+                    .isFalse();
+        }
+        byte[] aka =
+                SimMessage.sign(new SimMessage.Builder(1), EapPacket.CODE_RESPONSE, 1, EapPacket.TYPE_AKA, kAut, null);
+        byte[] akaPrime = SimMessage.sign(
+                new SimMessage.Builder(1), EapPacket.CODE_RESPONSE, 1, EapPacket.TYPE_AKA_PRIME, kAut, null);
+        assertThat(java.util.Arrays.copyOfRange(aka, 7, 23))
+                .as("EAP-AKA' signs with SHA-256, not SHA-1")
+                .isNotEqualTo(java.util.Arrays.copyOfRange(akaPrime, 7, 23));
+        byte[] unsigned = new SimMessage.Builder(1).build();
+        assertThat(SimMessage.verify(
+                        unsigned,
+                        SimMessage.parse(unsigned),
+                        EapPacket.CODE_RESPONSE,
+                        1,
+                        EapPacket.TYPE_AKA,
+                        kAut,
+                        null))
+                .as("no AT_MAC at all")
+                .isFalse();
+    }
 }
