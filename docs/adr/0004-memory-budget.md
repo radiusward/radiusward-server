@@ -35,6 +35,12 @@ primitive collections, streamed snapshots, explicit JVM flags (`-Xmx`, `MaxMetas
   688 / 630 / **883 MiB** unreclaimable of 1 GiB (the highest is the exporter's lease owner: replica and PostgreSQL
   batches), RADIUS servers at most 320 MiB of 384 MiB; no OOM kill. `StateFootprintIT` guards the state's share (heap
   < 128 MiB, direct < 512 MiB at 2M) in seconds.
+- Measured again 2026-12-08 with realistic packets (`OverloadIT`, state version 9, every record with a Cisco BNG's 16
+  vendor attributes: 3.0 GB of log against 0.58 GB with plain records), two runs: members at most **917** / 643 / 606 and
+  721 / 878 / 634 MiB unreclaimable of 1 GiB (plain records the same night: at most 824–880 MiB), RADIUS servers
+  at most 254 MiB of 384 MiB; no OOM kill, every record acknowledged. The session store's slots have a fixed size;
+  what grows is the log (page cache, reclaimable) and the exporter's batches on the lease owner. About 100 MiB of
+  headroom remains on the exporting member at the profile's maximum.
 - Measured in Phase 2 (`OverloadIT`: containers limited to 1 GiB / 384 MiB, 2M sessions, 48k requests/s
   offered for 2 min, ~32k/s served): members at most **448 MiB** heap + native + `/dev/shm` (the rest of the
   1 GiB is page cache, reclaimable), RADIUS servers at most **321 MiB** of 384 MiB; no OOM kill. The small profile

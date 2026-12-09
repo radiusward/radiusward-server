@@ -22,7 +22,7 @@ The image is `radiusward:dev` (`--image` or `RADIUSWARD_IMAGE` for another). Res
 | `--generators` | `4` | radclient containers per step |
 | `--max-generators` | `8` | a step short of its rate with latency fine is repeated with up to this many |
 | `--resolution` | `0.1` | bisect between the last good and the failed step down to this share of the rate |
-| `--workloads` | `accounting,access,mix,radsec,radsec-access,eap-tls,peap,ttls,teap,peap-resumed` | which ladders; the RadSec and EAP ones only against the compose stack |
+| `--workloads` | `accounting,accounting-vendor,access,mix,radsec,radsec-access,eap-tls,peap,ttls,teap,peap-resumed` | which ladders; the RadSec and EAP ones only against the compose stack |
 | `--certificates DIR` | | only write fresh throwaway certificates (valid two days) into `DIR` for `RADSEC_CERTS` / `EAP_CERTS`, then exit; a given `RADSEC_CERTS` that expires within a day stops a run |
 | `--eap-steps` | `50,100,200,400,800,1600` | EAP workloads: target logins per second (`--quick`: `50,200,800`) |
 | `--radsec-connections` | `4` | RadSec workloads: TLS connections per generator and RADIUS server |
@@ -50,9 +50,11 @@ and the harness waits until every member is ready again.
 
 ## What it measures
 
-- **Ladders** for `accounting` (Start and Interim records of fresh sessions through both RADIUS servers), `access`
-  (Access-Requests with PAP, CHAP and MS-CHAPv2, all correct: rejects are held back `auth.reject.delay` on purpose and
-  would set the p99) and `mix` (70 % accounting, 30 % authentication). Each step runs `--generators` radclient
+- **Ladders** for `accounting` (Start and Interim records of fresh sessions through both RADIUS servers),
+  `accounting-vendor` (the same with the 16 attributes of a Cisco BNG on every record, `radclient load --vendor
+  cisco-bng`: about 2.6 times the log and 2.9 times the JSON per event of plain records, as NAS devices send them),
+  `access` (Access-Requests with PAP, CHAP and MS-CHAPv2, all correct: rejects are held back `auth.reject.delay` on
+  purpose and would set the p99) and `mix` (70 % accounting, 30 % authentication). Each step runs `--generators` radclient
   containers on the stack's network for `--duration` seconds at a share of the target rate.
 - A step **fails** when an accounting request goes unanswered (no Accounting-Response after the load generator's
   4 attempts, which radiusward allows since it never answers before the commit; whether acknowledged records survive is

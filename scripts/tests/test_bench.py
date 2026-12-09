@@ -353,6 +353,17 @@ class RadsecTest(unittest.TestCase):
         line = " ".join(self.generator_commands("accounting")[0])
         self.assertIn("--server 172.28.0.20:1813,172.28.0.21:1813 --retry-other-server --secret testing123", line)
         self.assertNotIn("/radsec", line)
+        self.assertNotIn("--vendor", line)
+
+    def test_the_vendor_workload_is_accounting_with_vendor_attributes_in_its_own_session_range(self):
+        line = " ".join(self.generator_commands("accounting-vendor")[0])
+        self.assertIn("--retry-other-server --secret testing123", line)
+        self.assertIn("--no-stop --vendor cisco-bng", line)
+        accounting = sorted(v for w, v in bench.FIRST_SESSION.items() if w in ("accounting", "mix", "radsec")
+                            or w in bench.VENDOR_WORKLOADS)
+        self.assertEqual(len(set(accounting)), len(accounting), "no two accounting workloads share sessions")
+        self.assertTrue(all(b - a >= 400_000_000 for a, b in zip(accounting, accounting[1:])))
+        self.assertLessEqual(max(bench.FIRST_SESSION.values()) + 19 * 20_000_000, 2_000_000_000, "below the failover")
 
     def test_the_reconnect_times_are_combined(self):
         outputs = ["load: every connection open again after 412 ms\n" + load_line(6000, 6000, 0, 60, 2.0, 900.0),

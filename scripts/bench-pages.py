@@ -19,6 +19,8 @@ import os
 import sys
 
 WORKLOADS = [("accounting", "Accounting", "Start and Interim records of fresh sessions through both RADIUS servers"),
+             ("accounting-vendor", "Accounting, vendor attributes",
+              "the accounting load with the 16 attributes of a Cisco BNG on every record (larger packets and JSON)"),
              ("access", "Authentication", "Access-Requests with PAP, CHAP and MS-CHAPv2"),
              ("mix", "Mix", "70 % accounting, 30 % authentication"),
              ("radsec", "RadSec accounting", "the accounting load over long-lived TLS connections (RFC 6614)"),
@@ -204,6 +206,7 @@ def kpi(value, title, lines, tone=""):
 def kpis(run):
     cards = []
     texts = {"accounting": ("Accounting", "committed on two of three members with fsync before each Accounting-Response"),
+             "accounting-vendor": ("Accounting, vendor attributes", "the same with a Cisco BNG's 16 attributes per record"),
              "access": ("Authentication", "Access-Requests with PAP, CHAP and MS-CHAPv2, decided by the RADIUS servers"),
              "mix": ("Mixed load", "70 % accounting, 30 % authentication"),
              "radsec": ("RadSec accounting", "accounting over TLS (RFC 6614), committed before each Accounting-Response"),

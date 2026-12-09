@@ -21,7 +21,9 @@ import org.testcontainers.containers.Container.ExecResult;
 
 /**
  * Small profile at its limits (ADR 0004, with the sessions' CoA identities of ADR 0036), with the exporter and its state-machine replica exporting to PostgreSQL: members limited to 1 GiB and one CPU, RADIUS servers to 384 MiB, 2M sessions
- * (the profile's maximum), 8 generators offering 48k requests/s for 2 minutes. Measured on an 8-CPU Colima VM:
+ * (the profile's maximum), 8 generators offering 48k requests/s for 2 minutes, every record with the 16 attributes of a
+ * Cisco BNG ({@code --vendor cisco-bng}: packets, log and export batches as large as NAS devices make them). Measured
+ * on an 8-CPU Colima VM:
  * ~32k/s served, so the RADIUS servers must shed load (pending table full; the NAS retries). Nothing may be
  * OOM-killed, unreclaimable memory stays below the limit, every event is acknowledged eventually and the
  * replicas are consistent afterwards.
@@ -82,7 +84,9 @@ class OverloadIT {
                             "120s",
                             "--interim",
                             "60s",
-                            "--no-stop")));
+                            "--no-stop",
+                            "--vendor",
+                            "cisco-bng")));
                 }
                 long acked = 0;
                 for (CompletableFuture<ExecResult> load : loads) {
