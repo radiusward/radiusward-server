@@ -1,0 +1,184 @@
+# HELP radiusward_server_packets_total RADIUS packets and requests by what happened to them
+# TYPE radiusward_server_packets_total counter
+radiusward_server_packets_total{server="1",result="received"}
+radiusward_server_packets_total{server="1",result="malformed"}
+radiusward_server_packets_total{server="1",result="unknown_nas"}
+radiusward_server_packets_total{server="1",result="not_accounting"}
+radiusward_server_packets_total{server="1",result="status_server"}
+radiusward_server_packets_total{server="1",result="status_server_ignored"}
+radiusward_server_packets_total{server="1",result="authenticator_failed"}
+radiusward_server_packets_total{server="1",result="message_authenticator_failed"}
+radiusward_server_packets_total{server="1",result="missing_session_id"}
+radiusward_server_packets_total{server="1",result="identity_missing"}
+radiusward_server_packets_total{server="1",result="identity_fallback"}
+radiusward_server_packets_total{server="1",result="cache_hits"}
+radiusward_server_packets_total{server="1",result="retransmit_in_flight"}
+radiusward_server_packets_total{server="1",result="resubmitted"}
+radiusward_server_packets_total{server="1",result="resubmitted_on_new_leader"}
+radiusward_server_packets_total{server="1",result="pending_full"}
+radiusward_server_packets_total{server="1",result="ring_full"}
+radiusward_server_packets_total{server="1",result="too_many_proxy_states"}
+radiusward_server_packets_total{server="1",result="submitted"}
+radiusward_server_packets_total{server="1",result="offered"}
+radiusward_server_packets_total{server="1",result="back_pressured"}
+radiusward_server_packets_total{server="1",result="committed"}
+radiusward_server_packets_total{server="1",result="duplicates"}
+radiusward_server_packets_total{server="1",result="stale"}
+radiusward_server_packets_total{server="1",result="rejected"}
+radiusward_server_packets_total{server="1",result="timed_out"}
+radiusward_server_packets_total{server="1",result="late_commits"}
+radiusward_server_packets_total{server="1",result="responses_sent"}
+radiusward_server_packets_total{server="1",result="send_failed"}
+radiusward_server_packets_total{server="1",result="cluster_connects"}
+radiusward_server_packets_total{server="1",result="cluster_disconnects"}
+# HELP radiusward_server_pending_requests Requests waiting for a commit
+# TYPE radiusward_server_pending_requests gauge
+radiusward_server_pending_requests{server="1"}
+# HELP radiusward_server_response_cache_entries Entries in the RFC 5080 response cache
+# TYPE radiusward_server_response_cache_entries gauge
+radiusward_server_response_cache_entries{server="1"}
+# HELP radiusward_server_cluster_connected 1 when connected to the cluster
+# TYPE radiusward_server_cluster_connected gauge
+radiusward_server_cluster_connected{server="1"}
+# HELP radiusward_server_access_requests_total Access-Requests by what happened to them
+# TYPE radiusward_server_access_requests_total counter
+radiusward_server_access_requests_total{server="1",result="received"}
+radiusward_server_access_requests_total{server="1",result="malformed"}
+radiusward_server_access_requests_total{server="1",result="not_access_request"}
+radiusward_server_access_requests_total{server="1",result="status_server"}
+radiusward_server_access_requests_total{server="1",result="unknown_nas"}
+radiusward_server_access_requests_total{server="1",result="message_authenticator_missing"}
+radiusward_server_access_requests_total{server="1",result="message_authenticator_failed"}
+radiusward_server_access_requests_total{server="1",result="cache_hits"}
+radiusward_server_access_requests_total{server="1",result="retransmit_in_flight"}
+radiusward_server_access_requests_total{server="1",result="proxied"}
+radiusward_server_access_requests_total{server="1",result="busy"}
+radiusward_server_access_requests_total{server="1",result="accepted"}
+radiusward_server_access_requests_total{server="1",result="rejected"}
+radiusward_server_access_requests_total{server="1",result="challenged"}
+radiusward_server_access_requests_total{server="1",result="dropped"}
+radiusward_server_access_requests_total{server="1",result="handler_errors"}
+radiusward_server_access_requests_total{server="1",result="responses_sent"}
+radiusward_server_access_requests_total{server="1",result="send_failed"}
+radiusward_server_access_requests_total{server="1",result="rejects_delayed"}
+# HELP radiusward_server_access_rejects_total Access-Rejects by the cause the handler recorded
+# TYPE radiusward_server_access_rejects_total counter
+# HELP radiusward_server_access_in_flight Access-Requests handed to the workers, not answered yet
+# TYPE radiusward_server_access_in_flight gauge
+radiusward_server_access_in_flight{server="1"}
+# HELP radiusward_server_access_reply_cache_entries Replies kept for retransmissions
+# TYPE radiusward_server_access_reply_cache_entries gauge
+radiusward_server_access_reply_cache_entries{server="1"}
+# HELP radiusward_server_access_reply_items_filtered_total Vendor attributes left out of Access-Accepts because the NAS entry is of another vendor
+# TYPE radiusward_server_access_reply_items_filtered_total counter
+# HELP radiusward_server_eap_total EAP conversations by the outer method and how its method ended (authorization follows a success)
+# TYPE radiusward_server_eap_total counter
+radiusward_server_eap_total{server="1",method="md5",outcome="succeeded"}
+radiusward_server_eap_total{server="1",method="md5",outcome="failed"}
+radiusward_server_eap_total{server="1",method="md5",outcome="too_many_rounds"}
+radiusward_server_eap_total{server="1",method="md5",outcome="store_unavailable"}
+# HELP radiusward_server_sim_sqn_requests_total SIM sequence numbers asked of the cluster (EAP-AKA, AKA'), by outcome
+# TYPE radiusward_server_sim_sqn_requests_total counter
+radiusward_server_sim_sqn_requests_total{server="1",outcome="ok"}
+radiusward_server_sim_sqn_requests_total{server="1",outcome="unsupported"}
+radiusward_server_sim_sqn_requests_total{server="1",outcome="capacity"}
+radiusward_server_sim_sqn_requests_total{server="1",outcome="unavailable"}
+# HELP radiusward_server_radsec_total RadSec connections and packets by what happened to them
+# TYPE radiusward_server_radsec_total counter
+radiusward_server_radsec_total{server="1",result="connections_accepted"}
+radiusward_server_radsec_total{server="1",result="connections_refused"}
+radiusward_server_radsec_total{server="1",result="handshakes_failed"}
+radiusward_server_radsec_total{server="1",result="handshakes_resumed"}
+radiusward_server_radsec_total{server="1",result="nas_refused"}
+radiusward_server_radsec_total{server="1",result="requests"}
+radiusward_server_radsec_total{server="1",result="malformed"}
+radiusward_server_radsec_total{server="1",result="not_handled"}
+radiusward_server_radsec_total{server="1",result="coa_sent"}
+radiusward_server_radsec_total{server="1",result="coa_no_connection"}
+radiusward_server_radsec_total{server="1",result="coa_answers"}
+radiusward_server_radsec_total{server="1",result="dropped"}
+radiusward_server_radsec_total{server="1",result="replies"}
+radiusward_server_radsec_total{server="1",result="replies_stale"}
+radiusward_server_radsec_total{server="1",result="connections_closed"}
+radiusward_server_radsec_total{server="1",result="timed_out"}
+radiusward_server_radsec_total{server="1",result="retransmissions"}
+radiusward_server_radsec_total{server="1",result="not_associated"}
+radiusward_server_radsec_total{server="1",result="restarted"}
+radiusward_server_radsec_total{server="1",result="handshake_pool_full"}
+radiusward_server_radsec_total{server="1",result="paused"}
+# HELP radiusward_server_radsec_connections Open RadSec connections
+# TYPE radiusward_server_radsec_connections gauge
+radiusward_server_radsec_connections{server="1"}
+# HELP radiusward_server_tcp_total Plain TCP connections and packets by what happened to them
+# TYPE radiusward_server_tcp_total counter
+radiusward_server_tcp_total{server="1",result="connections_accepted"}
+radiusward_server_tcp_total{server="1",result="connections_refused"}
+radiusward_server_tcp_total{server="1",result="handshakes_failed"}
+radiusward_server_tcp_total{server="1",result="handshakes_resumed"}
+radiusward_server_tcp_total{server="1",result="nas_refused"}
+radiusward_server_tcp_total{server="1",result="requests"}
+radiusward_server_tcp_total{server="1",result="malformed"}
+radiusward_server_tcp_total{server="1",result="not_handled"}
+radiusward_server_tcp_total{server="1",result="coa_sent"}
+radiusward_server_tcp_total{server="1",result="coa_no_connection"}
+radiusward_server_tcp_total{server="1",result="coa_answers"}
+radiusward_server_tcp_total{server="1",result="dropped"}
+radiusward_server_tcp_total{server="1",result="replies"}
+radiusward_server_tcp_total{server="1",result="replies_stale"}
+radiusward_server_tcp_total{server="1",result="connections_closed"}
+radiusward_server_tcp_total{server="1",result="timed_out"}
+radiusward_server_tcp_total{server="1",result="retransmissions"}
+radiusward_server_tcp_total{server="1",result="not_associated"}
+radiusward_server_tcp_total{server="1",result="restarted"}
+radiusward_server_tcp_total{server="1",result="handshake_pool_full"}
+radiusward_server_tcp_total{server="1",result="paused"}
+# HELP radiusward_server_dtls_total DTLS associations and packets by what happened to them
+# TYPE radiusward_server_dtls_total counter
+radiusward_server_dtls_total{server="1",result="connections_accepted"}
+radiusward_server_dtls_total{server="1",result="connections_refused"}
+radiusward_server_dtls_total{server="1",result="handshakes_failed"}
+radiusward_server_dtls_total{server="1",result="handshakes_resumed"}
+radiusward_server_dtls_total{server="1",result="nas_refused"}
+radiusward_server_dtls_total{server="1",result="requests"}
+radiusward_server_dtls_total{server="1",result="malformed"}
+radiusward_server_dtls_total{server="1",result="not_handled"}
+radiusward_server_dtls_total{server="1",result="coa_sent"}
+radiusward_server_dtls_total{server="1",result="coa_no_connection"}
+radiusward_server_dtls_total{server="1",result="coa_answers"}
+radiusward_server_dtls_total{server="1",result="dropped"}
+radiusward_server_dtls_total{server="1",result="replies"}
+radiusward_server_dtls_total{server="1",result="replies_stale"}
+radiusward_server_dtls_total{server="1",result="connections_closed"}
+radiusward_server_dtls_total{server="1",result="timed_out"}
+radiusward_server_dtls_total{server="1",result="retransmissions"}
+radiusward_server_dtls_total{server="1",result="not_associated"}
+radiusward_server_dtls_total{server="1",result="restarted"}
+radiusward_server_dtls_total{server="1",result="handshake_pool_full"}
+radiusward_server_dtls_total{server="1",result="paused"}
+# HELP radiusward_server_dtls_associations Open DTLS associations
+# TYPE radiusward_server_dtls_associations gauge
+radiusward_server_dtls_associations{server="1"}
+# HELP radiusward_server_radsec_tls_reloads_total Changes of the RadSec certificate, key, CA or CRL files: loaded, or failed (previous kept)
+# TYPE radiusward_server_radsec_tls_reloads_total counter
+radiusward_server_radsec_tls_reloads_total{server="1",result="loaded"}
+radiusward_server_radsec_tls_reloads_total{server="1",result="failed"}
+# HELP radiusward_server_proxy_requests_total Access-Requests proxied to home servers (ADR 0037)
+# TYPE radiusward_server_proxy_requests_total counter
+radiusward_server_proxy_requests_total{server="1",home="b",result="requests"}
+radiusward_server_proxy_requests_total{server="1",home="b",result="accepted"}
+radiusward_server_proxy_requests_total{server="1",home="b",result="rejected"}
+radiusward_server_proxy_requests_total{server="1",home="b",result="challenged"}
+radiusward_server_proxy_requests_total{server="1",home="b",result="resent"}
+radiusward_server_proxy_requests_total{server="1",home="b",result="timeouts"}
+radiusward_server_proxy_requests_total{server="1",home="b",result="invalid"}
+radiusward_server_proxy_requests_total{server="1",home="a",result="requests"}
+radiusward_server_proxy_requests_total{server="1",home="a",result="accepted"}
+radiusward_server_proxy_requests_total{server="1",home="a",result="rejected"}
+radiusward_server_proxy_requests_total{server="1",home="a",result="challenged"}
+radiusward_server_proxy_requests_total{server="1",home="a",result="resent"}
+radiusward_server_proxy_requests_total{server="1",home="a",result="timeouts"}
+radiusward_server_proxy_requests_total{server="1",home="a",result="invalid"}
+# HELP radiusward_server_proxy_home_alive 1 while a home server answers
+# TYPE radiusward_server_proxy_home_alive gauge
+radiusward_server_proxy_home_alive{server="1",home="b"}
+radiusward_server_proxy_home_alive{server="1",home="a"}
