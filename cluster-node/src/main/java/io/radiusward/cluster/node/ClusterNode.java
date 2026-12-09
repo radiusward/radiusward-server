@@ -16,6 +16,7 @@ import io.aeron.driver.MediaDriver;
 import io.aeron.driver.ThreadingMode;
 import io.radiusward.cluster.service.AccountingService;
 import io.radiusward.cluster.service.ServiceStats;
+import io.radiusward.common.ClusterPorts;
 import io.radiusward.common.Profile;
 import io.radiusward.common.management.Health;
 import io.radiusward.exporter.Exporter;
@@ -224,7 +225,7 @@ public final class ClusterNode implements AutoCloseable {
                             id,
                             config.aeronDir(),
                             new File(config.dataDir(), "cluster"),
-                            ClusterNodeConfig.ingressEndpoints(config.members(), config.basePort()),
+                            ClusterPorts.ingressEndpoints(config.members(), config.basePort()),
                             config.host(),
                             LOCAL_CONTROL_CHANNEL,
                             config.serviceSettings(),
@@ -267,7 +268,7 @@ public final class ClusterNode implements AutoCloseable {
                         .controlResponseChannel(LOCAL_CONTROL_CHANNEL));
                 reporter = new MemberReporter(
                         config.aeronDir(),
-                        ClusterNodeConfig.ingressEndpoints(config.members(), config.basePort()),
+                        ClusterPorts.ingressEndpoints(config.members(), config.basePort()),
                         config.host());
             }
             long logRecording;

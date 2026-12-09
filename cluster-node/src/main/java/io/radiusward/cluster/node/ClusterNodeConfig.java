@@ -5,6 +5,7 @@
 package io.radiusward.cluster.node;
 
 import io.radiusward.cluster.service.AccountingStateMachine;
+import io.radiusward.common.ClusterPorts;
 import io.radiusward.common.Profile;
 import io.radiusward.common.config.Config;
 import io.radiusward.common.config.ConfigException;
@@ -96,13 +97,13 @@ public record ClusterNodeConfig(
         return version;
     }
 
-    public static final int INGRESS_OFFSET = 0;
+    public static final int INGRESS_OFFSET = ClusterPorts.INGRESS_OFFSET;
     public static final int CONSENSUS_OFFSET = 1;
     public static final int LOG_OFFSET = 2;
     public static final int CATCHUP_OFFSET = 3;
     public static final int ARCHIVE_CONTROL_OFFSET = 4;
     public static final int ARCHIVE_REPLICATION_OFFSET = 5;
-    public static final int PORTS_PER_NODE = 100;
+    public static final int PORTS_PER_NODE = ClusterPorts.PER_MEMBER;
 
     public static ClusterNodeConfig from(Config config) {
         int nodeId = config.integer("cluster.node.id");
@@ -192,22 +193,6 @@ public record ClusterNodeConfig(
             if (i < members.size() - 1) {
                 sb.append('|');
             }
-        }
-        return sb.toString();
-    }
-
-    /** Client-side ingress endpoints {@code 0=host:port,1=...}. */
-    public static String ingressEndpoints(List<String> members, int basePort) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < members.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            sb.append(i)
-                    .append('=')
-                    .append(members.get(i))
-                    .append(':')
-                    .append(basePort + PORTS_PER_NODE * i + INGRESS_OFFSET);
         }
         return sb.toString();
     }

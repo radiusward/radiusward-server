@@ -15,6 +15,7 @@ import io.qameta.allure.Epic;
 import io.qameta.allure.Feature;
 import io.qameta.allure.Link;
 import io.radiusward.cluster.service.AccountingStateMachine;
+import io.radiusward.common.ClusterPorts;
 import io.radiusward.common.Profile;
 import io.radiusward.exporter.ExportConfig;
 import io.radiusward.protocol.AccountingCommandEncoder;
@@ -220,7 +221,7 @@ class ThreeNodeClusterIT {
                 .aeronDirectoryName(clientDriver.aeronDirectoryName())
                 .ingressChannel("aeron:udp")
                 .ingressEndpoints(
-                        ClusterNodeConfig.ingressEndpoints(List.of("localhost", "localhost", "localhost"), basePort))
+                        ClusterPorts.ingressEndpoints(List.of("localhost", "localhost", "localhost"), basePort))
                 .egressChannel("aeron:udp?endpoint=localhost:0")
                 .messageTimeoutNs(Duration.ofSeconds(10).toNanos())
                 .egressListener(new Listener()));
