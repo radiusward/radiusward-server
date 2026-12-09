@@ -11,6 +11,7 @@ import io.radiusward.common.config.Config;
 import io.radiusward.eap.EapPacket;
 import io.radiusward.server.EapMethod.Credentials;
 import io.radiusward.server.EapMethod.Step;
+import io.radiusward.testing.TestPki;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;

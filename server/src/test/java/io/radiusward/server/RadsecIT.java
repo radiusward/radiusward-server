@@ -14,6 +14,7 @@ import io.radiusward.client.PacketBuilder;
 import io.radiusward.common.config.Config;
 import io.radiusward.radius.codec.RadiusCode;
 import io.radiusward.testing.Await;
+import io.radiusward.testing.TestPki;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;

@@ -13,6 +13,7 @@ import io.qameta.allure.Link;
 import io.radiusward.client.PacketBuilder;
 import io.radiusward.common.config.Config;
 import io.radiusward.radius.codec.RadiusCode;
+import io.radiusward.testing.TestPki;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.net.InetAddress;

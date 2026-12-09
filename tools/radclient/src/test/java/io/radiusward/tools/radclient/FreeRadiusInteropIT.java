@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import io.qameta.allure.Epic;
 import io.qameta.allure.Feature;
+import io.radiusward.testing.Await;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
@@ -139,18 +140,22 @@ class FreeRadiusInteropIT {
                         prefix, dir, dir, dir, dir, dir, dir, dir, moduleDir(prefix), port));
     }
 
-    private static void waitForReady(Path log, Process server) throws Exception {
-        long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
-        while (System.nanoTime() < deadline) {
+    private static void waitForReady(Path log, Process server) {
+        Await.until(Duration.ofSeconds(20), "radiusd ready, as " + log + " says", () -> {
+            String text = read(log);
             if (!server.isAlive()) {
-                throw new AssertionError("radiusd exited:\n" + Files.readString(log));
+                throw new AssertionError("radiusd exited:\n" + text);
             }
-            if (Files.exists(log) && Files.readString(log).contains("Ready to process requests")) {
-                return;
-            }
-            Thread.sleep(100);
+            return text.contains("Ready to process requests");
+        });
+    }
+
+    private static String read(Path log) {
+        try {
+            return Files.exists(log) ? Files.readString(log) : "";
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
         }
-        throw new AssertionError("radiusd did not start:\n" + Files.readString(log));
     }
 
     /** Where the server's modules are: {@code <prefix>/lib} (Homebrew) or {@code <prefix>/lib/freeradius} (Debian). */

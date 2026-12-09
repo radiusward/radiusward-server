@@ -9,7 +9,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.radiusward.server.EapTestServer;
 import io.radiusward.server.RadiusServer;
-import io.radiusward.server.TestPki;
+import io.radiusward.testing.TestPki;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;

@@ -15,6 +15,7 @@ import io.radiusward.eap.MsChap;
 import io.radiusward.radius.codec.RadiusAuthenticator;
 import io.radiusward.radius.codec.RadiusCode;
 import io.radiusward.radius.codec.RadiusPacket;
+import io.radiusward.testing.Await;
 import java.io.File;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
@@ -261,10 +262,7 @@ class ProxyIT {
         assertThat(b.requests).as("the next one in the pool").hasSize(1);
 
         a.mode = FakeHomeServer.Mode.ACCEPT; // answers Status-Server again
-        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        while (a.statusServers.get() == 0 && System.nanoTime() < deadline) {
-            Thread.sleep(50);
-        }
+        Await.until(Duration.ofSeconds(5), "a Status-Server to the home server", () -> a.statusServers.get() > 0);
         Thread.sleep(300);
         int before = a.requests.size();
         byte[] back = pap("f3@partner.example", "x", "aa-bb-cc-00-00-07");

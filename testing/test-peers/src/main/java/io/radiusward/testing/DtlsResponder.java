@@ -2,7 +2,7 @@
  * Copyright 2026 The radiusward Authors
  * SPDX-License-Identifier: Apache-2.0
  */
-package io.radiusward.tools.radclient;
+package io.radiusward.testing;
 
 import io.radiusward.radius.codec.AccountingResponses;
 import io.radiusward.radius.codec.DecodeStatus;
@@ -28,7 +28,7 @@ import org.agrona.concurrent.UnsafeBuffer;
  * certificates required, every authentic Accounting-Request answered in a record of its own. It can leave every
  * {@code dropEvery}-th request unanswered, as a datagram lost on the way, to see the client send it again.
  */
-final class DtlsResponder implements AutoCloseable {
+public final class DtlsResponder implements AutoCloseable {
 
     private final DatagramSocket socket;
     private final SSLContext tls;
@@ -36,8 +36,8 @@ final class DtlsResponder implements AutoCloseable {
     private final int dropEvery;
     private final Map<SocketAddress, SSLEngine> associations = new HashMap<>();
     private final Thread thread;
-    final AtomicInteger handshakes = new AtomicInteger();
-    final AtomicInteger received = new AtomicInteger();
+    public final AtomicInteger handshakes = new AtomicInteger();
+    public final AtomicInteger received = new AtomicInteger();
 
     private final RadiusPacket packet = new RadiusPacket();
     private final RadiusAuthenticator authenticator = new RadiusAuthenticator();
@@ -48,7 +48,7 @@ final class DtlsResponder implements AutoCloseable {
     private final ByteBuffer empty = ByteBuffer.allocate(0);
 
     /** @param dropEvery leave every n-th request unanswered (0: answer all) */
-    DtlsResponder(byte[] secret, SSLContext tls, int dropEvery) throws IOException {
+    public DtlsResponder(byte[] secret, SSLContext tls, int dropEvery) throws IOException {
         this.secret = secret;
         this.tls = tls;
         this.dropEvery = dropEvery;
@@ -58,7 +58,7 @@ final class DtlsResponder implements AutoCloseable {
         thread.start();
     }
 
-    String address() {
+    public String address() {
         return "127.0.0.1:" + socket.getLocalPort();
     }
 
@@ -66,7 +66,7 @@ final class DtlsResponder implements AutoCloseable {
         byte[] in = new byte[64 * 1024];
         DatagramPacket datagram = new DatagramPacket(in, in.length);
         try {
-            while (true) {
+            while (!socket.isClosed()) {
                 datagram.setLength(in.length);
                 socket.receive(datagram);
                 SocketAddress from = datagram.getSocketAddress();

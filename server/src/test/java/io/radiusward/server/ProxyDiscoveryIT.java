@@ -11,6 +11,7 @@ import io.qameta.allure.Feature;
 import io.qameta.allure.Link;
 import io.radiusward.common.config.Config;
 import io.radiusward.radius.codec.RadiusCode;
+import io.radiusward.testing.TestPki;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;

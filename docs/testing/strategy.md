@@ -112,6 +112,15 @@ fixed sleep:
 `what` is what the failure says, so name what was awaited (the condition itself will do). Reading a socket until a
 deadline is I/O, not waiting, and stays where it is.
 
+## Certificates and fake peers
+
+Tests that need certificates take them from `TestPki` in `testing/test-peers`: a CA per test, a server certificate
+named `radius.<name>.test`, client certificates on demand (with alternative names such as a UPN), CRLs and an OCSP
+responder, and `clientContext` for a TLS or DTLS context. A test that needs a RADIUS server answering accounting takes
+`UdpResponder`, `StreamResponder` (TCP, or TLS with client certificates) or `DtlsResponder` from the same module rather
+than writing one; each keeps what it received and can stay silent, drop requests or close connections. Fakes that
+answer Access-Requests or misbehave in a protocol of their own (the EAP test peers) stay with their tests.
+
 ## Test images
 
 The images tests run next to radiusward are prebuilt and published, so a test run does not depend on package mirrors

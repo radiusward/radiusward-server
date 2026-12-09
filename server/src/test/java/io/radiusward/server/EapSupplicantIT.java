@@ -13,6 +13,7 @@ import io.radiusward.client.EapLogin;
 import io.radiusward.client.EapResult;
 import io.radiusward.client.RadiusClient;
 import io.radiusward.common.config.Config;
+import io.radiusward.testing.TestPki;
 import java.io.File;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;

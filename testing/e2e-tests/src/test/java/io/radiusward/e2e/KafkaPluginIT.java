@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.qameta.allure.Epic;
 import io.qameta.allure.Feature;
 import io.qameta.allure.Link;
+import io.radiusward.testing.Await;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -45,12 +46,16 @@ class KafkaPluginIT extends E2eTestBase {
     void membersLoadTheSinkFromThePluginDirectory() throws Exception {
         String leader = cluster.awaitLeader();
         Path log = dir.resolve(leader + ".log");
-        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos(); // the log is written asynchronously
-        while (System.nanoTime() < deadline
-                && !(Files.readString(log).contains("sink stream (kafka) open")
-                        && Files.readString(log).contains("Kafka version"))) {
-            Thread.sleep(100);
-        }
+        Await.succeeds(
+                Duration.ofSeconds(30),
+                "the Kafka sink's start in " + log,
+                () -> { // written async
+                    String text = Files.readString(log);
+                    if (!text.contains("sink stream (kafka) open") || !text.contains("Kafka version")) {
+                        throw new AssertionError("not logged yet");
+                    }
+                    return true;
+                });
         String text = Files.readString(log);
         assertThat(text).contains("sink plug-ins from").contains("sink stream (kafka) open");
         assertThat(text).as("the Kafka client logs into the member's Log4j2").contains("Kafka version");

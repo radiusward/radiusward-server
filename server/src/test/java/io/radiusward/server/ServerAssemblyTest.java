@@ -8,6 +8,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.radiusward.common.config.Config;
+import io.radiusward.testing.Await;
 import java.io.File;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
@@ -80,11 +81,10 @@ class ServerAssemblyTest {
                     .as("the CoA relay's port is taken: it fails after the agents' threads started")
                     .hasMessageContaining("cannot bind the CoA relay");
         }
-        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-        while (!agentThreads().equals(before) && System.nanoTime() < deadline) {
-            Thread.sleep(50);
-        }
-        assertThat(agentThreads()).as("no agent or worker thread left running").isEqualTo(before);
+        Await.until(
+                Duration.ofSeconds(10),
+                "no agent or worker thread left running",
+                () -> agentThreads().equals(before));
     }
 
     @Test

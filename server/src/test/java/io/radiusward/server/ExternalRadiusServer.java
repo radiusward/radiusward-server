@@ -4,6 +4,7 @@
  */
 package io.radiusward.server;
 
+import io.radiusward.testing.Await;
 import java.io.IOException;
 import java.net.DatagramSocket;
 import java.nio.file.Files;
@@ -91,14 +92,14 @@ final class ExternalRadiusServer implements AutoCloseable {
                 .redirectErrorStream(true)
                 .redirectOutput(dir.resolve("server.log").toFile())
                 .start();
-        long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
-        while (!Files.readString(dir.resolve("server.log")).contains("Ready to process requests")) {
-            if (!process.isAlive() || System.nanoTime() > deadline) {
-                throw new IllegalStateException(
-                        "the external server did not start:\n" + Files.readString(dir.resolve("server.log")));
+        Path log = dir.resolve("server.log");
+        Await.until(Duration.ofSeconds(15), "the external server ready, as " + log + " says", () -> {
+            String text = read(log);
+            if (!process.isAlive()) {
+                throw new IllegalStateException("the external server exited:\n" + text);
             }
-            Thread.sleep(100);
-        }
+            return text.contains("Ready to process requests");
+        });
         return new ExternalRadiusServer(dir, process);
     }
 
@@ -128,5 +129,13 @@ final class ExternalRadiusServer implements AutoCloseable {
     @Override
     public void close() throws IOException {
         process.destroy();
+    }
+
+    private static String read(Path log) {
+        try {
+            return Files.exists(log) ? Files.readString(log) : "";
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
     }
 }

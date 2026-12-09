@@ -5,6 +5,7 @@
 package io.radiusward.server;
 
 import io.radiusward.common.config.Config;
+import io.radiusward.testing.TestPki;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;

@@ -19,7 +19,6 @@ import io.radiusward.server.DtlsClient;
 import io.radiusward.server.RadiusServer;
 import io.radiusward.server.RadsecClient;
 import io.radiusward.server.RadsecConfig;
-import io.radiusward.server.TestPki;
 import io.radiusward.tools.admin.AdminClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;

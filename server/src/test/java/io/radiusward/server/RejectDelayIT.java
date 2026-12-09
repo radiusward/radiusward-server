@@ -13,6 +13,7 @@ import io.qameta.allure.Link;
 import io.radiusward.common.config.Config;
 import io.radiusward.common.config.ConfigException;
 import io.radiusward.radius.codec.RadiusCode;
+import io.radiusward.testing.Await;
 import java.io.File;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -123,24 +124,11 @@ class RejectDelayIT {
                     .as("one answer for both copies")
                     .isInstanceOf(SocketTimeoutException.class);
         }
-        long deadline = System.nanoTime() + 5_000_000_000L;
         Path day = dir.resolve("log");
-        List<String> lines = List.of();
-        while (System.nanoTime() < deadline && lines.size() < 3) {
-            try (var files = Files.list(day)) {
-                lines = files.flatMap(f -> {
-                            try {
-                                return Files.readAllLines(f).stream();
-                            } catch (java.io.IOException e) {
-                                throw new java.io.UncheckedIOException(e);
-                            }
-                        })
-                        .toList();
-            } catch (java.nio.file.NoSuchFileException e) {
-                lines = List.of();
-            }
-            Thread.sleep(20);
-        }
+        List<String> lines = Await.value(Duration.ofSeconds(5), "three lines in the auth log", () -> {
+            List<String> written = logLines(day);
+            return written.size() >= 3 ? written : null;
+        });
         assertThat(lines).hasSize(3);
         assertThat(lines.get(0)).contains("\"user\":\"nemo\"", "\"result\":\"accept\"");
         assertThat(lines.get(1)).contains("\"user\":\"nemo\"", "\"result\":\"accept\"");
@@ -163,5 +151,23 @@ class RejectDelayIT {
         DatagramPacket p = new DatagramPacket(in, in.length);
         nas.receive(p);
         return Arrays.copyOf(in, p.getLength());
+    }
+
+    /** Every line of the daily auth log files so far; none while the directory does not exist yet. */
+    private static List<String> logLines(Path day) {
+        try (var files = Files.list(day)) {
+            return files.flatMap(f -> {
+                        try {
+                            return Files.readAllLines(f).stream();
+                        } catch (java.io.IOException e) {
+                            throw new java.io.UncheckedIOException(e);
+                        }
+                    })
+                    .toList();
+        } catch (java.nio.file.NoSuchFileException e) {
+            return List.of();
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
     }
 }

@@ -2,7 +2,7 @@
  * Copyright 2026 The radiusward Authors
  * SPDX-License-Identifier: Apache-2.0
  */
-package io.radiusward.server;
+package io.radiusward.testing;
 
 import com.sun.net.httpserver.HttpServer;
 import java.math.BigInteger;
@@ -90,19 +90,19 @@ public final class TestPki {
     }
 
     /** A client certificate with subject alternative names. */
-    Issued client(String commonName, GeneralName... alternativeNames) throws Exception {
+    public Issued client(String commonName, GeneralName... alternativeNames) throws Exception {
         return issue("CN=" + commonName, ca, false, KeyPurposeId.id_kp_clientAuth, alternativeNames);
     }
 
     /** The Microsoft UPN otherName of a certificate's subject alternative names. */
-    static GeneralName upn(String upn) {
+    public static GeneralName upn(String upn) {
         return new GeneralName(GeneralName.otherName, new DERSequence(new ASN1Encodable[] {
             new ASN1ObjectIdentifier("1.3.6.1.4.1.311.20.2.3"), new DERTaggedObject(true, 0, new DERUTF8String(upn))
         }));
     }
 
     /** A CRL of this CA listing {@code revoked}, valid for a day. */
-    Path crl(Path file, Issued... revoked) throws Exception {
+    public Path crl(Path file, Issued... revoked) throws Exception {
         Instant now = Instant.now();
         X509v2CRLBuilder b = new X509v2CRLBuilder(
                 new X500Name(ca.certificate().getSubjectX500Principal().getName()),
@@ -123,7 +123,7 @@ public final class TestPki {
      * An OCSP responder for this CA on localhost: responses signed by the CA, {@code revoked} serials revoked, all
      * others good. Answers GET and POST.
      */
-    HttpServer ocspResponder(Set<BigInteger> revoked) throws Exception {
+    public HttpServer ocspResponder(Set<BigInteger> revoked) throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             try {
@@ -171,7 +171,8 @@ public final class TestPki {
         return server;
     }
 
-    final java.util.concurrent.atomic.AtomicInteger ocspRequests = new java.util.concurrent.atomic.AtomicInteger();
+    public final java.util.concurrent.atomic.AtomicInteger ocspRequests =
+            new java.util.concurrent.atomic.AtomicInteger();
 
     /** A TLS client context: its certificate (or none) and trust in {@code serverCa}. */
     public static SSLContext clientContext(Issued client, Issued serverCa) throws Exception {
@@ -230,12 +231,15 @@ public final class TestPki {
                     new GeneralNames(new GeneralName(GeneralName.dNSName, subject.substring(3))));
         }
         KeyPair signer = issuer == null ? keys : issuer.keys();
-        X509Certificate certificate = new JcaX509CertificateConverter()
-                .getCertificate(b.build(new JcaContentSignerBuilder("SHA256withECDSA").build(signer.getPrivate())));
+        X509Certificate certificate = java.util.Objects.requireNonNull(
+                new JcaX509CertificateConverter()
+                        .getCertificate(
+                                b.build(new JcaContentSignerBuilder("SHA256withECDSA").build(signer.getPrivate()))),
+                subject + ": no certificate");
         return new Issued(keys, certificate);
     }
 
-    static Path write(Path file, String type, byte[] der) throws Exception {
+    public static Path write(Path file, String type, byte[] der) throws Exception {
         String pem = "-----BEGIN " + type + "-----\n"
                 + Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII))
                         .encodeToString(der)
