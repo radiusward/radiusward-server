@@ -39,7 +39,8 @@ final class HomeServers {
     HomeServers(ProxyConfig config) {
         this.config = config;
         Map<String, Integer> index = new HashMap<>();
-        for (ProxyConfig.Home h : config.homes().values()) {
+        // in name order: the configuration's map has none, and /metrics lists them in this order
+        for (ProxyConfig.Home h : new java.util.TreeMap<>(config.homes()).values()) {
             index.put(h.name(), all.size());
             HomeState s = new HomeState(all.size(), h);
             all.add(s);

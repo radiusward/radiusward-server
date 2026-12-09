@@ -164,13 +164,6 @@ radiusward_server_radsec_tls_reloads_total{server="1",result="loaded"}
 radiusward_server_radsec_tls_reloads_total{server="1",result="failed"}
 # HELP radiusward_server_proxy_requests_total Access-Requests proxied to home servers (ADR 0037)
 # TYPE radiusward_server_proxy_requests_total counter
-radiusward_server_proxy_requests_total{server="1",home="b",result="requests"}
-radiusward_server_proxy_requests_total{server="1",home="b",result="accepted"}
-radiusward_server_proxy_requests_total{server="1",home="b",result="rejected"}
-radiusward_server_proxy_requests_total{server="1",home="b",result="challenged"}
-radiusward_server_proxy_requests_total{server="1",home="b",result="resent"}
-radiusward_server_proxy_requests_total{server="1",home="b",result="timeouts"}
-radiusward_server_proxy_requests_total{server="1",home="b",result="invalid"}
 radiusward_server_proxy_requests_total{server="1",home="a",result="requests"}
 radiusward_server_proxy_requests_total{server="1",home="a",result="accepted"}
 radiusward_server_proxy_requests_total{server="1",home="a",result="rejected"}
@@ -178,7 +171,14 @@ radiusward_server_proxy_requests_total{server="1",home="a",result="challenged"}
 radiusward_server_proxy_requests_total{server="1",home="a",result="resent"}
 radiusward_server_proxy_requests_total{server="1",home="a",result="timeouts"}
 radiusward_server_proxy_requests_total{server="1",home="a",result="invalid"}
+radiusward_server_proxy_requests_total{server="1",home="b",result="requests"}
+radiusward_server_proxy_requests_total{server="1",home="b",result="accepted"}
+radiusward_server_proxy_requests_total{server="1",home="b",result="rejected"}
+radiusward_server_proxy_requests_total{server="1",home="b",result="challenged"}
+radiusward_server_proxy_requests_total{server="1",home="b",result="resent"}
+radiusward_server_proxy_requests_total{server="1",home="b",result="timeouts"}
+radiusward_server_proxy_requests_total{server="1",home="b",result="invalid"}
 # HELP radiusward_server_proxy_home_alive 1 while a home server answers
 # TYPE radiusward_server_proxy_home_alive gauge
-radiusward_server_proxy_home_alive{server="1",home="b"}
 radiusward_server_proxy_home_alive{server="1",home="a"}
+radiusward_server_proxy_home_alive{server="1",home="b"}

@@ -7,11 +7,13 @@ package io.radiusward.server;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.radiusward.common.config.Config;
+import io.radiusward.testing.Await;
 import io.radiusward.testing.Ports;
 import io.radiusward.testing.TestPki;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -73,6 +75,11 @@ class MetricsGoldenTest {
         Config config = Config.of(settings);
         List<String> lines;
         try (RadiusServer server = RadiusServer.fromConfig(config, NasRegistry.from(config), AuthPlugins.NONE)) {
+            // the agents start on threads of their own; plain TCP is listed once its sockets are open
+            Await.until(
+                    Duration.ofSeconds(10),
+                    "every transport listening",
+                    () -> server.metrics().contains("radiusward_server_tcp_total"));
             lines = server.metrics()
                     .lines()
                     .filter(l -> l.contains("radiusward_server_"))
