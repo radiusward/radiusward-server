@@ -124,11 +124,6 @@ final class Peap extends TlsTunnel {
     }
 
     @Override
-    String keyLabel() {
-        return "client EAP encryption";
-    }
-
-    @Override
     public String innerIdentity() {
         return authenticated;
     }

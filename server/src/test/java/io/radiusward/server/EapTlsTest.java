@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.radiusward.auth.AttributeItem;
 import io.radiusward.auth.IdentityStore;
 import io.radiusward.eap.EapPacket;
+import io.radiusward.eap.EapTlsPeer;
 import io.radiusward.eap.MsChap;
 import io.radiusward.radius.codec.RadiusPacket;
 import io.radiusward.testing.TestPki;
@@ -142,7 +143,7 @@ class EapTlsTest {
     }
 
     /** Runs a whole conversation; returns the final code. */
-    private int converse(StoreAccessHandler h, String identity, EapTlsClient client) throws Exception {
+    private int converse(StoreAccessHandler h, String identity, EapTlsPeer client) throws Exception {
         return converse(h, identity, client, EapTls.TYPE);
     }
 
@@ -153,12 +154,12 @@ class EapTlsTest {
     /** {@code auth.eap.peap.client.certificate} for the handlers made next. */
     private boolean peapCertificate;
 
-    private int converse(StoreAccessHandler h, String identity, EapTlsClient client, int type) throws Exception {
+    private int converse(StoreAccessHandler h, String identity, EapTlsPeer client, int type) throws Exception {
         return proceed(h, client, type, handle(h, HandlerFixture.identity(1, identity), null));
     }
 
     /** Goes on with a conversation whose last request had {@code code}, up to its final code. */
-    private int proceed(StoreAccessHandler h, EapTlsClient client, int type, int code) throws Exception {
+    private int proceed(StoreAccessHandler h, EapTlsPeer client, int type, int code) throws Exception {
         int rounds = 0;
         while (code == AccessHandler.CHALLENGE && rounds++ < 300) {
             EapPacket request = EapPacket.from(reply());
@@ -206,11 +207,11 @@ class EapTlsTest {
         return Arrays.copyOfRange(plain, 1, 1 + plain[0]);
     }
 
-    private void assertKeys(EapTlsClient client) throws Exception {
+    private void assertKeys(EapTlsPeer client) throws Exception {
         assertKeys(client, EapTls.TYPE);
     }
 
-    private void assertKeys(EapTlsClient client, int type) throws Exception {
+    private void assertKeys(EapTlsPeer client, int type) throws Exception {
         byte[] msk = client.msk(type);
         assertThat(mppe(17)).as("MS-MPPE-Recv-Key = MSK[0..32]").isEqualTo(Arrays.copyOfRange(msk, 0, 32));
         assertThat(mppe(16)).as("MS-MPPE-Send-Key = MSK[32..64]").isEqualTo(Arrays.copyOfRange(msk, 32, 64));
@@ -220,8 +221,14 @@ class EapTlsTest {
     void tls13WithAClientCertificate() throws Exception {
         store.user("alice@corp.test", List.of(), List.of(new AttributeItem("Filter-Id", "=", "staff")));
         StoreAccessHandler h = handler(1024, false, 65_536);
-        EapTlsClient client =
-                new EapTlsClient(TestPki.clientContext(pki.client("alice@corp.test"), pki.ca), "TLSv1.3", 1024);
+        EapTlsPeer client = new EapTlsPeer(
+                TestPki.clientContext(pki.client("alice@corp.test"), pki.ca),
+                "radius.test",
+                0,
+                "TLSv1.3",
+                1024,
+                null,
+                0);
         assertThat(converse(h, "alice@corp.test", client)).isEqualTo(AccessHandler.ACCEPT);
         assertThat(EapPacket.from(reply()).code()).isEqualTo(EapPacket.CODE_SUCCESS);
         assertThat(reply().findAttribute(11))
@@ -233,7 +240,8 @@ class EapTlsTest {
     @Test
     void tls12AndACertificateOnlyUser() throws Exception {
         StoreAccessHandler h = handler(1024, false, 65_536);
-        EapTlsClient client = new EapTlsClient(TestPki.clientContext(pki.client("device-17"), pki.ca), "TLSv1.2", 1024);
+        EapTlsPeer client = new EapTlsPeer(
+                TestPki.clientContext(pki.client("device-17"), pki.ca), "radius.test", 0, "TLSv1.2", 1024, null, 0);
         assertThat(converse(h, "device-17", client))
                 .as("in no store, but a valid certificate")
                 .isEqualTo(AccessHandler.ACCEPT);
@@ -243,7 +251,8 @@ class EapTlsTest {
     @Test
     void smallFragmentsBothWays() throws Exception {
         StoreAccessHandler h = handler(100, false, 65_536);
-        EapTlsClient client = new EapTlsClient(TestPki.clientContext(pki.client("bob"), pki.ca), "TLSv1.3", 90);
+        EapTlsPeer client = new EapTlsPeer(
+                TestPki.clientContext(pki.client("bob"), pki.ca), "radius.test", 0, "TLSv1.3", 90, null, 0);
         assertThat(converse(h, "bob", client)).isEqualTo(AccessHandler.ACCEPT);
         assertKeys(client);
     }
@@ -251,23 +260,26 @@ class EapTlsTest {
     @Test
     void untrustedOrMissingClientCertificatesFail() throws Exception {
         StoreAccessHandler h = handler(1024, false, 65_536);
-        EapTlsClient stranger =
-                new EapTlsClient(TestPki.clientContext(other.client("mallory"), pki.ca), "TLSv1.3", 1024);
+        EapTlsPeer stranger = new EapTlsPeer(
+                TestPki.clientContext(other.client("mallory"), pki.ca), "radius.test", 0, "TLSv1.3", 1024, null, 0);
         assertThat(converse(h, "mallory", stranger)).isEqualTo(AccessHandler.REJECT);
         assertThat(EapPacket.from(reply()).code()).isEqualTo(EapPacket.CODE_FAILURE);
 
-        EapTlsClient anonymous = new EapTlsClient(TestPki.clientContext(null, pki.ca), "TLSv1.2", 1024);
+        EapTlsPeer anonymous =
+                new EapTlsPeer(TestPki.clientContext(null, pki.ca), "radius.test", 0, "TLSv1.2", 1024, null, 0);
         assertThat(converse(h, "nobody", anonymous)).isEqualTo(AccessHandler.REJECT);
     }
 
     @Test
     void requiredUsersAndMessageLimits() throws Exception {
         StoreAccessHandler strict = handler(1024, true, 65_536);
-        EapTlsClient client = new EapTlsClient(TestPki.clientContext(pki.client("carol"), pki.ca), "TLSv1.3", 1024);
+        EapTlsPeer client = new EapTlsPeer(
+                TestPki.clientContext(pki.client("carol"), pki.ca), "radius.test", 0, "TLSv1.3", 1024, null, 0);
         assertThat(converse(strict, "carol", client)).as("not in a store").isEqualTo(AccessHandler.REJECT);
 
         StoreAccessHandler tiny = handler(100, false, 300);
-        EapTlsClient big = new EapTlsClient(TestPki.clientContext(pki.client("dave"), pki.ca), "TLSv1.3", 90);
+        EapTlsPeer big = new EapTlsPeer(
+                TestPki.clientContext(pki.client("dave"), pki.ca), "radius.test", 0, "TLSv1.3", 90, null, 0);
         assertThat(converse(tiny, "dave", big))
                 .as("a message over auth.eap.tls.max.message")
                 .isEqualTo(AccessHandler.REJECT);
@@ -281,7 +293,10 @@ class EapTlsTest {
     }
 
     private int tls(StoreAccessHandler h, String identity, TestPki.Issued certificate) throws Exception {
-        return converse(h, identity, new EapTlsClient(TestPki.clientContext(certificate, pki.ca), "TLSv1.3", 1024));
+        return converse(
+                h,
+                identity,
+                new EapTlsPeer(TestPki.clientContext(certificate, pki.ca), "radius.test", 0, "TLSv1.3", 1024, null, 0));
     }
 
     @Test
@@ -398,8 +413,8 @@ class EapTlsTest {
         assertThat(credentials.reloads()).isEqualTo(1);
 
         StoreAccessHandler h = tlsWith(credentials, CertificateIdentity.Check.MATCH);
-        EapTlsClient trustsRenewed =
-                new EapTlsClient(TestPki.clientContext(pki.client("laptop-3"), renewed.ca), "TLSv1.3", 1024);
+        EapTlsPeer trustsRenewed = new EapTlsPeer(
+                TestPki.clientContext(pki.client("laptop-3"), renewed.ca), "radius.test", 0, "TLSv1.3", 1024, null, 0);
         assertThat(converse(h, "laptop-3", trustsRenewed))
                 .as("the renewed server certificate is served")
                 .isEqualTo(AccessHandler.ACCEPT);
@@ -504,8 +519,8 @@ class EapTlsTest {
         return handler(1024, false, 65_536, List.of("peap"), mschap, verifiers, storeVerifiers);
     }
 
-    private EapTlsClient peapClient(String protocol, PeapPeer peer) throws Exception {
-        return new EapTlsClient(TestPki.clientContext(null, pki.ca), protocol, 1024, peer);
+    private EapTlsPeer peapClient(String protocol, PeapPeer peer) throws Exception {
+        return new EapTlsPeer(TestPki.clientContext(null, pki.ca), "radius.test", 0, protocol, 1024, peer, 0);
     }
 
     @Test
@@ -515,7 +530,7 @@ class EapTlsTest {
                 List.of(new AttributeItem("NT-Password", ":=", HexFormatHolder.hex(MsChap.ntHash("Alice-Pw")))),
                 List.of(new AttributeItem("Filter-Id", "=", "staff")));
         PeapPeer peer = new PeapPeer("alice", "Alice-Pw");
-        EapTlsClient client = peapClient("TLSv1.3", peer);
+        EapTlsPeer client = peapClient("TLSv1.3", peer);
         assertThat(converse(peap(), "anonymous@corp.test", client, Peap.TYPE)).isEqualTo(AccessHandler.ACCEPT);
         assertThat(peer.serverProved)
                 .as("the server proved it knew the password (S=)")
@@ -569,7 +584,14 @@ class EapTlsTest {
         assertThat(converse(
                         handler(1024, false, 65_536),
                         "nas-user",
-                        new EapTlsClient(TestPki.clientContext(pki.client("nas-user"), pki.ca), "TLSv1.3", 1024)))
+                        new EapTlsPeer(
+                                TestPki.clientContext(pki.client("nas-user"), pki.ca),
+                                "radius.test",
+                                0,
+                                "TLSv1.3",
+                                1024,
+                                null,
+                                0)))
                 .isEqualTo(AccessHandler.ACCEPT);
     }
 
@@ -587,33 +609,42 @@ class EapTlsTest {
         assertThat(converse(
                         h,
                         "anonymous",
-                        new EapTlsClient(
+                        new EapTlsPeer(
                                 TestPki.clientContext(other.client("laptop-7"), pki.ca),
+                                "radius.test",
+                                0,
                                 "TLSv1.3",
                                 1024,
-                                new PeapPeer("alice", "Alice-Pw")),
+                                new PeapPeer("alice", "Alice-Pw"),
+                                0),
                         Peap.TYPE))
                 .as("a certificate of another CA")
                 .isEqualTo(AccessHandler.REJECT);
         assertThat(converse(
                         h,
                         "anonymous",
-                        new EapTlsClient(
+                        new EapTlsPeer(
                                 TestPki.clientContext(pki.client("laptop-7"), pki.ca),
+                                "radius.test",
+                                0,
                                 "TLSv1.3",
                                 1024,
-                                new PeapPeer("alice", "Alice-Pw")),
+                                new PeapPeer("alice", "Alice-Pw"),
+                                0),
                         Peap.TYPE))
                 .as("a certificate of auth.eap.tls.ca, then the inner method as usual")
                 .isEqualTo(AccessHandler.ACCEPT);
         assertThat(converse(
                         h,
                         "anonymous",
-                        new EapTlsClient(
+                        new EapTlsPeer(
                                 TestPki.clientContext(pki.client("laptop-7"), pki.ca),
+                                "radius.test",
+                                0,
                                 "TLSv1.3",
                                 1024,
-                                new PeapPeer("alice", "wrong")),
+                                new PeapPeer("alice", "wrong"),
+                                0),
                         Peap.TYPE))
                 .as("the certificate does not replace the password")
                 .isEqualTo(AccessHandler.REJECT);
@@ -639,7 +670,7 @@ class EapTlsTest {
         binding = Peap.Binding.OFF;
         PeapPeer plain = new PeapPeer("alice", "Alice-Pw");
         plain.echoBinding = true;
-        EapTlsClient client = peapClient("TLSv1.2", plain);
+        EapTlsPeer client = peapClient("TLSv1.2", plain);
         assertThat(converse(peap(), "anonymous", client, Peap.TYPE))
                 .as("off: none sent, the tunnel's keys")
                 .isEqualTo(AccessHandler.ACCEPT);
@@ -659,12 +690,13 @@ class EapTlsTest {
             assertThat(converse(
                             h,
                             "anonymous",
-                            new EapTlsClient(laptop, protocol, 1024, new PeapPeer("alice", "Alice-Pw")),
+                            new EapTlsPeer(
+                                    laptop, "radius.test", 0, protocol, 1024, new PeapPeer("alice", "Alice-Pw"), 0),
                             Peap.TYPE))
                     .isEqualTo(AccessHandler.ACCEPT);
 
             PeapPeer forgetful = new PeapPeer("alice", "not-asked");
-            EapTlsClient resumed = new EapTlsClient(laptop, protocol, 1024, forgetful);
+            EapTlsPeer resumed = new EapTlsPeer(laptop, "radius.test", 0, protocol, 1024, forgetful, 0);
             assertThat(converse(h, "anonymous", resumed, Peap.TYPE))
                     .as(protocol + ": the resumed session's user, no inner method")
                     .isEqualTo(AccessHandler.ACCEPT);
@@ -673,7 +705,11 @@ class EapTlsTest {
             assertKeys(resumed, Peap.TYPE);
 
             store.user("alice", List.of(new AttributeItem("Auth-Type", ":=", "Reject")), List.of());
-            assertThat(converse(h, "anonymous", new EapTlsClient(laptop, protocol, 1024, forgetful), Peap.TYPE))
+            assertThat(converse(
+                            h,
+                            "anonymous",
+                            new EapTlsPeer(laptop, "radius.test", 0, protocol, 1024, forgetful, 0),
+                            Peap.TYPE))
                     .as("disabled since: the resumed session's user is authorized again")
                     .isEqualTo(AccessHandler.REJECT);
         }
@@ -684,9 +720,9 @@ class EapTlsTest {
         StoreAccessHandler h = handler(1024, false, 65_536);
         for (String protocol : new String[] {"TLSv1.2", "TLSv1.3"}) {
             javax.net.ssl.SSLContext device = TestPki.clientContext(pki.client("laptop-5"), pki.ca);
-            assertThat(converse(h, "laptop-5", new EapTlsClient(device, protocol, 1024)))
+            assertThat(converse(h, "laptop-5", new EapTlsPeer(device, "radius.test", 0, protocol, 1024, null, 0)))
                     .isEqualTo(AccessHandler.ACCEPT);
-            EapTlsClient again = new EapTlsClient(device, protocol, 1024);
+            EapTlsPeer again = new EapTlsPeer(device, "radius.test", 0, protocol, 1024, null, 0);
             assertThat(converse(h, "laptop-5", again)).isEqualTo(AccessHandler.ACCEPT);
             assertKeys(again);
         }
@@ -699,7 +735,7 @@ class EapTlsTest {
     void peapTls12WithACleartextPassword() throws Exception {
         store.user("bob", List.of(new AttributeItem("Cleartext-Password", ":=", "Bob-Pw")), List.of());
         PeapPeer peer = new PeapPeer("bob", "Bob-Pw");
-        EapTlsClient client = peapClient("TLSv1.2", peer);
+        EapTlsPeer client = peapClient("TLSv1.2", peer);
         assertThat(converse(peap(Map.of("main", true), Map.of(), Map.of()), "anonymous", client, Peap.TYPE))
                 .isEqualTo(AccessHandler.ACCEPT);
         assertKeys(client, Peap.TYPE);
@@ -767,8 +803,9 @@ class EapTlsTest {
         return handler(1024, false, 65_536, List.of("ttls"), mschap, verifiers, storeVerifiers);
     }
 
-    private EapTlsClient ttlsClient(String protocol, TtlsPeer peer) throws Exception {
-        EapTlsClient client = new EapTlsClient(TestPki.clientContext(null, pki.ca), protocol, 1024, peer);
+    private EapTlsPeer ttlsClient(String protocol, TtlsPeer peer) throws Exception {
+        EapTlsPeer client =
+                new EapTlsPeer(TestPki.clientContext(null, pki.ca), "radius.test", 0, protocol, 1024, peer, 0);
         peer.client = client;
         return client;
     }
@@ -787,7 +824,7 @@ class EapTlsTest {
                                 ShaCrypt.crypt("Dave-Pw".getBytes(StandardCharsets.UTF_8), "$6$rounds=1000$salt"))),
                         List.of());
         for (String protocol : List.of("TLSv1.2", "TLSv1.3")) {
-            EapTlsClient client = ttlsClient(protocol, new TtlsPeer("carol", "Carol-Pw", false, false));
+            EapTlsPeer client = ttlsClient(protocol, new TtlsPeer("carol", "Carol-Pw", false, false));
             assertThat(converse(ttls(Map.of(), Map.of(), Map.of()), "anonymous", client, Ttls.TYPE))
                     .as(protocol)
                     .isEqualTo(AccessHandler.ACCEPT);
@@ -819,7 +856,7 @@ class EapTlsTest {
                 List.of(new AttributeItem("NT-Password", ":=", HexFormatHolder.hex(MsChap.ntHash("Erin-Pw")))),
                 List.of());
         TtlsPeer peer = new TtlsPeer("erin", "Erin-Pw", true, false);
-        EapTlsClient client = ttlsClient("TLSv1.3", peer);
+        EapTlsPeer client = ttlsClient("TLSv1.3", peer);
         assertThat(converse(ttls(Map.of(), Map.of(), Map.of()), "anonymous", client, Ttls.TYPE))
                 .isEqualTo(AccessHandler.ACCEPT);
         assertThat(peer.serverProved).as("MS-CHAP2-Success with the right S=").isTrue();
@@ -886,8 +923,9 @@ class EapTlsTest {
                 .isEqualTo(AccessHandler.CHALLENGE);
     }
 
-    private EapTlsClient teapClient(String protocol, TeapPeer peer) throws Exception {
-        EapTlsClient client = new EapTlsClient(TestPki.clientContext(null, pki.ca), protocol, 1024, peer);
+    private EapTlsPeer teapClient(String protocol, TeapPeer peer) throws Exception {
+        EapTlsPeer client =
+                new EapTlsPeer(TestPki.clientContext(null, pki.ca), "radius.test", 0, protocol, 1024, peer, 0);
         peer.client = client;
         return client;
     }
@@ -913,7 +951,7 @@ class EapTlsTest {
         store.user("gail", List.of(new AttributeItem("Cleartext-Password", ":=", "Gail-Pw")), List.of());
         store.down = true;
         TeapPeer peer = new TeapPeer("gail", "Gail-Pw");
-        EapTlsClient client = teapClient("TLSv1.2", peer);
+        EapTlsPeer client = teapClient("TLSv1.2", peer);
         assertThat(converse(h, "anonymous", client, Teap.TYPE))
                 .as("the store cannot answer: no answer")
                 .isEqualTo(AccessHandler.DROP);
@@ -941,7 +979,7 @@ class EapTlsTest {
         store.user("gina", List.of(new AttributeItem("Cleartext-Password", ":=", "Gina-Pw")), List.of());
         TtlsPeer peer = new TtlsPeer("gina", "Gina-Pw", false, false);
         peer.chap = true;
-        EapTlsClient client = ttlsClient("TLSv1.3", peer);
+        EapTlsPeer client = ttlsClient("TLSv1.3", peer);
         assertThat(converse(ttls(Map.of(), Map.of(), Map.of()), "anonymous", client, Ttls.TYPE))
                 .isEqualTo(AccessHandler.ACCEPT);
         assertKeys(client, Ttls.TYPE);
@@ -1043,7 +1081,7 @@ class EapTlsTest {
         StoreAccessHandler h = ttls(Map.of(), Map.of(), Map.of());
         TtlsPeer peer = new TtlsPeer("ivan", "Ivan-Pw", false, false);
         peer.msChapV1 = true;
-        EapTlsClient client = ttlsClient("TLSv1.3", peer);
+        EapTlsPeer client = ttlsClient("TLSv1.3", peer);
         assertThat(converse(h, "anonymous", client, Ttls.TYPE))
                 .as("MS-CHAPv1 succeeds at once")
                 .isEqualTo(AccessHandler.ACCEPT);
@@ -1114,7 +1152,7 @@ class EapTlsTest {
                 List.of(new AttributeItem("Filter-Id", "=", "otp")));
         StoreAccessHandler h = peapWith(List.of(Peap.MS_CHAP_V2, Peap.GTC), Map.of(), Map.of());
         PeapPeer peer = new PeapPeer("frank", "Frank-Pw", Peap.GTC, null);
-        EapTlsClient client = peapClient("TLSv1.3", peer);
+        EapTlsPeer client = peapClient("TLSv1.3", peer);
         assertThat(converse(h, "anonymous", client, Peap.TYPE)).isEqualTo(AccessHandler.ACCEPT);
         assertThat(reply().findAttribute(11)).isPositive();
         assertKeys(client, Peap.TYPE);
@@ -1150,14 +1188,16 @@ class EapTlsTest {
     @Test
     void peapWithAClientCertificateInside() throws Exception {
         StoreAccessHandler h = peapWith(List.of(EapTls.TYPE), Map.of(), Map.of());
-        EapTlsClient inner = new EapTlsClient(TestPki.clientContext(pki.client("laptop-9"), pki.ca), "TLSv1.2", 1024);
-        EapTlsClient outer = peapClient("TLSv1.3", new PeapPeer("laptop-9", null, EapTls.TYPE, inner));
+        EapTlsPeer inner = new EapTlsPeer(
+                TestPki.clientContext(pki.client("laptop-9"), pki.ca), "radius.test", 0, "TLSv1.2", 1024, null, 0);
+        EapTlsPeer outer = peapClient("TLSv1.3", new PeapPeer("laptop-9", null, EapTls.TYPE, inner));
         assertThat(converse(h, "anonymous", outer, Peap.TYPE))
                 .as("a valid inner certificate, the user in no store")
                 .isEqualTo(AccessHandler.ACCEPT);
         assertKeys(outer, Peap.TYPE);
 
-        EapTlsClient stranger = new EapTlsClient(TestPki.clientContext(other.client("x"), pki.ca), "TLSv1.3", 1024);
+        EapTlsPeer stranger = new EapTlsPeer(
+                TestPki.clientContext(other.client("x"), pki.ca), "radius.test", 0, "TLSv1.3", 1024, null, 0);
         assertThat(converse(
                         h,
                         "anonymous",

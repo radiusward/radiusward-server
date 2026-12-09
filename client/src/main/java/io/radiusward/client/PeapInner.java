@@ -6,6 +6,7 @@ package io.radiusward.client;
 
 import io.radiusward.auth.Md4;
 import io.radiusward.eap.EapPacket;
+import io.radiusward.eap.EapTlsPeer;
 import io.radiusward.eap.MsChap;
 import io.radiusward.eap.PeapCryptoBinding;
 import java.nio.charset.StandardCharsets;
@@ -24,13 +25,13 @@ final class PeapInner implements UnaryOperator<byte[]> {
     private static final int TLV = 33; // PEAP's EAP-TLV inside the tunnel
 
     private final EapLogin login;
-    private final Supplier<TlsPeer> tls;
+    private final Supplier<EapTlsPeer> tls;
     private byte[] challengeHash;
     private byte[] ntResponse;
     /** Whether an inner method ran; not on a fast reconnect, where a resumed session goes straight to the result. */
     private boolean innerRan;
 
-    PeapInner(EapLogin login, Supplier<TlsPeer> tls) {
+    PeapInner(EapLogin login, Supplier<EapTlsPeer> tls) {
         this.login = login;
         this.tls = tls;
     }
@@ -123,7 +124,7 @@ final class PeapInner implements UnaryOperator<byte[]> {
                 byte[] isk = login.inner == EapLogin.Inner.MSCHAPV2 && ntResponse != null
                         ? PeapCryptoBinding.msChapV2Isk(Md4.digest(MsChap.ntHash(login.password)), ntResponse)
                         : new byte[32];
-                byte[] tunnelKey = tls.get().msk(EapPacket.TYPE_PEAP, "client EAP encryption");
+                byte[] tunnelKey = tls.get().msk(EapPacket.TYPE_PEAP);
                 // a fast reconnect (no inner method) binds the tunnel key alone, as the server and wpa_supplicant do
                 PeapCryptoBinding cb =
                         innerRan ? new PeapCryptoBinding(tunnelKey, isk) : PeapCryptoBinding.fastReconnect(tunnelKey);
