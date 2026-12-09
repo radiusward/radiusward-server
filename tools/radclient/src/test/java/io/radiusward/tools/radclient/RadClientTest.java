@@ -340,30 +340,27 @@ class RadClientTest {
 
     @Test
     void optionParsing() {
-        RadClient.Options o = RadClient.Options.parse(
+        Options o = Options.parse(
                 new String[] {"acct", "--timeout", "1500ms", "--retries", "0", "--server", "example.org"});
         assertThat(o.timeout()).isEqualTo(Duration.ofMillis(1500));
         assertThat(o.retries()).isZero();
         assertThat(o.server().getPort()).isEqualTo(1813);
-        assertThat(RadClient.Options.parse(new String[] {"acct", "--timeout", "250ms"})
-                        .timeout())
+        assertThat(Options.parse(new String[] {"acct", "--timeout", "250ms"}).timeout())
                 .isEqualTo(Duration.ofMillis(250));
-        assertThat(RadClient.Options.parse(new String[] {"acct", "--timeout", "2"})
-                        .timeout())
+        assertThat(Options.parse(new String[] {"acct", "--timeout", "2"}).timeout())
                 .isEqualTo(Duration.ofSeconds(2));
-        assertThatThrownBy(() -> RadClient.Options.parse(new String[] {"acct", "--timeout", "soon"})
+        assertThatThrownBy(() -> Options.parse(new String[] {"acct", "--timeout", "soon"})
                         .timeout())
                 .isInstanceOf(UsageException.class);
-        assertThatThrownBy(() -> RadClient.Options.parse(new String[] {"acct", "--timeout", "1.5s"})
+        assertThatThrownBy(() -> Options.parse(new String[] {"acct", "--timeout", "1.5s"})
                         .timeout())
                 .as("units as in the settings: no fractions")
                 .isInstanceOf(UsageException.class)
                 .hasMessageContaining("--timeout");
-        assertThat(RadClient.Options.parse(new String[] {"load", "--duration", "2m"})
-                        .duration("duration", Duration.ZERO))
+        assertThat(Options.parse(new String[] {"load", "--duration", "2m"}).duration("duration", Duration.ZERO))
                 .isEqualTo(Duration.ofMinutes(2));
-        assertThatThrownBy(() -> RadClient.Options.parse(new String[] {"acct", "--retries", "x"})
-                        .retries())
+        assertThatThrownBy(() ->
+                        Options.parse(new String[] {"acct", "--retries", "x"}).retries())
                 .isInstanceOf(UsageException.class);
         assertThat(RadClient.statusName("interim-update")).isEqualTo("Interim-Update");
         assertThatThrownBy(() -> RadClient.statusName("pause")).isInstanceOf(UsageException.class);
@@ -456,7 +453,7 @@ class RadClientTest {
         assertThat(run("auth", "--server", "127.0.0.1:1", "--secret", "s", "--user", "a"))
                 .isEqualTo(RadClient.EXIT_USAGE);
         assertThat(err()).contains("--password is required");
-        assertThat(RadClient.Options.parse(new String[] {"auth", "--server", "example.org"})
+        assertThat(Options.parse(new String[] {"auth", "--server", "example.org"})
                         .server()
                         .getPort())
                 .as("the authentication port by default")
@@ -515,19 +512,19 @@ class RadClientTest {
     @Test
     void accessLoadOptions() {
         List<java.net.InetSocketAddress> accounting = List.of(new java.net.InetSocketAddress("127.0.0.1", 1813));
-        assertThat(RadClient.accessLoad(RadClient.Options.parse(new String[] {"load", "--secret", "s"}), accounting))
+        assertThat(LoadCommand.accessLoad(Options.parse(new String[] {"load", "--secret", "s"}), accounting))
                 .as("no --access-rate: accounting only")
                 .isNull();
-        AccessLoad.Settings defaults = RadClient.accessLoad(
-                RadClient.Options.parse(new String[] {"load", "--secret", "s", "--access-rate", "100"}), accounting);
+        AccessLoad.Settings defaults = LoadCommand.accessLoad(
+                Options.parse(new String[] {"load", "--secret", "s", "--access-rate", "100"}), accounting);
         assertThat(defaults.servers()).containsExactly(new java.net.InetSocketAddress("127.0.0.1", 1812));
         assertThat(defaults.users()).containsExactly("load");
         assertThat(defaults.password()).isEqualTo("load");
         assertThat(defaults.methods())
                 .containsExactly(Credentials.Method.PAP, Credentials.Method.CHAP, Credentials.Method.MSCHAPV2);
         assertThat(defaults.rejectRatio()).isEqualTo(0.05);
-        AccessLoad.Settings given = RadClient.accessLoad(
-                RadClient.Options.parse(new String[] {
+        AccessLoad.Settings given = LoadCommand.accessLoad(
+                Options.parse(new String[] {
                     "load", "--secret", "s", "--access-rate", "10", "--auth-server", "gw-a:11812,gw-b",
                     "--auth-users", "alice, bob", "--auth-password", "pw", "--auth-methods", "chap", "--reject-ratio",
                     "0"
@@ -544,7 +541,7 @@ class RadClientTest {
                 new String[] {"load", "--secret", "s", "--access-rate", "1", "--reject-ratio", "many"},
                 new String[] {"load", "--secret", "s", "--access-rate", "1", "--auth-users", " , "},
                 new String[] {"load", "--secret", "s", "--access-rate", "1", "--auth-methods", "eap"})) {
-            assertThatThrownBy(() -> RadClient.accessLoad(RadClient.Options.parse(bad), accounting))
+            assertThatThrownBy(() -> LoadCommand.accessLoad(Options.parse(bad), accounting))
                     .isInstanceOf(UsageException.class);
         }
     }
