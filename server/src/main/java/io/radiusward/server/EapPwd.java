@@ -37,7 +37,6 @@ final class EapPwd implements EapMethod {
     private static final int CONFIRM = 3;
     private static final int FLAG_LENGTH = 0x80;
     private static final int FLAG_MORE = 0x40;
-    private static final byte[] CIPHERSUITE = {0, (byte) GROUP, RAND_FUNC, PRF};
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private enum State {
@@ -52,11 +51,8 @@ final class EapPwd implements EapMethod {
     private int prep;
     private byte[] password;
     private P256.Point pwe;
-    private BigInteger privateValue;
-    private BigInteger scalar;
-    private P256.Point element;
-    private BigInteger peerScalar;
-    private P256.Point peerElement;
+    private EapPwdKeys.Commit own;
+    private EapPwdKeys.PeerCommit peer;
     private BigInteger k;
     private byte[] confirmServer;
     private final ByteArrayOutputStream fragments = new ByteArrayOutputStream();
@@ -160,62 +156,30 @@ final class EapPwd implements EapMethod {
         if (pwe == null) {
             return Step.FAILED;
         }
-        BigInteger mask;
-        do {
-            privateValue = P256.randomScalar(RANDOM);
-            mask = P256.randomScalar(RANDOM);
-            scalar = privateValue.add(mask).mod(P256.N);
-        } while (scalar.compareTo(BigInteger.ONE) <= 0);
-        element = P256.negate(P256.multiply(pwe, mask));
+        own = EapPwdKeys.commit(pwe, RANDOM);
         state = State.COMMIT;
-        byte[] body = new byte[3 * P256.FIELD_BYTES];
-        System.arraycopy(element.encode(), 0, body, 0, 2 * P256.FIELD_BYTES);
-        System.arraycopy(P256.bytes(scalar), 0, body, 2 * P256.FIELD_BYTES, P256.FIELD_BYTES);
-        return message(COMMIT, body);
+        return message(COMMIT, own.encode());
     }
 
     /** The peer's element and scalar, checked; the shared secret k; our Confirm. */
     private Step commitResponse(byte[] d) {
-        if (d.length != 3 * P256.FIELD_BYTES) {
+        peer = d.length == EapPwdKeys.COMMIT_LENGTH ? EapPwdKeys.peerCommit(d, 0, own) : null;
+        k = peer == null ? null : EapPwdKeys.sharedSecret(pwe, own, peer);
+        if (k == null) {
             return Step.FAILED;
         }
-        peerElement = P256.decode(d, 0);
-        peerScalar = new BigInteger(1, Arrays.copyOfRange(d, 2 * P256.FIELD_BYTES, 3 * P256.FIELD_BYTES));
-        if (peerElement == null
-                || peerScalar.compareTo(BigInteger.ONE) <= 0
-                || peerScalar.compareTo(P256.N) >= 0
-                || (peerScalar.equals(scalar) && peerElement.equals(element))) { // a reflection of ours
-            return Step.FAILED;
-        }
-        P256.Point shared = P256.multiply(P256.add(P256.multiply(pwe, peerScalar), peerElement), privateValue);
-        if (shared == null) {
-            return Step.FAILED;
-        }
-        k = shared.x();
-        confirmServer = h(
-                P256.bytes(k),
-                element.encode(),
-                P256.bytes(scalar),
-                peerElement.encode(),
-                P256.bytes(peerScalar),
-                CIPHERSUITE);
+        confirmServer = EapPwdKeys.confirm(k, own.element(), own.scalar(), peer.element(), peer.scalar());
         state = State.CONFIRM;
         return message(CONFIRM, confirmServer);
     }
 
     /** The peer's Confirm over its own commit first; then the keys (§2.9). */
     private Step confirmResponse(byte[] d) {
-        byte[] expected = h(
-                P256.bytes(k),
-                peerElement.encode(),
-                P256.bytes(peerScalar),
-                element.encode(),
-                P256.bytes(scalar),
-                CIPHERSUITE);
+        byte[] expected = EapPwdKeys.confirm(k, peer.element(), peer.scalar(), own.element(), own.scalar());
         if (d.length != 32 || !MessageDigest.isEqual(expected, d)) {
             return Step.FAILED;
         }
-        return Step.succeeded(EapPwdKeys.msk(k, d, confirmServer, peerScalar, scalar));
+        return Step.succeeded(EapPwdKeys.msk(k, d, confirmServer, peer.scalar(), own.scalar()));
     }
 
     private Step message(int exchange, byte[] body) {

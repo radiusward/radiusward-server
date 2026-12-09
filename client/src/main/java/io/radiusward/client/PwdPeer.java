@@ -28,10 +28,8 @@ final class PwdPeer {
     private byte[] serverId;
     private byte[] token;
     private byte[] preparedPassword;
-    private BigInteger scalar;
-    private P256.Point element;
-    private BigInteger serverScalar;
-    private P256.Point serverElement;
+    private EapPwdKeys.Commit own;
+    private EapPwdKeys.PeerCommit server;
     private BigInteger k;
 
     PwdPeer(EapLogin login) {
@@ -70,40 +68,48 @@ final class PwdPeer {
         return d;
     }
 
+    /**
+     * The server's commit checked as RFC 5931 §2.8.5.1 asks (element on the curve, scalar from 2 to r − 1), then ours,
+     * and the shared secret.
+     */
     private byte[] commit(byte[] request) {
-        serverElement = P256.decode(request, 1);
-        serverScalar = new BigInteger(1, Arrays.copyOfRange(request, 65, 97));
         P256.Point pwe = EapPwdKeys.passwordElement(
                 preparedPassword, serverId, login.user.getBytes(StandardCharsets.UTF_8), token);
-        if (pwe == null || !P256.onCurve(serverElement)) {
-            throw new IllegalStateException("EAP-pwd: no password element, or the server's element is off the curve");
+        if (pwe == null) {
+            throw new IllegalStateException("EAP-pwd: no password element");
         }
-        BigInteger mask = P256.randomScalar(EapBytes.RANDOM);
-        BigInteger privateValue = P256.randomScalar(EapBytes.RANDOM);
-        scalar = privateValue.add(mask).mod(P256.N);
-        element = P256.negate(P256.multiply(pwe, mask));
-        k = P256.multiply(P256.add(P256.multiply(pwe, serverScalar), serverElement), privateValue)
-                .x();
-        byte[] d = new byte[97];
+        server = request.length == 1 + EapPwdKeys.COMMIT_LENGTH ? EapPwdKeys.peerCommit(request, 1, null) : null;
+        if (server == null) {
+            throw new IllegalStateException(
+                    "EAP-pwd: the server's commit is not valid (its element off the curve or its scalar out of range)");
+        }
+        own = EapPwdKeys.commit(pwe, EapBytes.RANDOM);
+        if (own.scalar().equals(server.scalar()) && own.element().equals(server.element())) {
+            throw new IllegalStateException("EAP-pwd: the server's commit reflects ours");
+        }
+        k = EapPwdKeys.sharedSecret(pwe, own, server);
+        if (k == null) {
+            throw new IllegalStateException("EAP-pwd: no shared secret (the point at infinity)");
+        }
+        byte[] d = new byte[1 + EapPwdKeys.COMMIT_LENGTH];
         d[0] = COMMIT;
-        System.arraycopy(element.encode(), 0, d, 1, 64);
-        System.arraycopy(P256.bytes(scalar), 0, d, 65, 32);
+        System.arraycopy(own.encode(), 0, d, 1, EapPwdKeys.COMMIT_LENGTH);
         return d;
     }
 
     /** The server's Confirm proves it knew the password; only then our own goes out. */
     private byte[] confirm(byte[] request) {
         byte[] serverConfirm = Arrays.copyOfRange(request, 1, request.length);
-        byte[] expected = EapPwdKeys.confirm(k, serverElement, serverScalar, element, scalar);
+        byte[] expected = EapPwdKeys.confirm(k, server.element(), server.scalar(), own.element(), own.scalar());
         serverProved = MessageDigest.isEqual(expected, serverConfirm);
         if (!serverProved) {
             throw new IllegalStateException("the server's EAP-pwd Confirm does not verify");
         }
-        byte[] own = EapPwdKeys.confirm(k, element, scalar, serverElement, serverScalar);
-        msk = EapPwdKeys.msk(k, own, serverConfirm, scalar, serverScalar);
+        byte[] confirm = EapPwdKeys.confirm(k, own.element(), own.scalar(), server.element(), server.scalar());
+        msk = EapPwdKeys.msk(k, confirm, serverConfirm, own.scalar(), server.scalar());
         byte[] d = new byte[33];
         d[0] = CONFIRM;
-        System.arraycopy(own, 0, d, 1, 32);
+        System.arraycopy(confirm, 0, d, 1, 32);
         return d;
     }
 }
