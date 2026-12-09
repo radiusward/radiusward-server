@@ -423,6 +423,12 @@ class ExternalEapComparisonIT {
         List<String> differences = new ArrayList<>();
         for (Profile p : profiles) {
             Container.ExecResult theirs = run("external-" + p.name(), p.network(), externalPort);
+            if (RETRY_REFERENCE.contains(p.name()) && accepted(theirs) != (p.outcome() == Outcome.ACCEPTED)) {
+                // the reference, not radiusward, refused: once more, its first attempt's log kept beside the retry's
+                System.out.println("external server: " + p.name() + " ended unexpectedly, trying once more; see "
+                        + LOGS.resolve("external-" + p.name() + ".log"));
+                theirs = run("external-" + p.name() + "-retry", p.network(), externalPort);
+            }
             Container.ExecResult ours = run("server-" + p.name(), p.network(), radiusServer.authPort());
             check(p, "external", theirs, differences);
             check(p, "server", ours, differences);
@@ -452,12 +458,23 @@ class ExternalEapComparisonIT {
         assertThat(differences).as("see " + LOGS).isEmpty();
     }
 
-    private static void check(Profile p, String server, Container.ExecResult result, List<String> differences) {
+    /**
+     * Profiles in which the external server, the reference, may be given a second attempt: it refused EAP-pwd now and
+     * then in CI (2026-11-21, 2026-12-09) while radiusward's run passed; the pair that failed is eapol_test and the
+     * external server alone. radiusward gets no second attempt. The logs of both attempts stay in {@link #LOGS}.
+     */
+    static final java.util.Set<String> RETRY_REFERENCE = java.util.Set.of("pwd");
+
+    private static boolean accepted(Container.ExecResult result) {
         String out = result.getStdout();
-        boolean accepted = result.getExitCode() == 0
+        return result.getExitCode() == 0
                 && out.contains("SUCCESS")
                 && !out.contains("mismatch: 1")
                 && !out.contains("mismatch: 2");
+    }
+
+    private static void check(Profile p, String server, Container.ExecResult result, List<String> differences) {
+        boolean accepted = accepted(result);
         if (accepted != (p.outcome() == Outcome.ACCEPTED)) {
             differences.add(p.name() + ": " + server + " " + (accepted ? "accepted" : "did not accept") + ", expected "
                     + p.outcome());
