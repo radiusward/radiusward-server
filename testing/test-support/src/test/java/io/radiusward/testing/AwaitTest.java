@@ -47,4 +47,16 @@ class AwaitTest {
                 .hasMessage("timed out waiting for: a refused port")
                 .hasRootCauseInstanceOf(java.net.ConnectException.class);
     }
+
+    @Test
+    void anErrorEndsSucceedsAtOnceRatherThanBeingRetried() {
+        AtomicInteger attempts = new AtomicInteger();
+        assertThatThrownBy(() -> Await.succeeds(Duration.ofSeconds(5), "an attempt that asserts", () -> {
+                    attempts.incrementAndGet();
+                    throw new AssertionError("not yet");
+                }))
+                .isInstanceOf(AssertionError.class)
+                .hasMessage("not yet");
+        assertThat(attempts).as("a condition to wait for belongs in until()").hasValue(1);
+    }
 }

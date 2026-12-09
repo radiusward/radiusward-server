@@ -46,19 +46,23 @@ class KafkaPluginIT extends E2eTestBase {
     void membersLoadTheSinkFromThePluginDirectory() throws Exception {
         String leader = cluster.awaitLeader();
         Path log = dir.resolve(leader + ".log");
-        Await.succeeds(
+        Await.until(
                 Duration.ofSeconds(30),
                 "the Kafka sink's start in " + log,
-                () -> { // written async
-                    String text = Files.readString(log);
-                    if (!text.contains("sink stream (kafka) open") || !text.contains("Kafka version")) {
-                        throw new AssertionError("not logged yet");
-                    }
-                    return true;
-                });
+                () -> read(log).contains("sink stream (kafka) open")
+                        && read(log).contains("Kafka version")); // the log is written asynchronously
         String text = Files.readString(log);
         assertThat(text).contains("sink plug-ins from").contains("sink stream (kafka) open");
         assertThat(text).as("the Kafka client logs into the member's Log4j2").contains("Kafka version");
         assertThat(text).doesNotContain("NoClassDefFoundError").doesNotContain("No SLF4J providers");
+    }
+
+    /** The log's text so far, empty before it exists. */
+    private static String read(Path log) {
+        try {
+            return Files.exists(log) ? Files.readString(log) : "";
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
     }
 }

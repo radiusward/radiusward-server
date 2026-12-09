@@ -45,7 +45,8 @@ public final class Await {
     }
 
     /**
-     * Retries {@code attempt} every 250 ms until it returns without throwing, and returns its result; after
+     * Retries {@code attempt} every 250 ms until it returns without throwing an {@link Exception}, and returns its
+     * result (an {@link Error}, such as an {@link AssertionError}, is not retried but ends the wait at once); after
      * {@code timeout} the last failure is rethrown inside an {@link AssertionError} naming {@code what}. For a service
      * that has started but does not answer yet, such as a container's port that Colima forwards a moment later.
      */

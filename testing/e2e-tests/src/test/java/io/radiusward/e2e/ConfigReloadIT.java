@@ -11,6 +11,7 @@ import io.qameta.allure.Feature;
 import io.qameta.allure.Link;
 import io.radiusward.testing.Await;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
 
@@ -42,15 +43,20 @@ class ConfigReloadIT extends E2eTestBase {
         cluster.hangUp("server-a");
         nas.ack(port, Nas.request(2, 1, "reload-1", 0));
         assertThat(cluster.running("server-a")).isTrue();
-        Await.succeeds(
+        Await.until(
                 Duration.ofSeconds(10),
                 "configuration reloaded in server-a.log",
-                () -> { // written async
-                    if (!Files.readString(dir.resolve("server-a.log")).contains("configuration reloaded")) {
-                        throw new AssertionError("not logged yet");
-                    }
-                    return true;
-                });
+                () -> read(dir.resolve("server-a.log"))
+                        .contains("configuration reloaded")); // the log is written asynchronously
         assertThat(Files.readString(dir.resolve("server-a.log"))).contains("configuration reloaded");
+    }
+
+    /** The log's text so far, empty before it exists. */
+    private static String read(Path log) {
+        try {
+            return Files.exists(log) ? Files.readString(log) : "";
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
     }
 }
