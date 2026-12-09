@@ -151,4 +151,57 @@ class ConfigTest {
                 .hasMessage("usage: u");
         assertThatThrownBy(() -> ConfigArgs.files(new String[] {"other"}, "u")).hasMessage("usage: u");
     }
+
+    @Test
+    void numbersInARangeAndAtLeastAMinimumNameTheKey() {
+        Config config = Config.of(Map.of("retries", "11", "pending", "0", "port", "70000", "ok", "5"));
+        assertThat(config.integer("ok", 1, 0, 10)).isEqualTo(5);
+        assertThat(config.integer("missing", 3, 0, 10)).isEqualTo(3);
+        assertThatThrownBy(() -> config.integer("retries", 2, 0, 10))
+                .hasMessage("retries: expected 0 to 10, got \"11\"");
+        assertThat(config.atLeast("ok", 1, 1)).isEqualTo(5);
+        assertThatThrownBy(() -> config.atLeast("pending", 1024, 1))
+                .hasMessage("pending: expected at least 1, got \"0\"");
+        assertThat(config.port("missing", 1813)).isEqualTo(1813);
+        assertThatThrownBy(() -> config.port("port", 1813)).hasMessage("port: expected 0 to 65535, got \"70000\"");
+    }
+
+    @Test
+    void aDurationOfMoreThanZero() {
+        Config config = Config.of(Map.of("zero", "0s", "ok", "250ms"));
+        assertThat(config.positive("ok", Duration.ofSeconds(1))).isEqualTo(Duration.ofMillis(250));
+        assertThat(config.positive("missing", Duration.ofSeconds(1))).isEqualTo(Duration.ofSeconds(1));
+        assertThatThrownBy(() -> config.positive("zero", Duration.ofSeconds(1)))
+                .hasMessage("zero: expected more than zero, got \"0s\"");
+    }
+
+    @Test
+    void aChoiceInAnyCaseComesBackAsAllowedSpellsIt() {
+        Config config =
+                Config.of(Map.of("transport", " TLS ", "versions", "tlsv1.3", "bad", "sctp", "list", "TLSv1.2, SSLv3"));
+        assertThat(config.choice("transport", "udp", "udp", "tls", "tcp", "dtls"))
+                .isEqualTo("tls");
+        assertThat(config.choice("missing", "udp", "udp", "tls")).isEqualTo("udp");
+        assertThatThrownBy(() -> config.choice("bad", "udp", "udp", "tls", "tcp", "dtls"))
+                .hasMessage("bad: expected udp, tls, tcp or dtls, got \"sctp\"");
+        assertThatThrownBy(() -> config.choice("bad", "a", "keep")).hasMessage("bad: expected keep, got \"sctp\"");
+        assertThat(config.choices("versions", List.of("TLSv1.2"), "TLSv1.2", "TLSv1.3"))
+                .containsExactly("TLSv1.3");
+        assertThat(config.choices("missing", List.of("TLSv1.2", "TLSv1.3"), "TLSv1.2", "TLSv1.3"))
+                .containsExactly("TLSv1.2", "TLSv1.3");
+        assertThatThrownBy(() -> config.choices("list", List.of(), "TLSv1.2", "TLSv1.3"))
+                .hasMessage("list: expected TLSv1.2 or TLSv1.3, got \"SSLv3\"");
+    }
+
+    @Test
+    void theNamesWithAFlagSet() {
+        Config config = Config.of(Map.of(
+                "nas.core.tcp", "yes",
+                "nas.core.address", "10.0.0.1",
+                "nas.edge.tcp", "false",
+                "nas.ap.address", "10.0.0.2",
+                "nas.branch.tcp", "on"));
+        assertThat(config.namesWhere("nas", "tcp")).containsExactly("branch", "core");
+        assertThat(config.namesWhere("nas.", "dtls")).isEmpty();
+    }
 }

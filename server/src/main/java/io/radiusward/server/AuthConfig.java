@@ -75,7 +75,7 @@ public record AuthConfig(
     public static AuthConfig from(Config config) {
         return new AuthConfig(
                 config.bool("server.auth.enabled", false),
-                config.integer("server.auth.port", 1812),
+                config.port("server.auth.port", 1812),
                 config.integer("server.auth.workers", 4),
                 config.integer("server.auth.pending", 256),
                 config.integer("server.auth.reply.cache.entries", 4096),

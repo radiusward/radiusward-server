@@ -194,7 +194,7 @@ class DynamicClientsTest {
                         "nas.dynamic.networks", "10.1.0.0/16",
                         "nas.dynamic.sql.url", "x",
                         "nas.dynamic.max", "0"))))
-                .hasMessageContaining("nas.dynamic.max: at least 1");
+                .hasMessageContaining("nas.dynamic.max: expected at least 1");
     }
 
     @Test

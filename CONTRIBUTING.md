@@ -142,7 +142,10 @@ Dependabot (`.github/dependabot.yml`) proposes updates of the pinned GitHub Acti
 - **Docker stays optional for development:** `./mvnw verify` and `-Pe2e` never need it; only the image,
   compose and `-Plinux` do. Container and durability changes come with a `linux-tests` scenario.
 - **Configuration** goes through `Config` (properties + `RADIUSWARD_*` env); document new keys in
-  `docs/configuration.md`. `debug.*` keys only work with `debug.enabled=true`.
+  `docs/configuration.md`. Read values with its checked readers (`atLeast`, `integer(key, default, min, max)`, `port`,
+  `positive`, `choice`, `choices`, `namesWhere`) rather than checking them by hand, so every key reports a bad value the
+  same way; plug-ins have `bool` and `integer` on `StoreContext` and `SinkContext`. `debug.*` keys only work with
+  `debug.enabled=true`.
 - **RADIUS servers never block:** full rings or tables drop a datagram (the NAS retransmits); a stream connection
   (RadSec, TCP) whose packet finds them full stops being read until there is room, since its NAS does not resend on
   the connection (RFC 6613 §2.6.1) — the thread goes on with every other connection. Never answer without a commit.

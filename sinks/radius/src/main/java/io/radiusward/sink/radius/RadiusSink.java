@@ -106,7 +106,7 @@ public final class RadiusSink implements AccountingSink {
         }
         secret = secretText.getBytes(StandardCharsets.UTF_8);
         timeout = context.duration("timeout", "3s", java.time.temporal.ChronoUnit.SECONDS); // a bare number: seconds
-        retries = Integer.parseInt(context.setting("retries", "2"));
+        retries = context.integer("retries", 2, 0, 10);
         forwarding = new ForwardedRequest(realms, context.bool("strip", false), System::currentTimeMillis);
         if (tls) {
             tlsContext = Pem.clientContext(

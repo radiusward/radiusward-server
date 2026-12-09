@@ -50,7 +50,7 @@ sink.partner.secret  = ${env:PARTNER_ACCT_SECRET}
 | `sink.<name>.tls.ca` | — (required with `tls`) | CAs (PEM) the home server's certificate must chain to |
 | `sink.<name>.tls.name` | the server's host | the name checked in the home server's certificate |
 | `sink.<name>.timeout` | `3s` | wait for an Accounting-Response; a bare number is seconds |
-| `sink.<name>.retries` | `2` | resends to one home server before the next is tried; when none acknowledges, the batch is tried again later |
+| `sink.<name>.retries` | `2` | resends to one home server before the next is tried (0 to 10); when none acknowledges, the batch is tried again later |
 | `sink.<name>.strip` | `false` | send the User-Name without the realm |
 
 The general sink keys (`required`, `max.lag`, `on.max.lag`, `batch.rows`, …) are in

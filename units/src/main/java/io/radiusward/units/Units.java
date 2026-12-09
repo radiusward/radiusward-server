@@ -45,6 +45,20 @@ public final class Units {
         };
     }
 
+    /** An integer from {@code min} to {@code max}. */
+    public static int integer(String text, int min, int max) {
+        try {
+            int value = Integer.parseInt(text.trim());
+            if (value >= min && value <= max) {
+                return value;
+            }
+        } catch (NumberFormatException e) {
+            // reported below
+        }
+        throw new IllegalArgumentException("expected "
+                + (max == Integer.MAX_VALUE ? "at least " + min : min + " to " + max) + ", got \"" + text + "\"");
+    }
+
     /** A port from 1 to 65535, e.g. the part after the colon of {@code host:port}. */
     public static int port(String text) {
         try {

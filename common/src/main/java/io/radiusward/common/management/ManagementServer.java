@@ -90,7 +90,7 @@ public final class ManagementServer implements AutoCloseable {
         }
         return start(
                 config.string("management.http.host", "127.0.0.1"),
-                config.integer("management.http.port", defaultPort),
+                config.port("management.http.port", defaultPort),
                 health,
                 ready,
                 state,

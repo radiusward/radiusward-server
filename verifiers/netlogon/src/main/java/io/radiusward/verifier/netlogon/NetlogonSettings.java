@@ -60,10 +60,7 @@ record NetlogonSettings(
         if (domain.contains(".") || domain.length() > 15) {
             throw new IllegalArgumentException(prefix + "domain: the NetBIOS name (e.g. CORP), not the DNS name");
         }
-        int connections = Integer.parseInt(context.setting("connections", Integer.toString(context.workers())));
-        if (connections < 1) {
-            throw new IllegalArgumentException(prefix + "connections: at least 1");
-        }
+        int connections = integer(context, prefix, "connections", context.workers(), 1, Integer.MAX_VALUE);
         return new NetlogonSettings(
                 context.name(),
                 servers,
@@ -71,8 +68,8 @@ record NetlogonSettings(
                 account,
                 context.required("machine.password"),
                 context.setting("server.name", servers.isEmpty() ? dnsDomain : servers.get(0)),
-                Integer.parseInt(context.setting("endpoint.mapper.port", "135")),
-                Integer.parseInt(context.setting("netlogon.port", "0")),
+                integer(context, prefix, "endpoint.mapper.port", 135, 1, 65_535),
+                integer(context, prefix, "netlogon.port", 0, 0, 65_535), // 0: asked from the endpoint mapper
                 bool(context, prefix, "strip.realm", true),
                 context.duration("timeout", "2s"),
                 connections,
@@ -89,6 +86,19 @@ record NetlogonSettings(
         }
         try {
             return io.radiusward.units.Units.bool(text);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(prefix + key + ": " + e.getMessage());
+        }
+    }
+
+    /** An integer from {@code min} to {@code max} under the verifier's own prefix. */
+    private static int integer(StoreContext context, String prefix, String key, int fallback, int min, int max) {
+        String text = context.settings().get(key);
+        if (text == null) {
+            return fallback;
+        }
+        try {
+            return io.radiusward.units.Units.integer(text, min, max);
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException(prefix + key + ": " + e.getMessage());
         }

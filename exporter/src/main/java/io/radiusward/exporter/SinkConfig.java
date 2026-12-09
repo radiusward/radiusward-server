@@ -10,7 +10,6 @@ import io.radiusward.units.Units;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -46,11 +45,7 @@ public record SinkConfig(
                 throw new ConfigException(p + "type is required (postgres, file, ...)");
             }
             boolean required = config.bool(p + "required", true);
-            String onMaxLag = config.string(p + "on.max.lag", required ? "block" : "detach")
-                    .toLowerCase(Locale.ROOT);
-            if (!onMaxLag.equals("block") && !onMaxLag.equals("detach")) {
-                throw new ConfigException(p + "on.max.lag: expected block or detach, got \"" + onMaxLag + "\"");
-            }
+            String onMaxLag = config.choice(p + "on.max.lag", required ? "block" : "detach", "block", "detach");
             if (onMaxLag.equals("block") && !required) {
                 throw new ConfigException(p + "on.max.lag=block needs " + p + "required=true");
             }

@@ -9,7 +9,6 @@ import io.radiusward.common.config.ConfigException;
 import io.radiusward.eap.EapPacket;
 import java.time.Duration;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * EAP on the RADIUS server ({@code auth.eap.*}, ADR 0026).
@@ -131,18 +130,8 @@ record EapConfig(
     static final EapConfig DEFAULT = new EapConfig(List.of("md5"), Duration.ofSeconds(30), 10_000, 50, null);
 
     static EapConfig from(Config config) {
-        List<String> methods = config.list("auth.eap.methods", List.of("md5")).stream()
-                .map(m -> m.trim().toLowerCase(Locale.ROOT))
-                .toList();
-        for (String m : methods) {
-            if (!KNOWN.contains(m)) {
-                throw new ConfigException("auth.eap.methods: unknown method " + m + " (known: " + KNOWN + ")");
-            }
-        }
-        int conversations = config.integer("auth.eap.conversations", 10_000);
-        if (conversations < 1) {
-            throw new ConfigException("auth.eap.conversations: at least 1");
-        }
+        List<String> methods = config.choices("auth.eap.methods", List.of("md5"), KNOWN.toArray(String[]::new));
+        int conversations = config.atLeast("auth.eap.conversations", 10_000, 1);
         EapTlsConfig tls = EapTlsConfig.from(config);
         if ((methods.contains("tls")
                         || methods.contains("peap")
@@ -152,67 +141,50 @@ record EapConfig(
             throw new ConfigException(
                     "auth.eap.methods: tls, peap, ttls and teap need auth.eap.tls.certificate and auth.eap.tls.key");
         }
-        if (methods.contains("tls") && config.string("auth.eap.tls.ca", "").isBlank()) {
-            throw new ConfigException("auth.eap.methods: tls needs auth.eap.tls.ca, the CAs of client certificates");
-        }
-        List<Integer> inner = config.list("auth.eap.peap.inner", List.of("mschapv2")).stream()
-                .map(m -> switch (m.trim().toLowerCase(Locale.ROOT)) {
-                    case "mschapv2" -> Peap.MS_CHAP_V2;
-                    case "gtc" -> Peap.GTC;
-                    case "tls" -> EapTls.TYPE;
-                    default ->
-                        throw new ConfigException(
-                                "auth.eap.peap.inner: unknown inner method " + m + " (mschapv2, gtc, tls)");
-                })
-                .toList();
-        if (inner.contains(EapTls.TYPE) && config.string("auth.eap.tls.ca", "").isBlank()) {
-            throw new ConfigException("auth.eap.peap.inner: tls needs auth.eap.tls.ca, the CAs of client certificates");
-        }
+        boolean ca = !config.string("auth.eap.tls.ca", "").isBlank();
+        requireCa(ca, methods.contains("tls"), "auth.eap.methods: tls");
+        List<Integer> inner = codes(
+                config,
+                "auth.eap.peap.inner",
+                List.of("mschapv2"),
+                new String[] {"mschapv2", "gtc", "tls"},
+                Peap.MS_CHAP_V2,
+                Peap.GTC,
+                EapTls.TYPE);
+        requireCa(ca, inner.contains(EapTls.TYPE), "auth.eap.peap.inner: tls");
         Peap.Binding peapBinding =
                 config.enumValue("auth.eap.peap.crypto.binding", Peap.Binding.class, Peap.Binding.OPTIONAL);
         boolean peapCertificate = config.bool("auth.eap.peap.client.certificate", false);
-        if (peapCertificate && config.string("auth.eap.tls.ca", "").isBlank()) {
-            throw new ConfigException(
-                    "auth.eap.peap.client.certificate: needs auth.eap.tls.ca, the CAs of client certificates");
-        }
-        List<Integer> ttlsInner = config.list("auth.eap.ttls.inner", List.of("mschapv2", "gtc", "md5")).stream()
-                .map(m -> switch (m.trim().toLowerCase(Locale.ROOT)) {
-                    case "mschapv2" -> InnerEap.MS_CHAP_V2;
-                    case "gtc" -> InnerEap.GTC;
-                    case "md5" -> InnerEap.MD5;
-                    default ->
-                        throw new ConfigException(
-                                "auth.eap.ttls.inner: unknown inner EAP method " + m + " (mschapv2, gtc, md5)");
-                })
-                .toList();
-        List<Integer> teapInner = config.list("auth.eap.teap.inner", List.of("mschapv2", "gtc", "md5")).stream()
-                .map(m -> switch (m.trim().toLowerCase(Locale.ROOT)) {
-                    case "mschapv2" -> InnerEap.MS_CHAP_V2;
-                    case "gtc" -> InnerEap.GTC;
-                    case "md5" -> InnerEap.MD5;
-                    case "tls" -> InnerEap.TLS;
-                    case "basic" -> Teap.BASIC;
-                    default ->
-                        throw new ConfigException(
-                                "auth.eap.teap.inner: unknown inner method " + m + " (mschapv2, gtc, md5, tls, basic)");
-                })
-                .toList();
+        requireCa(ca, peapCertificate, "auth.eap.peap.client.certificate:");
+        List<Integer> ttlsInner = codes(
+                config,
+                "auth.eap.ttls.inner",
+                List.of("mschapv2", "gtc", "md5"),
+                new String[] {"mschapv2", "gtc", "md5"},
+                InnerEap.MS_CHAP_V2,
+                InnerEap.GTC,
+                InnerEap.MD5);
+        List<Integer> teapInner = codes(
+                config,
+                "auth.eap.teap.inner",
+                List.of("mschapv2", "gtc", "md5"),
+                new String[] {"mschapv2", "gtc", "md5", "tls", "basic"},
+                InnerEap.MS_CHAP_V2,
+                InnerEap.GTC,
+                InnerEap.MD5,
+                InnerEap.TLS,
+                Teap.BASIC);
         if (teapInner.isEmpty()) {
             throw new ConfigException("auth.eap.teap.inner: at least one inner method");
         }
-        if (teapInner.contains(InnerEap.TLS)
-                && config.string("auth.eap.tls.ca", "").isBlank()) {
-            throw new ConfigException("auth.eap.teap.inner: tls needs auth.eap.tls.ca, the CAs of client certificates");
-        }
-        List<Integer> teapIdentity = config.list("auth.eap.teap.identity", List.of()).stream()
-                .map(m -> switch (m.trim().toLowerCase(Locale.ROOT)) {
-                    case "user" -> Teap.IDENTITY_USER;
-                    case "machine" -> Teap.IDENTITY_MACHINE;
-                    default ->
-                        throw new ConfigException(
-                                "auth.eap.teap.identity: user and/or machine, in the order asked, got " + m);
-                })
-                .toList();
+        requireCa(ca, teapInner.contains(InnerEap.TLS), "auth.eap.teap.inner: tls");
+        List<Integer> teapIdentity = codes(
+                config,
+                "auth.eap.teap.identity",
+                List.of(),
+                new String[] {"user", "machine"},
+                Teap.IDENTITY_USER,
+                Teap.IDENTITY_MACHINE);
         if (teapIdentity.size() > 2 || teapIdentity.stream().distinct().count() != teapIdentity.size()) {
             throw new ConfigException("auth.eap.teap.identity: user, machine, or both once each");
         }
@@ -293,5 +265,21 @@ record EapConfig(
                 || type == EapSim.TYPE // the IMSI is authorized once the method knows it (ADR 0061)
                 || type == EapAka.TYPE_AKA
                 || type == EapAka.TYPE_AKA_PRIME;
+    }
+
+    /** The codes of a list of names, each one of {@code names} and mapped to the code at the same place. */
+    private static List<Integer> codes(Config config, String key, List<String> fallback, String[] names, int... codes) {
+        List<Integer> result = new java.util.ArrayList<>();
+        for (String name : config.choices(key, fallback, names)) {
+            result.add(codes[java.util.Arrays.asList(names).indexOf(name)]);
+        }
+        return List.copyOf(result);
+    }
+
+    /** Client certificates are checked against auth.eap.tls.ca: what asks for them needs it. */
+    private static void requireCa(boolean ca, boolean needed, String what) {
+        if (needed && !ca) {
+            throw new ConfigException(what + " needs auth.eap.tls.ca, the CAs of client certificates");
+        }
     }
 }

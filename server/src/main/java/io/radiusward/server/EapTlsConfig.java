@@ -47,16 +47,8 @@ record EapTlsConfig(
         Path chain = Path.of(certificate);
         Path key = Path.of(config.string("auth.eap.tls.key"));
         String ca = config.string("auth.eap.tls.ca", "");
-        List<String> versions = config.list("auth.eap.tls.versions", List.of("TLSv1.2", "TLSv1.3"));
-        for (String v : versions) {
-            if (!v.equals("TLSv1.2") && !v.equals("TLSv1.3")) {
-                throw new ConfigException("auth.eap.tls.versions: TLSv1.2 and/or TLSv1.3, got " + v);
-            }
-        }
-        int fragment = config.integer("auth.eap.tls.fragment.size", 1024);
-        if (fragment < 64 || fragment > 3000) {
-            throw new ConfigException("auth.eap.tls.fragment.size: 64 to 3000, got " + fragment);
-        }
+        List<String> versions = TlsCredentials.versions(config, "auth.eap.tls.versions");
+        int fragment = config.integer("auth.eap.tls.fragment.size", 1024, 64, 3000);
         TlsCredentials credentials = TlsCredentials.from(
                 config,
                 "auth.eap.tls.",

@@ -38,10 +38,7 @@ record Totp(boolean append, int digits, int window, Duration step, Duration time
         if (digits != 6 && digits != 8) {
             throw new ConfigException("auth.totp.digits: 6 or 8");
         }
-        int window = config.integer("auth.totp.window", 1);
-        if (window < 0 || window > 10) {
-            throw new ConfigException("auth.totp.window: 0 to 10 steps");
-        }
+        int window = config.integer("auth.totp.window", 1, 0, 10); // steps
         return new Totp(
                 mode.equals("append"),
                 digits,

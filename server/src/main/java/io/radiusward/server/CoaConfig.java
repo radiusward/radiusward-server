@@ -70,10 +70,7 @@ public record CoaConfig(
             return DISABLED;
         }
         Duration timeout = config.duration("coa.timeout", Duration.ofSeconds(2));
-        int retries = config.integer("coa.retries", 2);
-        if (retries < 0 || retries > 10) {
-            throw new ConfigException("coa.retries: 0 to 10, got " + retries);
-        }
+        int retries = config.integer("coa.retries", 2, 0, 10);
         String token = config.string("coa.api.token", "").trim();
         if (!token.isEmpty() && token.length() < 16) {
             throw new ConfigException("coa.api.token: at least 16 characters (it allows disconnecting any user)");
@@ -88,16 +85,13 @@ public record CoaConfig(
                         name,
                         new Target(
                                 address.isEmpty() ? null : InetAddress.getByName(address),
-                                config.integer(prefix + "port", DEFAULT_PORT),
+                                config.port(prefix + "port", DEFAULT_PORT),
                                 secret.isEmpty() ? null : secret.getBytes(StandardCharsets.UTF_8)));
             } catch (UnknownHostException e) {
                 throw new ConfigException(prefix + "address: unknown host " + address, e);
             }
         }
-        String overLimit = config.string("coa.simultaneous.use", "reject").trim();
-        if (!overLimit.equals("reject") && !overLimit.equals("disconnect-oldest")) {
-            throw new ConfigException("coa.simultaneous.use: reject or disconnect-oldest, got " + overLimit);
-        }
+        String overLimit = config.choice("coa.simultaneous.use", "reject", "reject", "disconnect-oldest");
         return new CoaConfig(
                 true,
                 timeout,
@@ -110,14 +104,8 @@ public record CoaConfig(
     }
 
     private static Sweep sweep(Config config) {
-        int rate = config.integer("coa.sweep.rate", 20);
-        if (rate < 1) {
-            throw new ConfigException("coa.sweep.rate: at least 1 lookup per second");
-        }
-        String missing = config.string("coa.sweep.missing", "keep").trim();
-        if (!missing.equals("keep") && !missing.equals("disconnect")) {
-            throw new ConfigException("coa.sweep.missing: keep or disconnect, got " + missing);
-        }
+        int rate = config.atLeast("coa.sweep.rate", 20, 1); // lookups per second
+        String missing = config.choice("coa.sweep.missing", "keep", "keep", "disconnect");
         return new Sweep(
                 config.bool("coa.sweep.enabled", false),
                 config.duration("coa.sweep.interval", Duration.ofMinutes(15)),

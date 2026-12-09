@@ -55,7 +55,7 @@ final class SqlStore implements IdentityStore {
         props.setProperty("password", context.setting("password", ""));
         props.setProperty("connectTimeout", Long.toString(Math.max(1, timeout.toSeconds())));
         props.setProperty("socketTimeout", Long.toString(Math.max(1, timeout.toSeconds() + 1)));
-        int size = Integer.parseInt(context.setting("pool", Integer.toString(context.workers())));
+        int size = context.integer("pool", context.workers(), 1, Integer.MAX_VALUE);
         this.pool = new ConnectionPool(context.required("url"), props, size, timeout);
         String check = table(context, "radcheck");
         String reply = table(context, "radreply");

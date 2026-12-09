@@ -120,10 +120,7 @@ public record ClusterNodeConfig(
                                 "radiusward-node-" + nodeId + "-"
                                         + Math.abs(dataDir.getAbsolutePath().hashCode()))
                         .getPath());
-        int syncLevel = config.integer("archive.file.sync.level", 2);
-        if (syncLevel < 0 || syncLevel > 2) {
-            throw new ConfigException("archive.file.sync.level: expected 0, 1 or 2, got " + syncLevel);
-        }
+        int syncLevel = config.integer("archive.file.sync.level", 2, 0, 2);
         AccountingStateMachine.Settings settings = new AccountingStateMachine.Settings(
                 config.integer("service.max.sessions", profile.maxSessions()),
                 config.duration("service.tombstone", Duration.ofHours(1)).toMillis(),
@@ -137,7 +134,7 @@ public record ClusterNodeConfig(
         return new ClusterNodeConfig(
                 nodeId,
                 members,
-                config.integer("cluster.base.port", 9000),
+                config.port("cluster.base.port", 9000),
                 dataDir,
                 aeronDir,
                 profile,

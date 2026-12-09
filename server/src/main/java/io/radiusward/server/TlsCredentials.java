@@ -127,6 +127,11 @@ final class TlsCredentials {
         nextCheck = System.currentTimeMillis() + checkEveryMillis;
     }
 
+    /** The TLS versions to offer ({@code <key>}): TLSv1.2 and TLSv1.3 by default; nothing older. */
+    static List<String> versions(Config config, String key) {
+        return config.choices(key, List.of("TLSv1.2", "TLSv1.3"), "TLSv1.2", "TLSv1.3");
+    }
+
     /**
      * The revocation and reload settings below {@code prefix} ({@code auth.eap.tls.}, {@code radsec.}): {@code crl},
      * {@code revocation}, {@code ocsp.url}, {@code ocsp.timeout}, {@code revocation.soft.fail}, {@code reload}.

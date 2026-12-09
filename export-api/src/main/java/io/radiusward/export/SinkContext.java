@@ -39,6 +39,19 @@ public record SinkContext(String name, int memberId, Map<String, String> setting
         }
     }
 
+    /** An integer from {@code min} to {@code max} ({@code Integer.MAX_VALUE}: no upper bound). */
+    public int integer(String key, int fallback, int min, int max) {
+        String text = settings.get(key);
+        if (text == null) {
+            return fallback;
+        }
+        try {
+            return Units.integer(text, min, max);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("sink." + name + "." + key + ": " + e.getMessage());
+        }
+    }
+
     public String required(String key) {
         String value = settings.get(key);
         if (value == null || value.isBlank()) {

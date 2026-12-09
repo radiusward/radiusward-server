@@ -112,10 +112,7 @@ public final class DynamicClients implements AutoCloseable {
         properties.setProperty("password", config.string("nas.dynamic.sql.password", ""));
         String query = config.string(
                 "nas.dynamic.sql.query", "SELECT nasname, shortname, secret, type FROM nas WHERE nasname = ?");
-        int max = config.integer("nas.dynamic.max", 10_000);
-        if (max < 1) {
-            throw new ConfigException("nas.dynamic.max: at least 1");
-        }
+        int max = config.atLeast("nas.dynamic.max", 10_000, 1);
         return new DynamicClients(
                 networks,
                 sql(url, properties, query),
