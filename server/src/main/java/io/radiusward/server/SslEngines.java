@@ -23,6 +23,20 @@ final class SslEngines {
         }
     }
 
+    /**
+     * {@code buffer} with room for {@code need} more bytes: itself, or its contents in a larger one; past {@code max}
+     * bytes in all, the peer is not reading and the connection goes.
+     */
+    static ByteBuffer room(ByteBuffer buffer, int need, int max, String notReading) throws java.io.IOException {
+        if (buffer.remaining() >= need) {
+            return buffer;
+        }
+        if (buffer.capacity() + need > max) {
+            throw new java.io.IOException(notReading);
+        }
+        return grow(buffer, need);
+    }
+
     /** {@code buffer}'s contents (flipped for reading) in a buffer {@code more} bytes larger, left for writing. */
     static ByteBuffer grow(ByteBuffer buffer, int more) {
         ByteBuffer larger = ByteBuffer.allocate(buffer.capacity() + more);

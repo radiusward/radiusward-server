@@ -15,8 +15,6 @@ import java.util.List;
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
-import javax.net.ssl.SSLEngineResult;
-import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLParameters;
 import org.agrona.DirectBuffer;
 import org.agrona.concurrent.UnsafeBuffer;
@@ -26,7 +24,7 @@ import org.agrona.concurrent.UnsafeBuffer;
  * packet per record. Handshake flights are sent again on a doubling timer (RFC 6347 §4.2.4); packets written before
  * the handshake finished wait for it. Records may be lost like datagrams: the proxy retransmits requests as over UDP.
  */
-final class HomeDtlsClient implements HomeConnection {
+final class HomeDtlsClient implements HomeConnection, EngineLoop.Datagram {
 
     /** First handshake retransmission; doubled up to 8 times. */
     static final long RETRANSMIT_NANOS = 1_000_000_000L;
@@ -39,7 +37,7 @@ final class HomeDtlsClient implements HomeConnection {
     private final ByteBuffer datagramIn = ByteBuffer.allocate(1 << 16);
     private final ByteBuffer datagramOut = ByteBuffer.allocate(1 << 16);
     private final ByteBuffer pending = ByteBuffer.allocate(16 * RadiusPacket.MAX_LENGTH);
-    private final ByteBuffer empty = ByteBuffer.allocate(0);
+    private TlsClient.Packets delivering; // where whole packets go while a datagram is read; null in the handshake
     private DatagramChannel channel;
     private SelectionKey key;
     private SSLEngine engine;
@@ -90,7 +88,7 @@ final class HomeDtlsClient implements HomeConnection {
         interval = RETRANSMIT_NANOS;
         nextRetransmit = startedAt + interval;
         engine.beginHandshake();
-        handshake(null);
+        EngineLoop.unwrap(this, EngineLoop.EMPTY, appIn); // the first flight
     }
 
     @Override
@@ -126,81 +124,52 @@ final class HomeDtlsClient implements HomeConnection {
     }
 
     private void unwrap(TlsClient.Packets packets) throws IOException {
-        while (open()) {
-            SSLEngineResult.HandshakeStatus hs = engine.getHandshakeStatus();
-            if (hs == SSLEngineResult.HandshakeStatus.NEED_TASK) {
-                runTasks();
-                continue;
-            }
-            if (hs == SSLEngineResult.HandshakeStatus.NEED_WRAP) {
-                wrap(empty);
-                continue;
-            }
-            if (!datagramIn.hasRemaining() && hs != SSLEngineResult.HandshakeStatus.NEED_UNWRAP_AGAIN) {
-                return;
-            }
-            appIn.clear();
-            SSLEngineResult r = engine.unwrap(datagramIn, appIn);
-            if (r.getStatus() == SSLEngineResult.Status.CLOSED) {
+        delivering = packets;
+        try {
+            if (!EngineLoop.unwrap(this, datagramIn, appIn)) {
                 throw new IOException("DTLS closed by the home server");
             }
-            if (r.getStatus() != SSLEngineResult.Status.OK) {
-                return; // a record that does not fit: dropped, as a datagram may be
-            }
-            if (r.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.FINISHED) {
-                finished();
-            }
-            if (r.bytesProduced() > 0 && packets != null) {
-                int length = r.bytesProduced() >= 4 ? appView.getShort(2, java.nio.ByteOrder.BIG_ENDIAN) & 0xFFFF : -1;
-                if (length >= RadiusPacket.HEADER_LENGTH && length <= r.bytesProduced()) {
-                    packets.packet(appView, 0, length); // else discarded, as over UDP
-                }
-            } else if (r.bytesConsumed() == 0
-                    && r.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.NEED_UNWRAP) {
-                return;
-            }
+        } finally {
+            delivering = null;
         }
     }
 
-    private void handshake(TlsClient.Packets packets) throws IOException {
-        while (open()) {
-            SSLEngineResult.HandshakeStatus hs = engine.getHandshakeStatus();
-            if (hs == SSLEngineResult.HandshakeStatus.NEED_TASK) {
-                runTasks();
-            } else if (hs == SSLEngineResult.HandshakeStatus.NEED_WRAP) {
-                wrap(empty);
-            } else {
-                return;
-            }
-        }
+    @Override
+    public SSLEngine engine() {
+        return engine;
     }
 
-    private void runTasks() {
+    /** Runs the tasks on the proxy's thread. */
+    @Override
+    public boolean handshakeTasks(ByteBuffer in) {
         SslEngines.runTasks(engine);
+        return true;
     }
 
-    /** Encrypts {@code plain} or the next handshake record, and sends each datagram the engine makes. */
-    private void wrap(ByteBuffer plain) throws IOException {
-        do {
-            datagramOut.clear();
-            SSLEngineResult r = engine.wrap(plain, datagramOut);
-            datagramOut.flip();
-            if (datagramOut.hasRemaining()) {
-                channel.write(datagramOut); // a full socket buffer drops it: retransmission covers it
-            }
-            if (r.getStatus() == SSLEngineResult.Status.CLOSED) {
-                throw new SSLException("DTLS closed");
-            }
-            if (r.getStatus() != SSLEngineResult.Status.OK) {
-                throw new SSLException("DTLS record does not fit: " + r.getStatus());
-            }
-            if (r.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.FINISHED) {
-                finished();
-            }
-        } while (plain.hasRemaining());
+    /** A whole RADIUS packet, else discarded as over UDP. */
+    @Override
+    public void record(int length) {
+        if (delivering == null) {
+            return;
+        }
+        int declared = length >= 4 ? appView.getShort(2, java.nio.ByteOrder.BIG_ENDIAN) & 0xFFFF : -1;
+        if (declared >= RadiusPacket.HEADER_LENGTH && declared <= length) {
+            delivering.packet(appView, 0, declared);
+        }
     }
 
-    private void finished() throws IOException {
+    @Override
+    public void transmit(ByteBuffer datagram) throws IOException {
+        channel.write(datagram); // a full socket buffer drops it: retransmission covers it
+    }
+
+    @Override
+    public void wrap(ByteBuffer plain) throws IOException {
+        EngineLoop.wrap(this, plain, datagramOut);
+    }
+
+    @Override
+    public void finished() throws IOException {
         if (established) {
             return;
         }
@@ -227,12 +196,7 @@ final class HomeDtlsClient implements HomeConnection {
         if (now - nextRetransmit >= 0) {
             interval = Math.min(interval * 2, RETRANSMIT_NANOS * 8);
             nextRetransmit = now + interval;
-            do {
-                wrap(empty); // the JDK sends its last flight again when wrapping while it waits for the peer
-                if (engine.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.NEED_TASK) {
-                    runTasks();
-                }
-            } while (engine.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.NEED_WRAP);
+            EngineLoop.retransmit(this);
         }
     }
 
@@ -244,7 +208,7 @@ final class HomeDtlsClient implements HomeConnection {
                 if (engine != null) {
                     engine.closeOutbound();
                     try {
-                        wrap(empty); // close_notify
+                        wrap(EngineLoop.EMPTY); // close_notify
                     } catch (IOException | RuntimeException e) {
                         // closing anyway
                     }

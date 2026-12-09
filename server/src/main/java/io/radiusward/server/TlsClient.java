@@ -18,8 +18,6 @@ import java.util.List;
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
-import javax.net.ssl.SSLEngineResult;
-import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLParameters;
 import org.agrona.DirectBuffer;
 import org.agrona.concurrent.UnsafeBuffer;
@@ -29,7 +27,7 @@ import org.agrona.concurrent.UnsafeBuffer;
  * owner's selector. Our certificate is presented, the home server's must chain to the configured CAs and carry the
  * expected name. RADIUS packets are framed by their length field; until the handshake is done they wait.
  */
-final class TlsClient implements HomeConnection {
+final class TlsClient implements HomeConnection, EngineLoop.Stream {
 
     /** A whole RADIUS packet read from the connection. */
     interface Packets {
@@ -50,7 +48,7 @@ final class TlsClient implements HomeConnection {
     private ByteBuffer netOut;
     private ByteBuffer plainOut; // packets written before the handshake finished
     private boolean established;
-    private final ByteBuffer empty = ByteBuffer.allocate(0);
+    private Packets delivering; // where whole packets go while the engine is driven; null during the handshake
 
     TlsClient(SSLContext context, String serverName, InetSocketAddress address) {
         this.context = context;
@@ -178,39 +176,44 @@ final class TlsClient implements HomeConnection {
     }
 
     private void progress(Packets packets) throws IOException {
-        while (open()) {
-            SSLEngineResult.HandshakeStatus hs = engine.getHandshakeStatus();
-            if (hs == SSLEngineResult.HandshakeStatus.NEED_TASK) {
-                SslEngines.runTasks(engine);
-                continue;
-            }
-            if (hs == SSLEngineResult.HandshakeStatus.NEED_WRAP) {
-                wrap(empty);
-                continue;
-            }
-            if (!netIn.hasRemaining() && hs != SSLEngineResult.HandshakeStatus.NEED_UNWRAP_AGAIN) {
-                return;
-            }
-            SSLEngineResult r = engine.unwrap(netIn, appIn);
-            if (r.getStatus() == SSLEngineResult.Status.BUFFER_UNDERFLOW) {
-                return;
-            }
-            if (r.getStatus() == SSLEngineResult.Status.CLOSED) {
+        delivering = packets;
+        try {
+            if (!EngineLoop.unwrap(this, netIn, appIn)) {
                 throw new IOException("TLS closed by the home server");
             }
-            if (r.getStatus() == SSLEngineResult.Status.BUFFER_OVERFLOW) {
-                throw new SSLException("plaintext buffer full");
-            }
-            if (r.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.FINISHED) {
-                finished();
-            }
-            if (packets != null) {
-                dispatch(packets);
-            }
+        } finally {
+            delivering = null;
         }
     }
 
-    private void finished() throws IOException {
+    @Override
+    public SSLEngine engine() {
+        return engine;
+    }
+
+    /** Runs the tasks on the proxy's thread. */
+    @Override
+    public boolean handshakeTasks(ByteBuffer in) {
+        SslEngines.runTasks(engine);
+        return true;
+    }
+
+    @Override
+    public boolean deliver() throws IOException {
+        if (delivering != null) {
+            dispatch(delivering);
+        }
+        return true;
+    }
+
+    @Override
+    public ByteBuffer output(int need) throws IOException {
+        netOut = SslEngines.room(netOut, need, MAX_PENDING, "home server does not read");
+        return netOut;
+    }
+
+    @Override
+    public void finished() throws IOException {
         if (established) {
             return;
         }
@@ -222,23 +225,9 @@ final class TlsClient implements HomeConnection {
         plainOut.clear();
     }
 
-    private void wrap(ByteBuffer plain) throws IOException {
-        do {
-            int need = engine.getSession().getPacketBufferSize();
-            if (netOut.remaining() < need) {
-                if (netOut.capacity() + need > MAX_PENDING) {
-                    throw new IOException("home server does not read");
-                }
-                netOut = SslEngines.grow(netOut, need);
-            }
-            SSLEngineResult r = engine.wrap(plain, netOut);
-            if (r.getStatus() == SSLEngineResult.Status.CLOSED) {
-                throw new SSLException("TLS closed");
-            }
-            if (r.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.FINISHED) {
-                finished();
-            }
-        } while (plain.hasRemaining());
+    @Override
+    public void wrap(ByteBuffer plain) throws IOException {
+        EngineLoop.wrap(this, plain);
     }
 
     private void dispatch(Packets packets) throws IOException {
