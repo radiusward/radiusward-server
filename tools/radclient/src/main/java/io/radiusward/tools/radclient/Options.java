@@ -147,11 +147,12 @@ final class Options {
 
     /** A duration as in the settings ({@code 250ms}, {@code 10s}, {@code 5m}); a bare number is seconds. */
     Duration duration(String key, Duration fallback) {
-        if (!has(key)) {
+        String text = value(key);
+        if (text == null) {
             return fallback;
         }
         try {
-            return Units.duration(value(key), ChronoUnit.SECONDS);
+            return Units.duration(text, ChronoUnit.SECONDS);
         } catch (IllegalArgumentException e) {
             throw new UsageException("--" + key + ": " + e.getMessage());
         }
