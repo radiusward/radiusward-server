@@ -91,7 +91,7 @@ class SimultaneousUseIT {
         int supported = io.radiusward.cluster.service.AccountingStateMachine.STATE_VERSION;
         exchangeAccounting(g0, accounting(1, "warm-up", "nobody", null)); // the log needs a recording to report
         try (AdminClient admin = cluster.admin()) {
-            LocalCluster.await(
+            Await.until(
                     Duration.ofSeconds(30),
                     "state version 6 activated",
                     () -> admin.state().activeVersion() >= 6);
@@ -162,7 +162,7 @@ class SimultaneousUseIT {
         cluster.awaitServersConnected();
         exchangeAccounting(g0, accounting(1, "warm-up", "nobody", null));
         try (AdminClient admin = cluster.admin()) {
-            LocalCluster.await(
+            Await.until(
                     Duration.ofSeconds(30),
                     "state version 7",
                     () -> admin.state().activeVersion() >= 7);

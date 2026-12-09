@@ -10,7 +10,7 @@ import io.qameta.allure.Epic;
 import io.qameta.allure.Feature;
 import io.qameta.allure.Link;
 import io.radiusward.cluster.service.AccountingStateMachine;
-import io.radiusward.testing.LocalCluster;
+import io.radiusward.testing.Await;
 import io.radiusward.tools.admin.AdminClient;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
@@ -47,7 +47,7 @@ class RollingUpgradeIT extends E2eTestBase {
         int port = cluster.radiusPort("server-a");
         nas.ack(port, Nas.request(1, 1, "up-1", 0));
         // a fresh cluster first activates what all members run (above the first release's baseline)
-        LocalCluster.await(Duration.ofSeconds(30), "the current version active", () -> activeVersion() == OLD);
+        Await.until(Duration.ofSeconds(30), "the current version active", () -> activeVersion() == OLD);
         for (String node : new String[] {"node-0", "node-1", "node-2"}) {
             cluster.stop(node);
             cluster.nodeConfig(node, "debug.enabled=true\ndebug.state.version.supported=" + NEW);
@@ -60,7 +60,7 @@ class RollingUpgradeIT extends E2eTestBase {
                 assertThat(activeVersion()).as("after upgrading %s", node).isEqualTo(OLD);
             }
         }
-        LocalCluster.await(Duration.ofSeconds(30), "automatic activation", () -> activeVersion() == NEW);
+        Await.until(Duration.ofSeconds(30), "automatic activation", () -> activeVersion() == NEW);
         cluster.awaitConverged(); // same digest on all members: they switched at the same position
         for (String node : new String[] {"node-0", "node-1", "node-2"}) {
             assertThat(ProcessCluster.number(cluster.state(node), "stateVersionActive"))
@@ -72,7 +72,7 @@ class RollingUpgradeIT extends E2eTestBase {
         cluster.stop("node-2");
         cluster.nodeConfig("node-2", "");
         cluster.start("node-2");
-        LocalCluster.await(
+        Await.until(
                 Duration.ofSeconds(60),
                 "node-2 refuses the newer active version",
                 () -> cluster.logTail("node-2").contains("applies state version " + NEW));

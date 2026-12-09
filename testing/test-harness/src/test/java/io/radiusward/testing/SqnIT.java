@@ -89,7 +89,7 @@ class SqnIT {
         cluster.awaitServersConnected();
         nas.reply(g0.radiusPort(), warmUp()); // the log needs a recording before members report their versions
         try (AdminClient admin = cluster.admin()) {
-            LocalCluster.await(
+            Await.until(
                     Duration.ofSeconds(30),
                     "state version 8 activated",
                     () -> admin.state().activeVersion() >= 8);

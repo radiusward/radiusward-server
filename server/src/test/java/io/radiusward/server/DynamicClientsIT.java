@@ -11,6 +11,7 @@ import io.qameta.allure.Feature;
 import io.qameta.allure.Link;
 import io.radiusward.common.config.Config;
 import io.radiusward.radius.codec.RadiusCode;
+import io.radiusward.testing.Await;
 import java.io.File;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -68,20 +69,7 @@ class DynamicClientsIT {
                 DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
         postgres = new PostgreSQLContainer("postgres:17-alpine");
         postgres.start();
-        long deadline = System.nanoTime() + 30_000_000_000L; // the mapped port may lag behind (Colima)
-        while (true) {
-            try (Connection probe = DriverManager.getConnection(
-                    postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())) {
-                if (probe.isValid(5)) {
-                    break;
-                }
-            } catch (java.sql.SQLException e) {
-                if (System.nanoTime() > deadline) {
-                    throw new IllegalStateException("PostgreSQL not reachable", e);
-                }
-                Thread.sleep(250);
-            }
-        }
+        Await.database(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
         try (Connection c = DriverManager.getConnection(
                         postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
                 Statement s = c.createStatement()) {

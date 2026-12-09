@@ -48,8 +48,7 @@ class LogReplicaSpikeIT {
             load(cluster, 4000, Duration.ofSeconds(8), 0);
             ClusterNode leader = cluster.awaitLeader();
             assertThat(leader.requestSnapshot()).isTrue();
-            LocalCluster.await(
-                    Duration.ofSeconds(30), "snapshot", () -> leader.stats().snapshots() >= 1);
+            Await.until(Duration.ofSeconds(30), "snapshot", () -> leader.stats().snapshots() >= 1);
 
             int killed = leader.config().nodeId();
             ClusterNode follower = cluster.node((killed + 1) % 3);

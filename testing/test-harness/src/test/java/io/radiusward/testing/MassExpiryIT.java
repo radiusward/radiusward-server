@@ -75,7 +75,7 @@ class MassExpiryIT {
             try (FakeNas nas = new FakeNas()) {
                 nas.ack(cluster.radiusServer(0).radiusPort(), AccountingRequest.request(1, 1, "first", 0));
             }
-            LocalCluster.await(
+            Await.until(
                     Duration.ofSeconds(30),
                     "state version 9 active",
                     () -> node.stats().activeVersion() >= 9);
@@ -100,12 +100,12 @@ class MassExpiryIT {
 
             // the exporter falls behind until every sweep is in the log, then reads them as a backlog: one poll
             // would take all their closures into one batch if it did not stop at a full batch
-            LocalCluster.await(
+            Await.until(
                     Duration.ofSeconds(30),
                     "every session exported as started",
                     () -> FaultySink.written.get() >= SESSIONS);
             FaultySink.hold = true;
-            LocalCluster.await(
+            Await.until(
                     Duration.ofSeconds(60),
                     "every session closed in the cluster",
                     () -> node.stats().activeSessions() == 0);
@@ -115,13 +115,13 @@ class MassExpiryIT {
                     .isPositive();
             FaultySink.hold = false;
 
-            LocalCluster.await(
+            Await.until(
                     Duration.ofSeconds(60),
                     "every session closed by the idle timeout and exported",
                     () -> FaultySink.idleClosed.get() == SESSIONS + 1);
             assertThat(node.stats().activeSessions()).as("no session left").isZero();
             System.out.printf("%d sessions expired; largest batch %d rows%n", SESSIONS, FaultySink.largestBatch.get());
-            LocalCluster.await(Duration.ofSeconds(30), "export lag 0 once all is written", () -> exportLag(node) == 0);
+            Await.until(Duration.ofSeconds(30), "export lag 0 once all is written", () -> exportLag(node) == 0);
             assertThat(FaultySink.largestBatch.get())
                     .as("one batch: its rows, and at most one more sweep's closures")
                     .isLessThanOrEqualTo(BATCH_ROWS + AccountingStateMachine.SWEEP_MAX_IDLE);

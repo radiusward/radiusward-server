@@ -57,19 +57,7 @@ class IpPoolsIT {
                 DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
         postgres = new PostgreSQLContainer("postgres:17-alpine");
         postgres.start();
-        long deadline = System.nanoTime() + 30_000_000_000L; // the mapped port may lag behind (Colima)
-        while (true) {
-            try (Connection probe = connect()) {
-                if (probe.isValid(5)) {
-                    break;
-                }
-            } catch (java.sql.SQLException e) {
-                if (System.nanoTime() > deadline) {
-                    throw new IllegalStateException("PostgreSQL not reachable", e);
-                }
-                Thread.sleep(250);
-            }
-        }
+        Await.database(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
         try (Connection c = connect();
                 Statement s = c.createStatement()) {
             s.execute("CREATE TABLE accounting_session (calling_station_id text, framed_ip inet,"

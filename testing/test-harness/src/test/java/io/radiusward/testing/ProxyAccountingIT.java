@@ -90,7 +90,7 @@ class ProxyAccountingIT {
             int port = cluster.radiusServer(0).radiusPort();
             nas.ack(port, SessionIdentityIT.start(1, "s-proxied", "alice@partner.example", "aa-bb-cc-00-02-01"));
             nas.ack(port, SessionIdentityIT.start(2, "s-local", "bob", "aa-bb-cc-00-02-02"));
-            LocalCluster.await(Duration.ofSeconds(30), "forwarded to the home server", () -> !forwarded.isEmpty());
+            Await.until(Duration.ofSeconds(30), "forwarded to the home server", () -> !forwarded.isEmpty());
             Thread.sleep(500);
             assertThat(forwarded).hasSize(1);
             String request = new String(forwarded.get(0), StandardCharsets.ISO_8859_1);

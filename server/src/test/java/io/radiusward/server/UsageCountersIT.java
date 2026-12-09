@@ -10,9 +10,11 @@ import io.qameta.allure.Epic;
 import io.qameta.allure.Feature;
 import io.qameta.allure.Link;
 import io.radiusward.common.config.Config;
+import io.radiusward.testing.Await;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
@@ -47,20 +49,7 @@ class UsageCountersIT {
                 DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
         postgres = new PostgreSQLContainer("postgres:17-alpine");
         postgres.start();
-        long deadline = System.nanoTime() + 30_000_000_000L; // the mapped port may lag behind (Colima)
-        while (true) {
-            try (Connection probe = DriverManager.getConnection(
-                    postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())) {
-                if (probe.isValid(5)) {
-                    break;
-                }
-            } catch (java.sql.SQLException e) {
-                if (System.nanoTime() > deadline) {
-                    throw new IllegalStateException("PostgreSQL not reachable", e);
-                }
-                Thread.sleep(250);
-            }
-        }
+        Await.database(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
         try (Connection c = DriverManager.getConnection(
                         postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
                 Statement s = c.createStatement()) {
@@ -116,7 +105,7 @@ class UsageCountersIT {
             log.record(new AuthLog.Entry(Instant.parse("2027-01-15T08:00:00Z"), "edge", "alice", "aa", true, null));
             log.record(new AuthLog.Entry(
                     Instant.parse("2027-01-15T08:00:01Z"), "edge", "bob", null, false, "outside Login-Time"));
-            AuthLogTest.await(() -> log.written() == 2);
+            Await.until(Duration.ofSeconds(5), "both entries written", () -> log.written() == 2);
             assertThat(log.written()).isEqualTo(2);
         }
         try (Connection c = DriverManager.getConnection(

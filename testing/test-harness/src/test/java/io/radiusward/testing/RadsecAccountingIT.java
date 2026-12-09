@@ -80,7 +80,7 @@ class RadsecAccountingIT {
                         "true")),
                 "127.0.0.1");
         RadiusServer radiusServer = cluster.startServer(
-                1, LocalCluster.freePort(), LocalCluster.registry(), AuthConfig.DISABLED, d -> null, radsec);
+                1, Ports.freePort(), LocalCluster.registry(), AuthConfig.DISABLED, d -> null, radsec);
         cluster.awaitServersConnected();
 
         try (RadsecClient nas = new RadsecClient(
@@ -137,7 +137,7 @@ class RadsecAccountingIT {
                         "true")),
                 "127.0.0.1");
         RadiusServer radiusServer = cluster.startServer(
-                1, LocalCluster.freePort(), LocalCluster.registry(), AuthConfig.DISABLED, d -> null, radsec);
+                1, Ports.freePort(), LocalCluster.registry(), AuthConfig.DISABLED, d -> null, radsec);
         cluster.awaitServersConnected();
 
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
@@ -212,7 +212,7 @@ class RadsecAccountingIT {
                         Map.entry("nas." + LocalCluster.NAS_NAME + ".tcp", "true"))),
                 "127.0.0.1");
         RadiusServer radiusServer = cluster.startServer(
-                1, LocalCluster.freePort(), LocalCluster.registry(), AuthConfig.DISABLED, d -> null, radsec);
+                1, Ports.freePort(), LocalCluster.registry(), AuthConfig.DISABLED, d -> null, radsec);
         cluster.awaitServersConnected();
 
         try (DtlsClient nas =

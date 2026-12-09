@@ -8,6 +8,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.radiusward.common.config.Config;
+import io.radiusward.testing.Await;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -47,15 +48,12 @@ class DynamicClientsTest {
         };
     }
 
-    private NasClient await(int address) throws InterruptedException {
-        for (int i = 0; i < 200; i++) {
-            NasClient c = clients.find(address, System.currentTimeMillis());
-            if (c != null) {
-                return c;
-            }
-            Thread.sleep(10);
-        }
-        return null;
+    /** The NAS entry of {@code address} once its look-up has come back. */
+    private NasClient await(int address) {
+        return Await.value(
+                Duration.ofSeconds(2),
+                "the NAS entry of " + address,
+                () -> clients.find(address, System.currentTimeMillis()));
     }
 
     @Test
@@ -113,11 +111,14 @@ class DynamicClientsTest {
         assertThat(clients.find(address, System.currentTimeMillis() + 1_000))
                 .as("past its lifetime")
                 .isNull();
-        LocalWait.until(() -> asked.get() == 2);
+        Await.until(Duration.ofSeconds(5), "asked.get() == 2", () -> asked.get() == 2);
         failing.set(true);
         clients = restart(Duration.ofHours(1));
         clients.find(NET + 8, System.currentTimeMillis());
-        LocalWait.until(() -> clients.get(DynamicClients.Counter.FAILED) == 1);
+        Await.until(
+                Duration.ofSeconds(5),
+                "clients.get(DynamicClients.Counter.FAILED) == 1",
+                () -> clients.get(DynamicClients.Counter.FAILED) == 1);
         failing.set(false);
         assertThat(await(NET + 8)).as("asked again with the next packet").isNotNull();
     }
@@ -134,7 +135,7 @@ class DynamicClientsTest {
         clients.find(NET + 1, System.currentTimeMillis());
         assertThat(await(NET + 1)).isNotNull();
         clients.find(NET + 2, System.currentTimeMillis());
-        LocalWait.until(() -> asked.get() == 2);
+        Await.until(Duration.ofSeconds(5), "asked.get() == 2", () -> asked.get() == 2);
         Thread.sleep(50);
         assertThat(clients.find(NET + 2, System.currentTimeMillis()))
                 .as("nas.dynamic.max reached")
@@ -213,7 +214,10 @@ class DynamicClientsTest {
                 100);
         clients.find(NET + 1, System.currentTimeMillis());
         clients.find(NET + 2, System.currentTimeMillis());
-        LocalWait.until(() -> clients.get(DynamicClients.Counter.NOT_FOUND) == 2);
+        Await.until(
+                Duration.ofSeconds(5),
+                "clients.get(DynamicClients.Counter.NOT_FOUND) == 2",
+                () -> clients.get(DynamicClients.Counter.NOT_FOUND) == 2);
         assertThat(clients.size())
                 .as("no secret, or an empty one: not an entry")
                 .isZero();
@@ -243,14 +247,20 @@ class DynamicClientsTest {
         int address = NET + 4;
         long start = System.currentTimeMillis();
         clients.find(address, start);
-        LocalWait.until(() -> clients.get(DynamicClients.Counter.NOT_FOUND) == 1);
+        Await.until(
+                Duration.ofSeconds(5),
+                "clients.get(DynamicClients.Counter.NOT_FOUND) == 1",
+                () -> clients.get(DynamicClients.Counter.NOT_FOUND) == 1);
         assertThat(clients.find(address, start + 1_000))
                 .as("missing for the negative TTL")
                 .isNull();
         known.set(true);
         long later = start + 2 * 3_600_000L; // past the negative TTL
         askUntil(address, later, 2);
-        LocalWait.until(() -> clients.get(DynamicClients.Counter.FOUND) == 1);
+        Await.until(
+                Duration.ofSeconds(5),
+                "clients.get(DynamicClients.Counter.FOUND) == 1",
+                () -> clients.get(DynamicClients.Counter.FOUND) == 1);
 
         // half an hour on, the entry's lifetime is over but the old negative TTL would not be: asked again
         askUntil(address, start + 1_800_000L, 3);
@@ -259,7 +269,10 @@ class DynamicClientsTest {
 
     /** Packets from {@code address} until the source was asked {@code times}: one is ignored while still pending. */
     private void askUntil(int address, long now, int times) throws InterruptedException {
-        LocalWait.until(() -> asked.get() >= times || clients.find(address, now) != null);
+        Await.until(
+                Duration.ofSeconds(5),
+                "asked.get() >= times || clients.find(address, now) != null",
+                () -> asked.get() >= times || clients.find(address, now) != null);
     }
 
     @Test
@@ -299,12 +312,21 @@ class DynamicClientsTest {
     void aFullTableMakesRoomByDroppingExpiredEntriesAndMisses() throws Exception {
         clients = new DynamicClients(List.of(new int[] {NET, 16}), source(), Duration.ZERO, Duration.ZERO, 1);
         clients.find(NET + 9, System.currentTimeMillis()); // not in the source
-        LocalWait.until(() -> clients.get(DynamicClients.Counter.NOT_FOUND) == 1);
+        Await.until(
+                Duration.ofSeconds(5),
+                "clients.get(DynamicClients.Counter.NOT_FOUND) == 1",
+                () -> clients.get(DynamicClients.Counter.NOT_FOUND) == 1);
         clients.find(NET + 1, System.currentTimeMillis());
-        LocalWait.until(() -> clients.get(DynamicClients.Counter.FOUND) == 1);
+        Await.until(
+                Duration.ofSeconds(5),
+                "clients.get(DynamicClients.Counter.FOUND) == 1",
+                () -> clients.get(DynamicClients.Counter.FOUND) == 1);
         assertThat(clients.size()).isEqualTo(1);
         clients.find(NET + 2, System.currentTimeMillis());
-        LocalWait.until(() -> clients.get(DynamicClients.Counter.FOUND) == 2);
+        Await.until(
+                Duration.ofSeconds(5),
+                "clients.get(DynamicClients.Counter.FOUND) == 2",
+                () -> clients.get(DynamicClients.Counter.FOUND) == 2);
         assertThat(clients.get(DynamicClients.Counter.EXPIRED))
                 .as("the first entry made room")
                 .isEqualTo(1);
@@ -320,17 +342,26 @@ class DynamicClientsTest {
                 List.of(new int[] {NET, 16}), source(), Duration.ofMillis(300), Duration.ofMillis(300), 2);
         clients.find(NET + 1, System.currentTimeMillis());
         clients.find(NET + 9, System.currentTimeMillis()); // not in the source
-        LocalWait.until(() ->
-                clients.get(DynamicClients.Counter.FOUND) == 1 && clients.get(DynamicClients.Counter.NOT_FOUND) == 1);
+        Await.until(
+                Duration.ofSeconds(5),
+                "clients.get(DynamicClients.Counter.FOUND) == 1 && clients.get(DynamicClients.Counter.NOT_FOUND) == 1",
+                () -> clients.get(DynamicClients.Counter.FOUND) == 1
+                        && clients.get(DynamicClients.Counter.NOT_FOUND) == 1);
         Thread.sleep(400); // the first entry and miss are past their time
         clients.find(NET + 2, System.currentTimeMillis());
         clients.find(0x0A010109, System.currentTimeMillis()); // 10.1.1.9: not in the source either
-        LocalWait.until(() ->
-                clients.get(DynamicClients.Counter.FOUND) == 2 && clients.get(DynamicClients.Counter.NOT_FOUND) == 2);
+        Await.until(
+                Duration.ofSeconds(5),
+                "clients.get(DynamicClients.Counter.FOUND) == 2 && clients.get(DynamicClients.Counter.NOT_FOUND) == 2",
+                () -> clients.get(DynamicClients.Counter.FOUND) == 2
+                        && clients.get(DynamicClients.Counter.NOT_FOUND) == 2);
         assertThat(clients.size()).isEqualTo(2);
 
         clients.find(NET + 3, System.currentTimeMillis()); // full: makes room
-        LocalWait.until(() -> clients.get(DynamicClients.Counter.FOUND) == 3);
+        Await.until(
+                Duration.ofSeconds(5),
+                "clients.get(DynamicClients.Counter.FOUND) == 3",
+                () -> clients.get(DynamicClients.Counter.FOUND) == 3);
         assertThat(clients.get(DynamicClients.Counter.EXPIRED)).isEqualTo(1);
         assertThat(clients.size()).isEqualTo(2);
         assertThat(clients.find(NET + 2, System.currentTimeMillis()))
@@ -339,7 +370,7 @@ class DynamicClientsTest {
         int before = asked.get();
         clients.find(0x0A010109, System.currentTimeMillis());
         clients.find(NET + 9, System.currentTimeMillis());
-        LocalWait.until(() -> asked.get() == before + 1);
+        Await.until(Duration.ofSeconds(5), "asked.get() == before + 1", () -> asked.get() == before + 1);
         Thread.sleep(50);
         assertThat(asked.get())
                 .as("the old miss is asked for again, the young one is still kept")
@@ -351,9 +382,15 @@ class DynamicClientsTest {
         clients = new DynamicClients(
                 List.of(new int[] {NET, 16}), source(), Duration.ofMinutes(1), Duration.ofMinutes(1), 1);
         clients.find(NET + 1, System.currentTimeMillis());
-        LocalWait.until(() -> clients.get(DynamicClients.Counter.FOUND) == 1);
+        Await.until(
+                Duration.ofSeconds(5),
+                "clients.get(DynamicClients.Counter.FOUND) == 1",
+                () -> clients.get(DynamicClients.Counter.FOUND) == 1);
         long later = System.currentTimeMillis() + 120_000; // past its lifetime
-        LocalWait.until(() -> clients.get(DynamicClients.Counter.FOUND) == 2 || clients.find(NET + 1, later) != null);
+        Await.until(
+                Duration.ofSeconds(5),
+                "clients.get(DynamicClients.Counter.FOUND) == 2 || clients.find(NET + 1, later) != null",
+                () -> clients.get(DynamicClients.Counter.FOUND) == 2 || clients.find(NET + 1, later) != null);
         assertThat(clients.size()).isEqualTo(1);
         assertThat(clients.get(DynamicClients.Counter.EXPIRED))
                 .as("nothing had to make room")
@@ -369,9 +406,15 @@ class DynamicClientsTest {
                 List.of(new int[] {NET, 16}), source(), Duration.ofMillis(100), Duration.ofMillis(100), 100);
         clients.find(NET + 1, System.currentTimeMillis());
         clients.find(NET + 9, System.currentTimeMillis());
-        LocalWait.until(() ->
-                clients.get(DynamicClients.Counter.FOUND) == 1 && clients.get(DynamicClients.Counter.NOT_FOUND) == 1);
-        LocalWait.until(() -> clients.size() == 0); // after the 1 s poll finds nothing to look up
+        Await.until(
+                Duration.ofSeconds(5),
+                "clients.get(DynamicClients.Counter.FOUND) == 1 && clients.get(DynamicClients.Counter.NOT_FOUND) == 1",
+                () -> clients.get(DynamicClients.Counter.FOUND) == 1
+                        && clients.get(DynamicClients.Counter.NOT_FOUND) == 1);
+        Await.until(
+                Duration.ofSeconds(5),
+                "clients.size() == 0",
+                () -> clients.size() == 0); // after the 1 s poll finds nothing to look up
         assertThat(clients.get(DynamicClients.Counter.EXPIRED)).isEqualTo(1);
     }
 
@@ -380,18 +423,6 @@ class DynamicClientsTest {
             return InetAddress.getByName("10.1.0.5");
         } catch (Exception e) {
             throw new IllegalStateException(e);
-        }
-    }
-
-    static final class LocalWait {
-        static void until(java.util.function.BooleanSupplier condition) throws InterruptedException {
-            long deadline = System.nanoTime() + 5_000_000_000L;
-            while (!condition.getAsBoolean()) {
-                if (System.nanoTime() > deadline) {
-                    throw new AssertionError("condition not met within 5 s");
-                }
-                Thread.sleep(10);
-            }
         }
     }
 

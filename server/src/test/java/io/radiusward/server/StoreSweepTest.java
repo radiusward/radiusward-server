@@ -16,6 +16,7 @@ import io.radiusward.protocol.SessionPageQueryDecoder;
 import io.radiusward.protocol.SessionPageReportEncoder;
 import io.radiusward.protocol.UserSessionsQueryDecoder;
 import io.radiusward.protocol.UserSessionsReportEncoder;
+import io.radiusward.testing.Await;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -25,7 +26,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.function.BooleanSupplier;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -369,7 +369,7 @@ class StoreSweepTest extends HandlerFixture {
             sweep.stop(); // on the sweep thread: interrupts its pause before the next user
         }));
         sweep.start();
-        await(() -> !sweep.alive(), "the sweep thread ends");
+        Await.until(Duration.ofSeconds(5), "the sweep thread ends", () -> !sweep.alive());
         assertThat(looked).containsExactly("alice");
         assertThat(sweep.get(StoreSweep.Counter.SWEEPS))
                 .as("the sweep did not finish")
@@ -387,7 +387,8 @@ class StoreSweepTest extends HandlerFixture {
         assertThat(s.alive()).as("a timeout does not end the thread").isTrue();
         assertThat(s.get(StoreSweep.Counter.SWEEPS)).isZero();
         cluster.resume();
-        await(() -> s.get(StoreSweep.Counter.SWEEPS) > 0, "a sweep once the cluster answers");
+        Await.until(
+                Duration.ofSeconds(5), "a sweep once the cluster answers", () -> s.get(StoreSweep.Counter.SWEEPS) > 0);
         assertThat(s.get(StoreSweep.Counter.USERS)).isPositive();
     }
 
@@ -408,16 +409,6 @@ class StoreSweepTest extends HandlerFixture {
         Thread.sleep(200);
         assertThat(sweep.alive()).isTrue();
         sweep.stop();
-        await(() -> !sweep.alive(), "interrupted in its wait");
-    }
-
-    private static void await(BooleanSupplier condition, String what) throws InterruptedException {
-        long deadline = System.nanoTime() + 5_000_000_000L;
-        while (!condition.getAsBoolean()) {
-            if (System.nanoTime() > deadline) {
-                throw new AssertionError(what + ": not within 5 s");
-            }
-            Thread.sleep(10);
-        }
+        Await.until(Duration.ofSeconds(5), "interrupted in its wait", () -> !sweep.alive());
     }
 }

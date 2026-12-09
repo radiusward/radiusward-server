@@ -113,7 +113,7 @@ class CoaIT {
         RadiusServer radiusServer;
         if (proxy.isEmpty()) {
             radiusServer = cluster.startServer(
-                    1, LocalCluster.freePort(), LocalCluster.registry(), AuthConfig.DISABLED, d -> null, radsec, coa);
+                    1, Ports.freePort(), LocalCluster.registry(), AuthConfig.DISABLED, d -> null, radsec, coa);
         } else {
             Map<String, String> settings = new java.util.HashMap<>(proxy);
             settings.put("auth.stores", "local");
@@ -126,7 +126,7 @@ class CoaIT {
             AuthConfig auth = new AuthConfig(true, 0, 1, 64, 1024, Duration.ofSeconds(10));
             radiusServer = cluster.startServer(
                     1,
-                    LocalCluster.freePort(),
+                    Ports.freePort(),
                     LocalCluster.registry(),
                     auth,
                     RadiusServer.storeHandler(config, auth),
@@ -138,7 +138,7 @@ class CoaIT {
         cluster.awaitServersConnected();
         nas.ack(radiusServer.radiusPort(), SessionIdentityIT.start(99, "warm-up", "nobody", "aa-bb-cc-00-00-99"));
         try (io.radiusward.tools.admin.AdminClient admin = cluster.admin()) {
-            LocalCluster.await(
+            Await.until(
                     Duration.ofSeconds(20),
                     "state version 7",
                     () -> admin.state().activeVersion() >= 7);
@@ -396,7 +396,7 @@ class CoaIT {
                             "s-erin",
                             "wrong".getBytes(StandardCharsets.US_ASCII))),
                     relay);
-            LocalCluster.await(
+            Await.until(
                     Duration.ofSeconds(5),
                     "the forged request counted",
                     () -> radiusServer

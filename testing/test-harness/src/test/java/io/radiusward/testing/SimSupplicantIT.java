@@ -88,7 +88,7 @@ class SimSupplicantIT {
                             .build());
         }
         try (AdminClient admin = cluster.admin()) {
-            LocalCluster.await(
+            Await.until(
                     Duration.ofSeconds(30),
                     "state version 8 activated",
                     () -> admin.state().activeVersion() >= 8);

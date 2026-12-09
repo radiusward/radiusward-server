@@ -12,6 +12,7 @@ import io.qameta.allure.Feature;
 import io.qameta.allure.Link;
 import io.radiusward.common.config.Config;
 import io.radiusward.radius.codec.RadiusCode;
+import io.radiusward.testing.Await;
 import java.io.File;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
@@ -144,7 +145,10 @@ class DtlsIT {
         assertThat(radiusServer.metrics())
                 .contains("radiusward_server_dtls_total{server=\"1\",result=\"connections_accepted\"} 1")
                 .contains("radiusward_server_dtls_total{server=\"1\",result=\"requests\"} 53");
-        RadsecIT.LocalWait.until(() -> agent().openAssociations() == 0); // close_notify ends the association
+        Await.until(
+                Duration.ofSeconds(5),
+                "agent().openAssociations() == 0",
+                () -> agent().openAssociations() == 0); // close_notify ends the association
     }
 
     @Test
@@ -172,7 +176,10 @@ class DtlsIT {
         assertThatThrownBy(() -> new DtlsClient(port, otherCa))
                 .as("a certificate of another CA")
                 .isInstanceOf(Exception.class);
-        RadsecIT.LocalWait.until(() -> agent().getDtls(RadsecAgent.Counter.HANDSHAKES_FAILED) == 2);
+        Await.until(
+                Duration.ofSeconds(5),
+                "agent().getDtls(RadsecAgent.Counter.HANDSHAKES_FAILED) == 2",
+                () -> agent().getDtls(RadsecAgent.Counter.HANDSHAKES_FAILED) == 2);
 
         try (DtlsClient other = connect(port, "nas-2.corp.test")) { // the handshake succeeds, the NAS does not
             other.send(AuthAgentTest.accessRequest(1, "arctangent", true, false, DTLS));
@@ -219,7 +226,10 @@ class DtlsIT {
             byte[] radius = AuthAgentTest.accessRequest(5, "arctangent", true, false, DTLS);
             plain.send(new java.net.DatagramPacket(radius, radius.length, InetAddress.getLoopbackAddress(), port));
         }
-        RadsecIT.LocalWait.until(() -> agent().getDtls(RadsecAgent.Counter.NOT_ASSOCIATED) == 1);
+        Await.until(
+                Duration.ofSeconds(5),
+                "agent().getDtls(RadsecAgent.Counter.NOT_ASSOCIATED) == 1",
+                () -> agent().getDtls(RadsecAgent.Counter.NOT_ASSOCIATED) == 1);
         assertThat(agent().getDtls(RadsecAgent.Counter.MALFORMED)).isEqualTo(1);
         assertThat(agent().getDtls(RadsecAgent.Counter.CONNECTIONS_ACCEPTED)).isEqualTo(1);
     }
@@ -246,7 +256,10 @@ class DtlsIT {
                         .build())));
         try (DatagramSocket stranger = new DatagramSocket(0, InetAddress.getLoopbackAddress())) {
             sendClientHello(stranger, port);
-            RadsecIT.LocalWait.until(() -> agent().getDtls(RadsecAgent.Counter.NAS_REFUSED) == 1);
+            Await.until(
+                    Duration.ofSeconds(5),
+                    "agent().getDtls(RadsecAgent.Counter.NAS_REFUSED) == 1",
+                    () -> agent().getDtls(RadsecAgent.Counter.NAS_REFUSED) == 1);
         }
         assertThat(agent().getDtls(RadsecAgent.Counter.CONNECTIONS_ACCEPTED))
                 .as("no association, no engine for strangers")
@@ -263,7 +276,10 @@ class DtlsIT {
             client.send(good);
             AuthAgentTest.assertSignedReplyTo(client.receive(), good, RadiusCode.ACCESS_ACCEPT, DTLS);
             sendClientHello(second, port);
-            RadsecIT.LocalWait.until(() -> agent().getDtls(RadsecAgent.Counter.CONNECTIONS_REFUSED) == 1);
+            Await.until(
+                    Duration.ofSeconds(5),
+                    "agent().getDtls(RadsecAgent.Counter.CONNECTIONS_REFUSED) == 1",
+                    () -> agent().getDtls(RadsecAgent.Counter.CONNECTIONS_REFUSED) == 1);
             assertThat(agent().openAssociations()).as("the first one stays").isEqualTo(1);
             byte[] again = AuthAgentTest.accessRequest(2, "arctangent", true, false, DTLS);
             client.send(again);
@@ -279,7 +295,7 @@ class DtlsIT {
         client.send(good);
         assertThat(client.receive()[0]).isEqualTo((byte) RadiusCode.ACCESS_ACCEPT);
         client.abandon();
-        RadsecIT.LocalWait.until(() -> agent().openAssociations() == 0);
+        Await.until(Duration.ofSeconds(5), "agent().openAssociations() == 0", () -> agent().openAssociations() == 0);
 
         // a ClientHello and nothing after it
         try (DatagramSocket half = new DatagramSocket(0, InetAddress.getLoopbackAddress())) {
@@ -290,8 +306,12 @@ class DtlsIT {
             java.nio.ByteBuffer out = java.nio.ByteBuffer.allocate(1 << 16);
             e.wrap(java.nio.ByteBuffer.allocate(0), out);
             half.send(new java.net.DatagramPacket(out.array(), out.position(), InetAddress.getLoopbackAddress(), port));
-            RadsecIT.LocalWait.until(() -> agent().getDtls(RadsecAgent.Counter.CONNECTIONS_ACCEPTED) == 2);
-            RadsecIT.LocalWait.until(() -> agent().openAssociations() == 0);
+            Await.until(
+                    Duration.ofSeconds(5),
+                    "agent().getDtls(RadsecAgent.Counter.CONNECTIONS_ACCEPTED) == 2",
+                    () -> agent().getDtls(RadsecAgent.Counter.CONNECTIONS_ACCEPTED) == 2);
+            Await.until(
+                    Duration.ofSeconds(5), "agent().openAssociations() == 0", () -> agent().openAssociations() == 0);
         }
         assertThat(agent().getDtls(RadsecAgent.Counter.TIMED_OUT)).isEqualTo(2);
     }

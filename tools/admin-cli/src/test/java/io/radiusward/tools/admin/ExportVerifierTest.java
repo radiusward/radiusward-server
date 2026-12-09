@@ -14,6 +14,7 @@ import io.radiusward.protocol.SessionStatus;
 import io.radiusward.radius.dictionary.DictionaryLoader;
 import io.radiusward.server.EventKeys;
 import io.radiusward.sink.postgres.PostgresSink;
+import io.radiusward.testing.Await;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -46,19 +47,7 @@ class ExportVerifierTest {
                 DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
         postgres = new PostgreSQLContainer("postgres:17-alpine");
         postgres.start();
-        long deadline = System.nanoTime() + 30_000_000_000L; // Colima forwards the port shortly after start
-        while (true) {
-            try (Connection c = connect()) {
-                if (c.isValid(5)) {
-                    return;
-                }
-            } catch (java.sql.SQLException e) {
-                if (System.nanoTime() > deadline) {
-                    throw e;
-                }
-                Thread.sleep(250);
-            }
-        }
+        Await.database(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
     }
 
     @AfterAll

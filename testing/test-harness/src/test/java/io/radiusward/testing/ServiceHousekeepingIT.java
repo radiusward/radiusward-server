@@ -64,7 +64,7 @@ class ServiceHousekeepingIT {
         nas.ack(port, AccountingRequest.request(2, 1, "done", 0, now));
         nas.ack(port, AccountingRequest.request(3, 2, "done", 30, now)); // stopped: a tombstone
         try (AdminClient admin = cluster.admin()) {
-            LocalCluster.await(
+            Await.until(
                     Duration.ofSeconds(30),
                     "the idle session and the tombstone are swept",
                     () -> admin.state().active() == 0 && admin.state().stopped() == 0);
@@ -83,7 +83,7 @@ class ServiceHousekeepingIT {
         // the timer keeps running: a session that goes idle later is swept too
         nas.ack(port, AccountingRequest.request(4, 1, "later", 0, System.currentTimeMillis() / 1000));
         try (AdminClient admin = cluster.admin()) {
-            LocalCluster.await(
+            Await.until(
                     Duration.ofSeconds(30),
                     "the later session is swept",
                     () -> admin.state().active() == 0);
@@ -103,7 +103,7 @@ class ServiceHousekeepingIT {
         nas.ack(cluster.radiusServer(1).radiusPort(), start(2, "s-2"));
         nas.ack(cluster.radiusServer(1).radiusPort(), start(3, "s-3"));
         ClusterNode leader = cluster.awaitLeader();
-        LocalCluster.await(
+        Await.until(
                 Duration.ofSeconds(10),
                 "the leader counted the second RADIUS server's commands",
                 () -> leader.stats().identityMismatches() == 2);

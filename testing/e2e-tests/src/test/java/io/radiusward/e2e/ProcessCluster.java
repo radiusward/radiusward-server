@@ -4,7 +4,9 @@
  */
 package io.radiusward.e2e;
 
+import io.radiusward.testing.Await;
 import io.radiusward.testing.LocalCluster;
+import io.radiusward.testing.Ports;
 import io.radiusward.testing.Reports;
 import io.radiusward.tools.admin.AdminClient;
 import java.io.File;
@@ -52,7 +54,7 @@ final class ProcessCluster implements AutoCloseable {
             throw new IllegalStateException(
                     "radiusward.jar not found at " + jar.toAbsolutePath() + "; build with -Pe2e");
         }
-        this.basePort = LocalCluster.freePortBase(3);
+        this.basePort = Ports.freePortBase(3);
         // fixed ports below the ephemeral range: an ephemeral one checked free here can be reused by another
         // process's client socket before the member or RADIUS server binds it
         java.util.Set<Integer> used = new java.util.HashSet<>();
@@ -298,7 +300,7 @@ final class ProcessCluster implements AutoCloseable {
 
     void awaitReady(String name) {
         try {
-            LocalCluster.await(Duration.ofSeconds(60), name + " ready", () -> {
+            Await.until(Duration.ofSeconds(60), name + " ready", () -> {
                 if (!running(name)) {
                     throw new AssertionError(
                             name + " exited with " + processes.get(name).exitValue());
@@ -329,7 +331,7 @@ final class ProcessCluster implements AutoCloseable {
     private String awaitLeaderQuietly() {
         String[] leader = new String[1];
         try {
-            LocalCluster.await(Duration.ofSeconds(60), "leader", () -> {
+            Await.until(Duration.ofSeconds(60), "leader", () -> {
                 for (String n : List.of("node-0", "node-1", "node-2")) {
                     if (running(n) && "LEADER".equals(field(state(n), "role"))) {
                         leader[0] = n;
@@ -351,7 +353,7 @@ final class ProcessCluster implements AutoCloseable {
     }
 
     private void awaitConvergedQuietly() {
-        LocalCluster.await(Duration.ofSeconds(60), "replicas converged", () -> {
+        Await.until(Duration.ofSeconds(60), "replicas converged", () -> {
             String digest = null;
             long applied = -1;
             for (String n : List.of("node-0", "node-1", "node-2")) {
@@ -388,7 +390,7 @@ final class ProcessCluster implements AutoCloseable {
 
     private static int freePort(java.util.Set<Integer> used) {
         while (true) {
-            int port = LocalCluster.freePort();
+            int port = Ports.freePort();
             if (used.add(port)) {
                 return port;
             }

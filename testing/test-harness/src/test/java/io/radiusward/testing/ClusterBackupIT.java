@@ -61,7 +61,7 @@ class ClusterBackupIT {
                     member.members(),
                     member.basePort(),
                     "localhost",
-                    LocalCluster.freePortBase(1),
+                    Ports.freePortBase(1),
                     dir.resolve("backup").toFile(),
                     dir.resolve("backup-aeron").toString(),
                     ClusterBackup.SourceType.FOLLOWER,
@@ -78,7 +78,7 @@ class ClusterBackupIT {
                 cluster.awaitConverged();
                 ClusterNode leader = cluster.awaitLeader();
                 long position = leader.stats().lastPosition();
-                LocalCluster.await(
+                Await.until(
                         Duration.ofSeconds(60),
                         "backup ready and caught up",
                         () -> backup.ready().up()
@@ -157,7 +157,7 @@ class ClusterBackupIT {
                             .isEqualTo(applied);
                 }
                 // the RADIUS servers' sessions belonged to the cluster before the loss: they reconnect first
-                LocalCluster.await(Duration.ofSeconds(60), "RADIUS servers reconnected", () -> {
+                Await.until(Duration.ofSeconds(60), "RADIUS servers reconnected", () -> {
                     for (int g = 0; g < connects.length; g++) {
                         if (cluster.radiusServers()
                                         .get(g)

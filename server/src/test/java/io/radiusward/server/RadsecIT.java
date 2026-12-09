@@ -302,7 +302,10 @@ class RadsecIT {
                         new RadsecClient(port, TestPki.clientContext(stranger.client("nas-1"), pki.ca), "TLSv1.2"))
                 .as("a certificate of another CA")
                 .isInstanceOf(IOException.class);
-        LocalWait.until(() -> radiusServer.radsecAgent().get(RadsecAgent.Counter.HANDSHAKES_FAILED) == 2);
+        Await.until(
+                Duration.ofSeconds(5),
+                "radiusServer.radsecAgent().get(RadsecAgent.Counter.HANDSHAKES_FAILED) == 2",
+                () -> radiusServer.radsecAgent().get(RadsecAgent.Counter.HANDSHAKES_FAILED) == 2);
         assertThat(radiusServer.radsecAgent().openConnections()).isZero();
     }
 
@@ -446,19 +449,6 @@ class RadsecIT {
                 .messageAuthenticator()
                 .secret(RADSEC)
                 .build();
-    }
-
-    /** Polls a condition for up to five seconds. */
-    static final class LocalWait {
-        static void until(java.util.function.BooleanSupplier condition) throws InterruptedException {
-            long deadline = System.nanoTime() + 5_000_000_000L;
-            while (!condition.getAsBoolean()) {
-                if (System.nanoTime() > deadline) {
-                    throw new AssertionError("condition not met within 5 s");
-                }
-                Thread.sleep(10);
-            }
-        }
     }
 
     static ServerConfig serverConfig() {

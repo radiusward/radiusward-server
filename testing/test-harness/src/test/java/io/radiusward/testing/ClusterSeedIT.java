@@ -50,7 +50,7 @@ class ClusterSeedIT {
             LogPurgeIT.load(cluster, 100_000);
             LogPurgeIT.snapshot(cluster, 2);
             LogPurgeIT.load(cluster, 200_000);
-            LocalCluster.await(Duration.ofSeconds(60), "every member purged", () -> {
+            Await.until(Duration.ofSeconds(60), "every member purged", () -> {
                 for (int i = 0; i < 3; i++) {
                     if (LogPurgeIT.logStart(cluster.node(i)) <= 0) {
                         return false;
@@ -84,7 +84,7 @@ class ClusterSeedIT {
             assertThat(cluster.node(lost).stats().applied())
                     .isEqualTo(cluster.awaitLeader().stats().applied());
             try {
-                LocalCluster.await(
+                Await.until(
                         Duration.ofSeconds(20),
                         "seeded member ready",
                         () -> cluster.node(lost).ready().up());
