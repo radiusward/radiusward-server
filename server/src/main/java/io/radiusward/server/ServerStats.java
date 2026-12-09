@@ -64,6 +64,15 @@ public final class ServerStats {
         values.setRelease(i, values.getPlain(i) + 1);
     }
 
+    /**
+     * An increment of a counter more than one thread writes: {@link Counter#RING_FULL}, written by the UDP agent and the
+     * cluster client agent, which run on threads of their own with {@code server.threads=dedicated}. A rare path (a
+     * full ring), so the atomic add costs nothing that matters.
+     */
+    void incrementShared(Counter counter) {
+        values.getAndIncrement(counter.ordinal());
+    }
+
     void connected(boolean connected) {
         values.setRelease(CONNECTED, connected ? 1 : 0);
     }

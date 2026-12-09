@@ -97,12 +97,12 @@ public final class KafkaSink implements AccountingSink {
         name = context.name();
         attributes = context.attributes();
         events = context.mode() == StorageMode.SESSIONS_AND_EVENTS;
-        transactions = Boolean.parseBoolean(context.setting("transactions", "true"));
+        transactions = context.bool("transactions", true);
         sessionsTopic = context.setting("topic.sessions", "radiusward.sessions");
         eventsTopic = context.setting("topic.events", "radiusward.events");
         checkpointsTopic = context.setting("topic.checkpoints", "radiusward.checkpoints");
         Properties client = clientProperties(context);
-        if (Boolean.parseBoolean(context.setting("create.topics", "false"))) {
+        if (context.bool("create.topics", false)) {
             createTopics(context, client);
         }
         producer = new KafkaProducer<>(producerProperties(context, client, transactions));

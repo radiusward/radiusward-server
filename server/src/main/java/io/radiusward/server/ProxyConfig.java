@@ -269,9 +269,14 @@ public record ProxyConfig(
         String address = config.string(prefix + "address").trim();
         int colon = address.lastIndexOf(':');
         String host = colon > 0 && address.indexOf(':') == colon ? address.substring(0, colon) : address;
-        int port = colon > 0 && address.indexOf(':') == colon
-                ? Integer.parseInt(address.substring(colon + 1))
-                : config.integer(prefix + "port", secured ? 2083 : 1812);
+        int port;
+        try {
+            port = colon > 0 && address.indexOf(':') == colon
+                    ? io.radiusward.units.Units.port(address.substring(colon + 1))
+                    : config.integer(prefix + "port", secured ? 2083 : 1812);
+        } catch (IllegalArgumentException e) {
+            throw new ConfigException(prefix + "address: " + e.getMessage());
+        }
         String secret = config.string(
                 prefix + "secret",
                 tls

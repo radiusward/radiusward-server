@@ -29,4 +29,17 @@ class SinkContextTest {
         assertThat(context.bytes("missing", "1m")).isEqualTo(1 << 20);
         assertThatThrownBy(() -> context.bytes("bad", "1m")).hasMessageStartingWith("sink.archive.bad: ");
     }
+
+    @Test
+    void aYesOrNoIsReadStrictlyWithTheSinksNameInErrors() {
+        SinkContext flags = new SinkContext(
+                "kafka", 0, Map.of("transactions", "no", "create.topics", "yes", "strip", "ture"), null);
+        assertThat(flags.bool("transactions", true)).isFalse();
+        assertThat(flags.bool("create.topics", false))
+                .as("yes means yes, not false")
+                .isTrue();
+        assertThat(flags.bool("missing", true)).isTrue();
+        assertThatThrownBy(() -> flags.bool("strip", false))
+                .hasMessage("sink.kafka.strip: expected true or false, got \"ture\"");
+    }
 }

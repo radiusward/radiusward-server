@@ -91,9 +91,14 @@ public final class RadiusSink implements AccountingSink {
         for (String server : Units.list(context.required("servers"))) {
             int colon = server.lastIndexOf(':');
             boolean port = colon > 0 && server.indexOf(':') == colon;
-            servers.add(new InetSocketAddress(
-                    InetAddress.getByName(port ? server.substring(0, colon) : server),
-                    port ? Integer.parseInt(server.substring(colon + 1)) : defaultPort));
+            int number;
+            try {
+                number = port ? Units.port(server.substring(colon + 1)) : defaultPort;
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("sink." + context.name() + ".servers: " + e.getMessage());
+            }
+            servers.add(
+                    new InetSocketAddress(InetAddress.getByName(port ? server.substring(0, colon) : server), number));
         }
         String secretText = context.setting("secret", tls ? "radsec" : "");
         if (secretText.isEmpty()) {
@@ -102,8 +107,7 @@ public final class RadiusSink implements AccountingSink {
         secret = secretText.getBytes(StandardCharsets.UTF_8);
         timeout = context.duration("timeout", "3s", java.time.temporal.ChronoUnit.SECONDS); // a bare number: seconds
         retries = Integer.parseInt(context.setting("retries", "2"));
-        forwarding = new ForwardedRequest(
-                realms, Boolean.parseBoolean(context.setting("strip", "false")), System::currentTimeMillis);
+        forwarding = new ForwardedRequest(realms, context.bool("strip", false), System::currentTimeMillis);
         if (tls) {
             tlsContext = Pem.clientContext(
                     "TLS",

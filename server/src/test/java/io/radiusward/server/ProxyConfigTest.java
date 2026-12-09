@@ -189,4 +189,16 @@ class ProxyConfigTest {
                 .findFirst()
                 .orElseThrow();
     }
+
+    @Test
+    void aHomeServersPortThatIsNoPortNamesTheSetting() {
+        for (String address : new String[] {"127.0.0.1:18x2", "127.0.0.1:70000"}) {
+            Map<String, String> settings = base();
+            settings.put("home.a.address", address);
+            assertThatThrownBy(() -> ProxyConfig.from(Config.of(settings)))
+                    .as(address)
+                    .isInstanceOf(io.radiusward.common.config.ConfigException.class)
+                    .hasMessageContaining("home.a.address: expected a port from 1 to 65535");
+        }
+    }
 }

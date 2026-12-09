@@ -33,6 +33,31 @@ public final class Units {
      * @param bare the unit of a number without one; {@code null}: a unit is required, except for {@code 0}
      * @throws IllegalArgumentException if {@code text} is not a duration
      */
+    /**
+     * A yes or no: {@code true}, {@code yes}, {@code on}, {@code 1} or {@code false}, {@code no}, {@code off}, {@code 0},
+     * in any case. Anything else is an {@link IllegalArgumentException}, so a typo is not read as no.
+     */
+    public static boolean bool(String text) {
+        return switch (text.trim().toLowerCase(Locale.ROOT)) {
+            case "true", "yes", "on", "1" -> true;
+            case "false", "no", "off", "0" -> false;
+            default -> throw new IllegalArgumentException("expected true or false, got \"" + text + "\"");
+        };
+    }
+
+    /** A port from 1 to 65535, e.g. the part after the colon of {@code host:port}. */
+    public static int port(String text) {
+        try {
+            int port = Integer.parseInt(text.trim());
+            if (port >= 1 && port <= 65535) {
+                return port;
+            }
+        } catch (NumberFormatException e) {
+            // reported below
+        }
+        throw new IllegalArgumentException("expected a port from 1 to 65535, got \"" + text + "\"");
+    }
+
     public static Duration duration(String text, ChronoUnit bare) {
         Matcher m = DURATION.matcher(text.trim().toLowerCase(Locale.ROOT));
         if (!m.matches()) {

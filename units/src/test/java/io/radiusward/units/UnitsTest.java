@@ -82,4 +82,32 @@ class UnitsTest {
             assertThatThrownBy(() -> Units.hex(bad, -1)).as(bad).isInstanceOf(IllegalArgumentException.class);
         }
     }
+
+    @Test
+    void aPortFromOneTo65535() {
+        assertThat(Units.port("1812")).isEqualTo(1812);
+        assertThat(Units.port(" 65535 ")).isEqualTo(65535);
+        for (String bad : new String[] {"0", "65536", "-1", "18x2", ""}) {
+            assertThatThrownBy(() -> Units.port(bad))
+                    .as(bad)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("port from 1 to 65535");
+        }
+    }
+
+    @Test
+    void aYesOrNoInOneOfFourWordsAndATypoIsRefused() {
+        for (String yes : new String[] {"true", "YES", "On", " 1 "}) {
+            assertThat(Units.bool(yes)).as(yes).isTrue();
+        }
+        for (String no : new String[] {"false", "No", "OFF", "0"}) {
+            assertThat(Units.bool(no)).as(no).isFalse();
+        }
+        for (String bad : new String[] {"ture", "y", "", "enabled"}) {
+            assertThatThrownBy(() -> Units.bool(bad))
+                    .as(bad)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("true or false");
+        }
+    }
 }

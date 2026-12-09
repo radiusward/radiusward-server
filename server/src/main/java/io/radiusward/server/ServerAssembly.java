@@ -26,7 +26,8 @@ import org.apache.logging.log4j.Logger;
 /**
  * How a RADIUS server is put together and started: the dictionary, the embedded media driver, the rings to the cluster
  * client, the UDP, authentication, RadSec/DTLS and CoA agents with their threads (one each, or one composite), the
- * access workers, and the CoA service, sweep, API and relay. A failure on the way closes the media driver.
+ * access workers, and the CoA service, sweep, API and relay. A failure on the way stops what was started: the threads,
+ * the CoA parts, the identity stores and the media driver.
  */
 final class ServerAssembly {
 
@@ -46,6 +47,10 @@ final class ServerAssembly {
             ProxyConfig proxy) {
         if (proxy.enabled() && !auth.enabled()) {
             throw new IllegalArgumentException("proxy.enabled needs server.auth.enabled");
+        }
+        if (proxy.coaRelay() && !coa.enabled()) {
+            throw new IllegalArgumentException("home.<id>.coa needs coa.enabled: the relay finds sessions and"
+                    + " sends to the NAS like the RADIUS server's own CoA");
         }
         DictionaryLoader.Builder dictionaries = DictionaryLoader.builder().addBundledFreeRadius(ParseMode.LENIENT);
         if (config.dictionaryDir() != null) {
@@ -168,58 +173,72 @@ final class ServerAssembly {
             StoreSweep sweep = null;
             CoaApi coaApi = null;
             CoaRelay coaRelay = null;
-            if (dynamic != null) {
-                coaService = new CoaService(
-                        coa, registry, queries, dynamic, dictionary, link, radsecIndex, dtlsIndex, radsecAgent);
-                coaHolder.set(coaService);
-                if (coa.sweep().enabled() && handler instanceof StoreAccessHandler stores) {
-                    sweep = new StoreSweep(coa.sweep(), coaService, stores);
-                    sweep.start();
-                }
-                if (coa.token() != null) {
-                    coaApi = new CoaApi(coaService, coa.token());
-                }
-                if (proxy.coaRelay()) {
-                    coaRelay = new CoaRelay(proxy, coaService, config.listenHost());
-                    try {
-                        coaRelay.start();
-                    } catch (java.io.IOException e) {
-                        throw new IllegalStateException(
-                                "cannot bind the CoA relay to " + config.listenHost() + ":" + proxy.coaPort(), e);
+            try { // the threads run from here on: a failure stops them and what was started after them
+                if (dynamic != null) {
+                    coaService = new CoaService(
+                            coa, registry, queries, dynamic, dictionary, link, radsecIndex, dtlsIndex, radsecAgent);
+                    coaHolder.set(coaService);
+                    if (coa.sweep().enabled() && handler instanceof StoreAccessHandler stores) {
+                        sweep = new StoreSweep(coa.sweep(), coaService, stores);
+                        sweep.start();
+                    }
+                    if (coa.token() != null) {
+                        coaApi = new CoaApi(coaService, coa.token());
+                    }
+                    if (proxy.coaRelay()) {
+                        coaRelay = new CoaRelay(proxy, coaService, config.listenHost());
+                        try {
+                            coaRelay.start();
+                        } catch (java.io.IOException e) {
+                            throw new IllegalStateException(
+                                    "cannot bind the CoA relay to " + config.listenHost() + ":" + proxy.coaPort(), e);
+                        }
                     }
                 }
-            } else if (proxy.coaRelay()) {
-                throw new IllegalArgumentException("home.<id>.coa needs coa.enabled: the relay finds sessions and"
-                        + " sends to the NAS like the RADIUS server's own CoA");
+                RadiusServer radiusServer = new RadiusServer(new RadiusServer.Parts(
+                        config,
+                        stats,
+                        driver,
+                        udp,
+                        authAgent,
+                        authStats,
+                        handler,
+                        runnerList,
+                        reservations,
+                        radsecAgent,
+                        workers,
+                        registry,
+                        dictionary,
+                        registry.dynamic(),
+                        dynamic,
+                        coaService,
+                        sweep,
+                        coaApi,
+                        coaRelay));
+                LOG.info(
+                        "RADIUS server {} started: {} NAS, cluster {}, {} threads",
+                        config.serverId(),
+                        registry.clients().size(),
+                        ingressEndpoints(config),
+                        config.dedicatedThreads() ? "dedicated" : "shared");
+                return radiusServer;
+            } catch (RuntimeException e) {
+                if (coaRelay != null) {
+                    coaRelay.close();
+                }
+                if (coaApi != null) {
+                    coaApi.close();
+                }
+                if (sweep != null) {
+                    sweep.stop();
+                }
+                CloseHelper.closeAll(runnerList); // the agents' threads, their sockets and the workers
+                throw e;
             }
-            RadiusServer radiusServer = new RadiusServer(new RadiusServer.Parts(
-                    config,
-                    stats,
-                    driver,
-                    udp,
-                    authAgent,
-                    authStats,
-                    handler,
-                    runnerList,
-                    reservations,
-                    radsecAgent,
-                    workers,
-                    registry,
-                    dictionary,
-                    registry.dynamic(),
-                    dynamic,
-                    coaService,
-                    sweep,
-                    coaApi,
-                    coaRelay));
-            LOG.info(
-                    "RADIUS server {} started: {} NAS, cluster {}, {} threads",
-                    config.serverId(),
-                    registry.clients().size(),
-                    ingressEndpoints(config),
-                    config.dedicatedThreads() ? "dedicated" : "shared");
-            return radiusServer;
         } catch (RuntimeException e) {
+            if (handler instanceof AutoCloseable closeable) {
+                CloseHelper.quietClose(closeable); // identity stores: connections, files
+            }
             CloseHelper.quietClose(driver);
             throw e;
         }

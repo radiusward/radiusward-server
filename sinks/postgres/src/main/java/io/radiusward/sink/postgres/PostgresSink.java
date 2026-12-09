@@ -109,7 +109,7 @@ public final class PostgresSink implements AccountingSink {
             st.execute(
                     "CREATE TEMP TABLE IF NOT EXISTS staging_session (LIKE accounting_session) ON COMMIT DELETE ROWS");
             st.execute("CREATE TEMP TABLE IF NOT EXISTS staging_event (LIKE accounting_event) ON COMMIT DELETE ROWS");
-            if (Boolean.parseBoolean(context.setting("radacct.view", "false")) && manage != SqlMigrations.Manage.NONE) {
+            if (context.bool("radacct.view", false) && manage != SqlMigrations.Manage.NONE) {
                 st.execute(RADACCT_VIEW);
             }
         }
