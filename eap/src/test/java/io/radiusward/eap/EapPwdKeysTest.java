@@ -65,4 +65,71 @@ class EapPwdKeysTest {
         assertThat(odd[32] & 0x0F).as("bits beyond 260 cleared").isZero();
         assertThat(EapPwdKeys.h(new byte[] {1})).hasSize(32);
     }
+
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    private static P256.Point pwe() {
+        P256.Point pwe = EapPwdKeys.passwordElement(
+                "secret".getBytes(StandardCharsets.UTF_8),
+                "server".getBytes(StandardCharsets.UTF_8),
+                "alice".getBytes(StandardCharsets.UTF_8),
+                new byte[] {1, 2, 3, 4});
+        assertThat(pwe).isNotNull();
+        return pwe;
+    }
+
+    @Test
+    void bothSidesCommitAndArriveAtTheSameSecretAndConfirms() {
+        P256.Point pwe = pwe();
+        EapPwdKeys.Commit server = EapPwdKeys.commit(pwe, RANDOM);
+        EapPwdKeys.Commit peer = EapPwdKeys.commit(pwe, RANDOM);
+        for (EapPwdKeys.Commit c : new EapPwdKeys.Commit[] {server, peer}) {
+            assertThat(c.scalar()).isGreaterThan(BigInteger.ONE).isLessThan(P256.N);
+            assertThat(P256.onCurve(c.element())).isTrue();
+            assertThat(c.encode()).hasSize(EapPwdKeys.COMMIT_LENGTH);
+            assertThat(c.toString())
+                    .as("the private value stays out of logs")
+                    .doesNotContain(c.privateValue().toString(16));
+        }
+        EapPwdKeys.PeerCommit peerAsSeen = EapPwdKeys.peerCommit(peer.encode(), 0, server);
+        EapPwdKeys.PeerCommit serverAsSeen = EapPwdKeys.peerCommit(server.encode(), 0, peer);
+        assertThat(peerAsSeen).isEqualTo(new EapPwdKeys.PeerCommit(peer.element(), peer.scalar()));
+        BigInteger k = EapPwdKeys.sharedSecret(pwe, server, peerAsSeen);
+        assertThat(EapPwdKeys.sharedSecret(pwe, peer, serverAsSeen)).isEqualTo(k);
+
+        byte[] serverConfirm = EapPwdKeys.confirm(k, server.element(), server.scalar(), peer.element(), peer.scalar());
+        byte[] peerConfirm = EapPwdKeys.confirm(k, peer.element(), peer.scalar(), server.element(), server.scalar());
+        assertThat(serverConfirm).isNotEqualTo(peerConfirm);
+        assertThat(EapPwdKeys.msk(k, peerConfirm, serverConfirm, peer.scalar(), server.scalar()))
+                .hasSize(64);
+    }
+
+    @Test
+    void aCommitThatRfc5931WouldRefuseIsRefused() {
+        EapPwdKeys.Commit own = EapPwdKeys.commit(pwe(), RANDOM);
+        byte[] good = EapPwdKeys.commit(pwe(), RANDOM).encode();
+        assertThat(EapPwdKeys.peerCommit(good, 0, own)).isNotNull();
+        assertThat(EapPwdKeys.peerCommit(java.util.Arrays.copyOf(good, good.length - 1), 0, own))
+                .as("short")
+                .isNull();
+        for (BigInteger scalar :
+                new BigInteger[] {BigInteger.ZERO, BigInteger.ONE, P256.N, P256.N.add(BigInteger.ONE)}) {
+            byte[] bad = good.clone();
+            System.arraycopy(P256.bytes(scalar.mod(BigInteger.TWO.pow(256))), 0, bad, 64, 32);
+            assertThat(EapPwdKeys.peerCommit(bad, 0, own))
+                    .as("scalar " + scalar)
+                    .isNull();
+        }
+        byte[] offCurve = good.clone();
+        offCurve[63] ^= 1; // y changed: no longer on the curve
+        assertThat(EapPwdKeys.peerCommit(offCurve, 0, own))
+                .as("element off the curve")
+                .isNull();
+        assertThat(EapPwdKeys.peerCommit(own.encode(), 0, own))
+                .as("a reflection of ours")
+                .isNull();
+        assertThat(EapPwdKeys.peerCommit(own.encode(), 0, null))
+                .as("nothing to reflect yet")
+                .isNotNull();
+    }
 }

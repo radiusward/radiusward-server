@@ -37,6 +37,80 @@ public final class EapPwdKeys {
                 CIPHERSUITE);
     }
 
+    /** Length of a commit: the element (x and y) and the scalar, 32 bytes each. */
+    public static final int COMMIT_LENGTH = 3 * P256.FIELD_BYTES;
+
+    /**
+     * One side's commit (§2.8.5.1): its private value, which stays with it, and its element and scalar, which are sent.
+     */
+    public record Commit(BigInteger privateValue, P256.Point element, BigInteger scalar) {
+
+        /** The element and the scalar as sent, {@link #COMMIT_LENGTH} bytes. */
+        public byte[] encode() {
+            byte[] out = new byte[COMMIT_LENGTH];
+            System.arraycopy(element.encode(), 0, out, 0, 2 * P256.FIELD_BYTES);
+            System.arraycopy(P256.bytes(scalar), 0, out, 2 * P256.FIELD_BYTES, P256.FIELD_BYTES);
+            return out;
+        }
+
+        /** Without the private value, which belongs in no log. */
+        @Override
+        public String toString() {
+            return "Commit[scalar=" + scalar.toString(16) + "]";
+        }
+    }
+
+    /** The other side's element and scalar, checked by {@link #peerCommit}. */
+    public record PeerCommit(P256.Point element, BigInteger scalar) {}
+
+    /**
+     * A fresh commit for the password element {@code pwe}: private value and mask random, scalar = private + mask mod
+     * r, drawn again until the scalar is above 1 as the other side requires; element = inverse(mask × pwe).
+     */
+    public static Commit commit(P256.Point pwe, java.security.SecureRandom random) {
+        BigInteger privateValue;
+        BigInteger mask;
+        BigInteger scalar;
+        do {
+            privateValue = P256.randomScalar(random);
+            mask = P256.randomScalar(random);
+            scalar = privateValue.add(mask).mod(P256.N);
+        } while (scalar.compareTo(BigInteger.ONE) <= 0);
+        return new Commit(privateValue, P256.negate(P256.multiply(pwe, mask)), scalar);
+    }
+
+    /**
+     * The other side's commit at {@code data[at .. at + 96)}, checked as §2.8.5.1 asks: its element on the curve, its
+     * scalar from 2 to r − 1, and not a reflection of {@code own}; {@code null} if any check fails or the data is short.
+     */
+    public static PeerCommit peerCommit(byte[] data, int at, Commit own) {
+        if (data.length - at < COMMIT_LENGTH) {
+            return null;
+        }
+        P256.Point element = P256.decode(data, at);
+        BigInteger scalar = new BigInteger(1, Arrays.copyOfRange(data, at + 2 * P256.FIELD_BYTES, at + COMMIT_LENGTH));
+        if (element == null
+                || scalar.compareTo(BigInteger.ONE) <= 0
+                || scalar.compareTo(P256.N) >= 0
+                || (own != null && scalar.equals(own.scalar()) && element.equals(own.element()))) {
+            return null;
+        }
+        return new PeerCommit(element, scalar);
+    }
+
+    /**
+     * The shared secret k (§2.8.5.2): the x of ((pwe × peer's scalar) + peer's element) × own private value, or
+     * {@code null} for the point at infinity, which ends the exchange.
+     */
+    public static BigInteger sharedSecret(P256.Point pwe, Commit own, PeerCommit peer) {
+        P256.Point sum = P256.add(P256.multiply(pwe, peer.scalar()), peer.element());
+        if (sum == null) {
+            return null;
+        }
+        P256.Point shared = P256.multiply(sum, own.privateValue());
+        return shared == null ? null : shared.x();
+    }
+
     /**
      * The MSK (§2.9): MK = H(k | peer's Confirm | server's Confirm), Session-ID = EAP type 52 | H(ciphersuite | peer's
      * scalar | server's scalar), the first 64 of 128 bytes of KDF(MK, Session-ID).
