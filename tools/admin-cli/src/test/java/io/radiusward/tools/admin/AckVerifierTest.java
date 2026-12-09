@@ -56,11 +56,14 @@ class AckVerifierTest {
         assertThat(AckVerifier.lastAcknowledged(Files.readAllLines(log)))
                 .containsOnlyKeys("nas0/00000001", "nas1/00000001");
         Map<String, AdminClient.Session> state = new HashMap<>();
-        io.radiusward.server.EventKeys keys = new io.radiusward.server.EventKeys();
-        AckVerifier.sessionKey(keys, 7, true, new AckVerifier.Expected("00000001", 3, 30, "nas0"));
-        state.put(keys.sessionHi() + ":" + keys.sessionLo(), session(SessionStatus.ACTIVE, 30));
-        AckVerifier.sessionKey(keys, 7, true, new AckVerifier.Expected("00000001", 2, 90, "nas1"));
-        state.put(keys.sessionHi() + ":" + keys.sessionLo(), session(SessionStatus.STOPPED, 90));
+        java.util.UUID first = AckVerifier.sessionKey(7, true, new AckVerifier.Expected("00000001", 3, 30, "nas0"));
+        state.put(
+                first.getMostSignificantBits() + ":" + first.getLeastSignificantBits(),
+                session(SessionStatus.ACTIVE, 30));
+        java.util.UUID second = AckVerifier.sessionKey(7, true, new AckVerifier.Expected("00000001", 2, 90, "nas1"));
+        state.put(
+                second.getMostSignificantBits() + ":" + second.getLeastSignificantBits(),
+                session(SessionStatus.STOPPED, 90));
 
         AckVerifier.Report report = AckVerifier.verify(
                 log, 7, true, (hi, lo) -> state.getOrDefault(hi + ":" + lo, session(SessionStatus.UNKNOWN, 0)));

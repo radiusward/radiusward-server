@@ -5,7 +5,6 @@
 package io.radiusward.tools.admin;
 
 import io.radiusward.export.ExportedSessions;
-import io.radiusward.server.EventKeys;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -56,11 +55,10 @@ public final class ExportVerifier {
             AckVerifier.SessionLookup cluster)
             throws Exception {
         Map<String, AckVerifier.Expected> expected = AckVerifier.lastAcknowledged(ackLog);
-        EventKeys keys = new EventKeys();
         List<String> problems = new ArrayList<>();
         for (AckVerifier.Expected e : expected.values()) {
-            AckVerifier.sessionKey(keys, nasId, byDevice, e);
-            ExportedSessions.Stored s = exported.session(new UUID(keys.sessionHi(), keys.sessionLo()));
+            UUID key = AckVerifier.sessionKey(nasId, byDevice, e);
+            ExportedSessions.Stored s = exported.session(key);
             if (s == null) {
                 problems.add(e.name() + ": not in " + where);
             } else if (s.sessionSeconds() < e.sessionTime()) {
@@ -69,7 +67,8 @@ public final class ExportVerifier {
             } else if (e.status() == 2 && !s.stopped()) {
                 problems.add(e.name() + ": acknowledged Stop, " + store + " has an active session");
             } else if (cluster != null) {
-                AdminClient.Session replicated = cluster.session(keys.sessionHi(), keys.sessionLo());
+                AdminClient.Session replicated =
+                        cluster.session(key.getMostSignificantBits(), key.getLeastSignificantBits());
                 boolean stopped = replicated.status() == io.radiusward.protocol.SessionStatus.STOPPED;
                 if (s.stopped() != stopped || s.sessionSeconds() != replicated.sessionTime()) {
                     problems.add(e.name() + ": " + store + " (" + (s.stopped() ? "stopped" : "active") + ", "

@@ -101,4 +101,22 @@ class EventKeysTest {
         a.compute(1001, AP_1, 4, 3, 1, 60, 5, 6, 7, SESSION, 0, 3);
         assertThat(a.scope()).isEqualTo(scope);
     }
+
+    @Test
+    void theSessionKeyForToolsIsTheKeyThePacketPathComputes() {
+        EventKeys keys = new EventKeys();
+        org.agrona.concurrent.UnsafeBuffer id =
+                new org.agrona.concurrent.UnsafeBuffer("abc-1".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        keys.compute(7, 1, 3, 60, 0, 0, 0, id, 0, id.capacity());
+        assertThat(EventKeys.sessionKey(7, null, "abc-1"))
+                .isEqualTo(new java.util.UUID(keys.sessionHi(), keys.sessionLo()))
+                .isEqualTo(EventKeys.sessionKey(7, "", "abc-1"));
+        org.agrona.concurrent.UnsafeBuffer device =
+                new org.agrona.concurrent.UnsafeBuffer("ap-17".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        keys.compute(7, device, device.capacity(), 1, 3, 60, 0, 0, 0, id, 0, id.capacity());
+        assertThat(EventKeys.sessionKey(7, "ap-17", "abc-1"))
+                .as("a device behind the NAS entry")
+                .isEqualTo(new java.util.UUID(keys.sessionHi(), keys.sessionLo()))
+                .isNotEqualTo(EventKeys.sessionKey(7, null, "abc-1"));
+    }
 }

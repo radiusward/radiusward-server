@@ -79,15 +79,8 @@ public final class ServerMain {
         Logging.configure(config.enumValue("profile", Profile.class, Profile.SMALL));
         ServerConfig serverConfig = ServerConfig.from(config);
         NasRegistry registry = NasRegistry.from(config);
-        AuthConfig auth = AuthConfig.from(config);
         try (ShutdownSignalBarrier barrier = barriers.get();
-                RadiusServer radiusServer = RadiusServer.builder(serverConfig, registry)
-                        .auth(auth)
-                        .handlerFactory(RadiusServer.storeHandler(config, auth))
-                        .radsec(RadsecConfig.from(config, serverConfig.listenHost()))
-                        .coa(CoaConfig.from(config))
-                        .proxy(ProxyConfig.from(config))
-                        .start();
+                RadiusServer radiusServer = RadiusServer.fromConfig(config, registry, AuthPlugins.NONE);
                 ManagementServer management = ManagementServer.start(
                         config,
                         9189 + serverConfig.serverId(),
@@ -102,7 +95,6 @@ public final class ServerMain {
             if (management != null && !reloadToken.isEmpty()) {
                 management.handle("/reload", new ReloadApi(reloadToken, reload));
             }
-            radiusServer.rejectDelay(RadiusServer.rejectDelay(config)); // ADR 0057
             radiusServer.authLog(config); // ADR 0058
             com.sun.net.httpserver.HttpHandler traceApi = radiusServer.trace(config); // ADR 0052
             if (management != null && traceApi != null) {

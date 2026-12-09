@@ -166,26 +166,8 @@ public final class ExportJson {
         }
     }
 
-    private static final byte[] HEX = "0123456789abcdef".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-
     /** A UUID as {@link UUID#toString()} writes it. */
     private static void uuid(JsonBytes out, UUID id) {
-        long msb = id.getMostSignificantBits();
-        long lsb = id.getLeastSignificantBits();
-        hex(out, msb >>> 32, 8);
-        out.put('-');
-        hex(out, msb >>> 16, 4);
-        out.put('-');
-        hex(out, msb, 4);
-        out.put('-');
-        hex(out, lsb >>> 48, 4);
-        out.put('-');
-        hex(out, lsb, 12);
-    }
-
-    private static void hex(JsonBytes out, long value, int count) {
-        for (int shift = (count - 1) * 4; shift >= 0; shift -= 4) {
-            out.put(HEX[(int) (value >>> shift) & 0xF]);
-        }
+        out.uuid(id.getMostSignificantBits(), id.getLeastSignificantBits());
     }
 }

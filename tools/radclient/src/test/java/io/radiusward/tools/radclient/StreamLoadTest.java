@@ -414,17 +414,17 @@ class StreamLoadTest {
 
     @Test
     void theTransportOptionsAreChecked() {
-        assertThatThrownBy(() -> RadClient.transport(
-                        RadClient.Options.parse(new String[] {"load", "--server", "x", "--transport", "radsec"})))
+        assertThatThrownBy(() -> LoadCommand.transport(
+                        Options.parse(new String[] {"load", "--server", "x", "--transport", "radsec"})))
                 .hasMessageContaining("needs --tls-ca");
-        assertThatThrownBy(() -> RadClient.transport(
-                        RadClient.Options.parse(new String[] {"load", "--server", "x", "--transport", "sctp"})))
+        assertThatThrownBy(() -> LoadCommand.transport(
+                        Options.parse(new String[] {"load", "--server", "x", "--transport", "sctp"})))
                 .hasMessageContaining("udp, tcp, radsec or dtls");
-        assertThatThrownBy(() -> RadClient.transport(
-                        RadClient.Options.parse(new String[] {"load", "--server", "x", "--transport", "dtls"})))
+        assertThatThrownBy(() -> LoadCommand.transport(
+                        Options.parse(new String[] {"load", "--server", "x", "--transport", "dtls"})))
                 .hasMessageContaining("--transport dtls needs --tls-ca");
         assertThatThrownBy(() -> new Transport(Transport.Kind.DTLS, 1, null)).hasMessageContaining("DTLS needs");
-        assertThat(RadClient.transport(RadClient.Options.parse(new String[] {"load", "--server", "x"})))
+        assertThat(LoadCommand.transport(Options.parse(new String[] {"load", "--server", "x"})))
                 .isEqualTo(Transport.UDP);
         assertThatThrownBy(() -> new Transport(Transport.Kind.TCP, 0, null)).hasMessageContaining("connection");
     }

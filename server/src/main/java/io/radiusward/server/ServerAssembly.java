@@ -7,6 +7,7 @@ package io.radiusward.server;
 import io.aeron.cluster.client.AeronCluster;
 import io.aeron.driver.MediaDriver;
 import io.aeron.driver.ThreadingMode;
+import io.radiusward.common.ClusterPorts;
 import io.radiusward.common.Profile;
 import io.radiusward.radius.codec.VendorFormats;
 import io.radiusward.radius.dictionary.Dictionary;
@@ -92,7 +93,7 @@ final class ServerAssembly {
             AeronCluster.Context clusterContext = new AeronCluster.Context()
                     .aeronDirectoryName(driver.aeronDirectoryName())
                     .ingressChannel("aeron:udp?" + config.profile().termLengthParam())
-                    .ingressEndpoints(ingressEndpoints(config))
+                    .ingressEndpoints(ClusterPorts.ingressEndpoints(config.clusterMembers(), config.clusterBasePort()))
                     .egressChannel("aeron:udp?endpoint=" + config.egressHost() + ":0")
                     .messageTimeoutNs(Duration.ofSeconds(5).toNanos())
                     .errorHandler(t -> LOG.warn("cluster client: {}", t.getMessage()));
@@ -219,7 +220,7 @@ final class ServerAssembly {
                         "RADIUS server {} started: {} NAS, cluster {}, {} threads",
                         config.serverId(),
                         registry.clients().size(),
-                        ingressEndpoints(config),
+                        ClusterPorts.ingressEndpoints(config.clusterMembers(), config.clusterBasePort()),
                         config.dedicatedThreads() ? "dedicated" : "shared");
                 return radiusServer;
             } catch (RuntimeException e) {
@@ -242,22 +243,6 @@ final class ServerAssembly {
             CloseHelper.quietClose(driver);
             throw e;
         }
-    }
-
-    /** The cluster members' ingress endpoints: {@code <id>=<host>:<base port + 100 * id>}. */
-    static String ingressEndpoints(ServerConfig config) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < config.clusterMembers().size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            sb.append(i)
-                    .append('=')
-                    .append(config.clusterMembers().get(i))
-                    .append(':')
-                    .append(config.clusterBasePort() + 100 * i);
-        }
-        return sb.toString();
     }
 
     private static OneToOneRingBuffer ring() {

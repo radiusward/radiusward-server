@@ -7,6 +7,8 @@ package io.radiusward.sink.postgres;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.radiusward.export.AccountingSink;
+import io.radiusward.export.AccountingSinkContract;
 import io.radiusward.export.Attributes;
 import io.radiusward.export.Batch;
 import io.radiusward.export.ExportEvent;
@@ -37,7 +39,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * Against a real PostgreSQL 17 (Testcontainers). Skipped without Docker, unless
  * {@code -Dradiusward.require.docker=true} (CI), where a missing Docker fails the build.
  */
-class PostgresSinkTest {
+class PostgresSinkTest extends AccountingSinkContract {
 
     private static final Attributes ATTRIBUTES = new Attributes(DictionaryLoader.loadBundled());
     private static final AtomicInteger SCHEMAS = new AtomicInteger();
@@ -79,6 +81,11 @@ class PostgresSinkTest {
     private String url() {
         String url = postgres.getJdbcUrl();
         return url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema;
+    }
+
+    @Override
+    protected AccountingSink openSink() throws Exception {
+        return open(Map.of());
     }
 
     private PostgresSink open(Map<String, String> extra) throws Exception {

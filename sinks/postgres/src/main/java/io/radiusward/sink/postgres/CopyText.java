@@ -4,6 +4,7 @@
  */
 package io.radiusward.sink.postgres;
 
+import io.radiusward.export.ByteText;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
@@ -16,41 +17,26 @@ import java.util.UUID;
  *
  * <p>Not thread-safe: one per sink, used on the sink's thread.
  */
-final class CopyText {
+final class CopyText extends ByteText {
 
-    /** A batch larger than this does not keep its buffer: the next one starts small again. */
-    private static final int KEEP_CAPACITY = 4 << 20;
-
-    private static final int INITIAL = 64 * 1024;
-    private static final byte[] HEX = "0123456789abcdef".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] NULL = {'\\', 'N'};
 
-    private byte[] buf = new byte[INITIAL];
-    private int length;
     private boolean first = true;
+
+    CopyText() {
+        super(64 * 1024);
+    }
 
     /** Starts a new batch. */
     CopyText reset() {
-        if (buf.length > KEEP_CAPACITY) {
-            buf = new byte[INITIAL];
-        }
-        length = 0;
+        clear();
         first = true;
         return this;
     }
 
-    /** The bytes written since {@link #reset}: {@code bytes()[0 .. length())}. */
-    byte[] bytes() {
-        return buf;
-    }
-
-    int length() {
-        return length;
-    }
-
     /** The rows as text, for tests. */
     String text() {
-        return new String(buf, 0, length, StandardCharsets.UTF_8);
+        return toString();
     }
 
     /** Ends a row. */
@@ -64,17 +50,6 @@ final class CopyText {
             put((byte) '\t');
         }
         first = false;
-    }
-
-    private void room(int more) {
-        if (length + more > buf.length) {
-            buf = java.util.Arrays.copyOf(buf, Math.max(buf.length * 2, length + more));
-        }
-    }
-
-    private void put(byte b) {
-        room(1);
-        buf[length++] = b;
     }
 
     private void nul() {
@@ -256,30 +231,6 @@ final class CopyText {
         }
     }
 
-    private void digits(long value) {
-        if (value == Long.MIN_VALUE) {
-            for (byte b : Long.toString(value).getBytes(StandardCharsets.US_ASCII)) {
-                put(b);
-            }
-            return;
-        }
-        room(20);
-        if (value < 0) {
-            buf[length++] = '-';
-            value = -value;
-        }
-        int start = length;
-        do {
-            buf[length++] = (byte) ('0' + value % 10);
-            value /= 10;
-        } while (value > 0);
-        for (int a = start, b = length - 1; a < b; a++, b--) {
-            byte t = buf[a];
-            buf[a] = buf[b];
-            buf[b] = t;
-        }
-    }
-
     /** An IPv4 address as a dotted quad, from its unsigned 32-bit value; -1 is NULL. */
     void ipv4(long address) {
         next();
@@ -303,24 +254,7 @@ final class CopyText {
             nul();
             return;
         }
-        room(36);
-        long msb = value.getMostSignificantBits();
-        long lsb = value.getLeastSignificantBits();
-        hex(msb >>> 32, 8);
-        buf[length++] = '-';
-        hex(msb >>> 16, 4);
-        buf[length++] = '-';
-        hex(msb, 4);
-        buf[length++] = '-';
-        hex(lsb >>> 48, 4);
-        buf[length++] = '-';
-        hex(lsb, 12);
-    }
-
-    private void hex(long value, int count) {
-        for (int shift = (count - 1) * 4; shift >= 0; shift -= 4) {
-            buf[length++] = HEX[(int) (value >>> shift) & 0xF];
-        }
+        uuid(value.getMostSignificantBits(), value.getLeastSignificantBits());
     }
 
     /** A UTC timestamp with milliseconds, {@code 2026-12-07T09:30:00.123Z}, which {@code timestamptz} reads. */

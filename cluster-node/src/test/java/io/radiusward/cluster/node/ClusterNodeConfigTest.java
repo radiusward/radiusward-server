@@ -7,6 +7,7 @@ package io.radiusward.cluster.node;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.radiusward.common.ClusterPorts;
 import io.radiusward.common.config.Config;
 import io.radiusward.common.config.ConfigException;
 import java.time.Duration;
@@ -71,8 +72,7 @@ class ClusterNodeConfigTest {
         assertThat(c.host()).isEqualTo("c");
         assertThat(c.port(2, ClusterNodeConfig.ARCHIVE_CONTROL_OFFSET)).isEqualTo(7204);
         assertThat(c.clusterMembers()).startsWith("0,a:7000,a:7001,a:7002,a:7003,a:7004|1,b:7100");
-        assertThat(ClusterNodeConfig.ingressEndpoints(List.of("a", "b", "c"), 7000))
-                .isEqualTo("0=a:7000,1=b:7100,2=c:7200");
+        assertThat(ClusterPorts.ingressEndpoints(List.of("a", "b", "c"), 7000)).isEqualTo("0=a:7000,1=b:7100,2=c:7200");
     }
 
     @Test

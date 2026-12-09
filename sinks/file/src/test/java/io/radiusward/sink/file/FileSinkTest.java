@@ -5,12 +5,12 @@
 package io.radiusward.sink.file;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.radiusward.export.AccountingSink;
+import io.radiusward.export.AccountingSinkContract;
 import io.radiusward.export.Attributes;
 import io.radiusward.export.Batch;
 import io.radiusward.export.ExportEvent;
-import io.radiusward.export.FencedException;
 import io.radiusward.export.SessionSnapshot;
 import io.radiusward.export.SinkContext;
 import io.radiusward.radius.dictionary.DictionaryLoader;
@@ -23,12 +23,19 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-class FileSinkTest {
+class FileSinkTest extends AccountingSinkContract {
 
     private static final Attributes ATTRIBUTES = new Attributes(DictionaryLoader.loadBundled());
 
     @TempDir
     Path dir;
+
+    @Override
+    protected AccountingSink openSink() throws Exception {
+        FileSink sink = new FileSink();
+        sink.open(context("sessions+events"));
+        return sink;
+    }
 
     private SinkContext context(String mode) {
         return new SinkContext("archive", 2, Map.of("dir", dir.toString(), "mode", mode), ATTRIBUTES);
@@ -127,14 +134,5 @@ class FileSinkTest {
         again.close();
         assertThat(lines()).hasSize(2).allSatisfy(l -> assertThat(l).endsWith("}"));
         assertThat(lines()).noneMatch(l -> l.contains("half"));
-    }
-
-    @Test
-    void olderEpochIsFenced() throws Exception {
-        FileSink sink = new FileSink();
-        sink.open(context("sessions"));
-        sink.write(batch(5, 0, 100, 1));
-        assertThatThrownBy(() -> sink.write(batch(4, 100, 200, 2))).isInstanceOf(FencedException.class);
-        sink.close();
     }
 }

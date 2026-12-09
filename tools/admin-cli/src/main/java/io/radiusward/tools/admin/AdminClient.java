@@ -9,6 +9,7 @@ import io.aeron.cluster.client.EgressListener;
 import io.aeron.driver.MediaDriver;
 import io.aeron.driver.ThreadingMode;
 import io.aeron.logbuffer.Header;
+import io.radiusward.common.ClusterPorts;
 import io.radiusward.protocol.MessageHeaderDecoder;
 import io.radiusward.protocol.MessageHeaderEncoder;
 import io.radiusward.protocol.SessionQueryEncoder;
@@ -128,17 +129,7 @@ public final class AdminClient implements AutoCloseable, EgressListener {
         } catch (java.io.IOException e) {
             throw new java.io.UncheckedIOException(e);
         }
-        StringBuilder endpoints = new StringBuilder();
-        for (int i = 0; i < members.size(); i++) {
-            endpoints
-                    .append(i == 0 ? "" : ",")
-                    .append(i)
-                    .append('=')
-                    .append(members.get(i))
-                    .append(':')
-                    .append(basePort + 100 * i);
-        }
-        this.ingressEndpoints = endpoints.toString();
+        this.ingressEndpoints = ClusterPorts.ingressEndpoints(members, basePort);
         this.egressHost = egressHost;
         connect();
     }

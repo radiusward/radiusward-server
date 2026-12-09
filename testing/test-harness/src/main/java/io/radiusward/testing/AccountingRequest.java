@@ -9,7 +9,6 @@ import io.radiusward.server.EventKeys;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import org.agrona.concurrent.UnsafeBuffer;
 
 /**
  * Accounting-Requests for tests, built as {@link AccountingEvent}s and signed with the shared secret: {@code AccountingRequest.of(1, START).session("s-1")
@@ -142,10 +141,7 @@ public final class AccountingRequest {
 
     /** The key of a device's session when the NAS entry tells devices apart by NAS-Identifier. */
     public static long[] sessionKey(String acctSessionId, String nasIdentifier) {
-        EventKeys keys = new EventKeys();
-        UnsafeBuffer id = new UnsafeBuffer(acctSessionId.getBytes(StandardCharsets.US_ASCII));
-        UnsafeBuffer device = new UnsafeBuffer(nasIdentifier.getBytes(StandardCharsets.US_ASCII));
-        keys.compute(LocalCluster.NAS_ID, device, device.capacity(), 0, 0, 0, 0, 0, 0, id, 0, id.capacity());
-        return new long[] {keys.sessionHi(), keys.sessionLo()};
+        java.util.UUID key = EventKeys.sessionKey(LocalCluster.NAS_ID, nasIdentifier, acctSessionId);
+        return new long[] {key.getMostSignificantBits(), key.getLeastSignificantBits()};
     }
 }

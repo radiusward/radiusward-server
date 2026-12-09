@@ -96,6 +96,11 @@ says the type cannot be read back. The Kafka sink's is an example (newest versio
 
 ## Testing
 
-Use the file sink (`sinks/file`) and the PostgreSQL sink (`sinks/postgres`, `PostgresSinkTest`) as references:
-write every batch twice, write an older epoch after a newer one, write sessions out of order, and kill the
-connection mid-batch.
+Extend `AccountingSinkContract` (in `export-api`'s test jar, `<type>test-jar</type>`) and give it `openSink()`, a
+sink on a fresh store for each test. It checks what every sink promises through the sink API alone: a new store has
+no position and a reopened sink resumes from the one it stored, an older epoch is fenced also after a reopen, and the
+same batch twice leaves the position as it was. The file, PostgreSQL and Kafka sinks' tests extend it.
+
+What your sink stored is yours to check. Use the file sink (`sinks/file`) and the PostgreSQL sink (`sinks/postgres`,
+`PostgresSinkTest`) as references: write every batch twice, write an older epoch after a newer one, write sessions out
+of order, and kill the connection mid-batch, then look at the rows.
