@@ -77,6 +77,12 @@ final class TlsClient implements HomeConnection, EngineLoop.Stream {
         return channel != null && channel.isOpen();
     }
 
+    /** Its tasks run on the proxy's thread: the default of {@link EngineLoop.Peer#handshakeTasks}. */
+    @Override
+    public SSLEngine engine() {
+        return engine;
+    }
+
     boolean established() {
         return established && open();
     }
@@ -184,18 +190,6 @@ final class TlsClient implements HomeConnection, EngineLoop.Stream {
         } finally {
             delivering = null;
         }
-    }
-
-    @Override
-    public SSLEngine engine() {
-        return engine;
-    }
-
-    /** Runs the tasks on the proxy's thread. */
-    @Override
-    public boolean handshakeTasks(ByteBuffer in) {
-        SslEngines.runTasks(engine);
-        return true;
     }
 
     @Override

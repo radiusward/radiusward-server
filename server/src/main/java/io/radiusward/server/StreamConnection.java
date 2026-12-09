@@ -135,6 +135,11 @@ final class StreamConnection implements EngineLoop.Stream {
             return false;
         }
         lastActivity = now;
+        return driveAndFlush();
+    }
+
+    /** Drives the engine over what was read, then writes what that produced; {@code false} if the peer closed TLS. */
+    private boolean driveAndFlush() throws IOException {
         netIn.flip();
         boolean open;
         try {
@@ -227,17 +232,7 @@ final class StreamConnection implements EngineLoop.Stream {
     boolean resume(long now) throws IOException {
         tasksPending = false;
         lastActivity = now;
-        netIn.flip();
-        boolean open;
-        try {
-            open = progress();
-        } finally {
-            netIn.compact();
-        }
-        if (open) {
-            flush();
-        }
-        return open;
+        return driveAndFlush();
     }
 
     @Override

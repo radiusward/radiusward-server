@@ -59,6 +59,12 @@ final class HomeDtlsClient implements HomeConnection, EngineLoop.Datagram {
         return channel != null && channel.isOpen();
     }
 
+    /** Its tasks run on the proxy's thread: the default of {@link EngineLoop.Peer#handshakeTasks}. */
+    @Override
+    public SSLEngine engine() {
+        return engine;
+    }
+
     @Override
     public boolean lossy() {
         return true;
@@ -132,18 +138,6 @@ final class HomeDtlsClient implements HomeConnection, EngineLoop.Datagram {
         } finally {
             delivering = null;
         }
-    }
-
-    @Override
-    public SSLEngine engine() {
-        return engine;
-    }
-
-    /** Runs the tasks on the proxy's thread. */
-    @Override
-    public boolean handshakeTasks(ByteBuffer in) {
-        SslEngines.runTasks(engine);
-        return true;
     }
 
     /** A whole RADIUS packet, else discarded as over UDP. */

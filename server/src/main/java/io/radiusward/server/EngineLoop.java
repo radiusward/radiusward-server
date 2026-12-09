@@ -33,10 +33,13 @@ final class EngineLoop {
 
         /**
          * The engine needs its delegated tasks run (certificate checks, OCSP): runs them here and returns {@code true}
-         * to drive on, or hands them to the handshake threads, keeping what is left of {@code in}, and returns
-         * {@code false} to stop until they are done.
+         * to drive on, as the home server clients do; the server's peers hand them to the handshake threads instead,
+         * keeping what is left of {@code in}, and return {@code false} to stop until they are done.
          */
-        boolean handshakeTasks(ByteBuffer in) throws IOException;
+        default boolean handshakeTasks(ByteBuffer in) throws IOException {
+            SslEngines.runTasks(engine());
+            return true;
+        }
 
         /** Encrypts {@code plain}, or the next handshake message for {@link #EMPTY}, and sends or keeps the result. */
         void wrap(ByteBuffer plain) throws IOException;
@@ -72,19 +75,12 @@ final class EngineLoop {
     static boolean unwrap(Stream peer, ByteBuffer in, ByteBuffer plain) throws IOException {
         SSLEngine engine = peer.engine();
         while (peer.open()) {
-            HandshakeStatus hs = engine.getHandshakeStatus();
-            if (hs == HandshakeStatus.NEED_TASK) {
-                if (!peer.handshakeTasks(in)) {
-                    return true;
-                }
-                continue;
-            }
-            if (hs == HandshakeStatus.NEED_WRAP) {
-                peer.wrap(EMPTY);
-                continue;
-            }
-            if (!in.hasRemaining() && hs != HandshakeStatus.NEED_UNWRAP_AGAIN) {
+            int step = handshake(peer, engine, in);
+            if (step == STOP) {
                 return true;
+            }
+            if (step == AGAIN) {
+                continue;
             }
             SSLEngineResult r = engine.unwrap(in, plain);
             switch (r.getStatus()) {
@@ -114,6 +110,26 @@ final class EngineLoop {
         return true;
     }
 
+    private static final int UNWRAP = 0;
+    private static final int AGAIN = 1;
+    private static final int STOP = 2;
+
+    /**
+     * The handshake's part of a loop turn: tasks run or handed off, a handshake message wrapped, or nothing left to
+     * read. {@link #UNWRAP} when the input is to be unwrapped next.
+     */
+    private static int handshake(Peer peer, SSLEngine engine, ByteBuffer in) throws IOException {
+        HandshakeStatus hs = engine.getHandshakeStatus();
+        if (hs == HandshakeStatus.NEED_TASK) {
+            return peer.handshakeTasks(in) ? AGAIN : STOP;
+        }
+        if (hs == HandshakeStatus.NEED_WRAP) {
+            peer.wrap(EMPTY);
+            return AGAIN;
+        }
+        return !in.hasRemaining() && hs != HandshakeStatus.NEED_UNWRAP_AGAIN ? STOP : UNWRAP;
+    }
+
     /** Encrypts all of {@code plain} into a stream's output, or one handshake message for {@link #EMPTY}. */
     static void wrap(Stream peer, ByteBuffer plain) throws IOException {
         SSLEngine engine = peer.engine();
@@ -139,19 +155,12 @@ final class EngineLoop {
     static boolean unwrap(Datagram peer, ByteBuffer in, ByteBuffer plain) throws IOException {
         SSLEngine engine = peer.engine();
         while (peer.open()) {
-            HandshakeStatus hs = engine.getHandshakeStatus();
-            if (hs == HandshakeStatus.NEED_TASK) {
-                if (!peer.handshakeTasks(in)) {
-                    return true;
-                }
-                continue;
-            }
-            if (hs == HandshakeStatus.NEED_WRAP) {
-                peer.wrap(EMPTY);
-                continue;
-            }
-            if (!in.hasRemaining() && hs != HandshakeStatus.NEED_UNWRAP_AGAIN) {
+            int step = handshake(peer, engine, in);
+            if (step == STOP) {
                 return true;
+            }
+            if (step == AGAIN) {
+                continue;
             }
             plain.clear();
             SSLEngineResult r = engine.unwrap(in, plain);
