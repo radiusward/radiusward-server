@@ -26,7 +26,29 @@ public final class EapMsChapV2 {
     private EapMsChapV2() {}
 
     /** A Response as read: the peer's MS-CHAPv2-ID, challenge, NT response and user name. */
-    public record Response(int id, byte[] peerChallenge, byte[] ntResponse, byte[] name) {}
+    public record Response(int id, byte[] peerChallenge, byte[] ntResponse, byte[] name) {
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Response r
+                    && id == r.id
+                    && Arrays.equals(peerChallenge, r.peerChallenge)
+                    && Arrays.equals(ntResponse, r.ntResponse)
+                    && Arrays.equals(name, r.name);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * (31 * (31 * id + Arrays.hashCode(peerChallenge)) + Arrays.hashCode(ntResponse))
+                    + Arrays.hashCode(name);
+        }
+
+        /** Without the challenge and the response, which belong in no log. */
+        @Override
+        public String toString() {
+            return "Response[id=" + id + ", name=" + name.length + " bytes]";
+        }
+    }
 
     /** The Response from its OpCode on. */
     public static byte[] response(int id, byte[] peerChallenge, byte[] ntResponse, byte[] name) {

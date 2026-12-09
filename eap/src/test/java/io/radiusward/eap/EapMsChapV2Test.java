@@ -53,4 +53,18 @@ class EapMsChapV2Test {
         size[4] = 48;
         assertThat(EapMsChapV2.parse(size, 0)).as("another Value-Size").isNull();
     }
+
+    @Test
+    void twoResponsesWithTheSameBytesAreEqualAndTheirTextLeavesTheSecretsOut() {
+        byte[] response =
+                EapMsChapV2.response(3, new byte[16], new byte[24], "bob".getBytes(StandardCharsets.US_ASCII));
+        EapMsChapV2.Response a = EapMsChapV2.parse(response, 0);
+        EapMsChapV2.Response b = EapMsChapV2.parse(response.clone(), 0);
+        assertThat(a).isEqualTo(b).hasSameHashCodeAs(b);
+        assertThat(a)
+                .isNotEqualTo(EapMsChapV2.parse(
+                        EapMsChapV2.response(4, new byte[16], new byte[24], "bob".getBytes(StandardCharsets.US_ASCII)),
+                        0));
+        assertThat(a.toString()).isEqualTo("Response[id=3, name=3 bytes]");
+    }
 }

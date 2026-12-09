@@ -43,4 +43,16 @@ class TeapTlvTest {
                 .as("half a header")
                 .isNull();
     }
+
+    @Test
+    void twoTlvsWithTheSameBytesAreEqual() {
+        byte[] nak = TeapTlv.encode(TeapTlv.MANDATORY | TeapTlv.NAK, new byte[] {1, 2});
+        TeapTlv.Tlv a = TeapTlv.parse(nak).get(0);
+        TeapTlv.Tlv b = TeapTlv.parse(nak.clone()).get(0);
+        assertThat(a).isEqualTo(b).hasSameHashCodeAs(b);
+        assertThat(a)
+                .isNotEqualTo(TeapTlv.parse(TeapTlv.encode(TeapTlv.NAK, new byte[] {1, 2}))
+                        .get(0));
+        assertThat(a.toString()).isEqualTo("Tlv[type=4, mandatory, 2 bytes]");
+    }
 }

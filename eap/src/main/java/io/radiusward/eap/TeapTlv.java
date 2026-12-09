@@ -54,6 +54,22 @@ public final class TeapTlv {
         public boolean mandatory() {
             return (raw & MANDATORY) != 0;
         }
+
+        /** The same TLV: {@code whole} holds the header and the value. */
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Tlv t && java.util.Arrays.equals(whole, t.whole);
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Arrays.hashCode(whole);
+        }
+
+        @Override
+        public String toString() {
+            return "Tlv[type=" + type + (mandatory() ? ", mandatory" : "") + ", " + value.length + " bytes]";
+        }
     }
 
     /**
