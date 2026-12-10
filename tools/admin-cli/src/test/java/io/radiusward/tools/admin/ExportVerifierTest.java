@@ -155,4 +155,42 @@ class ExportVerifierTest {
                 .contains("sessions=5")
                 .contains("lost=3");
     }
+
+    /** TACACS+ records (ADR 0070) the PostgreSQL sink wrote, against a load run's ack log. */
+    @Test
+    void tacacsRecordsInTheDatabase() throws Exception {
+        try (PostgresSink sink = new PostgresSink()) {
+            sink.open(new SinkContext(
+                    "pg-tacacs",
+                    0,
+                    Map.of(
+                            "url",
+                            postgres.getJdbcUrl(),
+                            "user",
+                            postgres.getUsername(),
+                            "password",
+                            postgres.getPassword()),
+                    new Attributes(DictionaryLoader.loadBundled())));
+            sink.write(new Batch("pg-tacacs", 1, 0, 1000, 0, List.of(), List.of(), TacacsExportVerifierTest.records()));
+        }
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        assertThat(AdminMain.run(
+                        new String[] {
+                            "verify-export",
+                            "--jdbc-url",
+                            postgres.getJdbcUrl(),
+                            "--jdbc-user",
+                            postgres.getUsername(),
+                            "--jdbc-password",
+                            postgres.getPassword(),
+                            "--tacacs-ack-log",
+                            TacacsExportVerifierTest.acks(dir).toString(),
+                            "--nas-id",
+                            Integer.toString(TacacsExportVerifierTest.DEVICE)
+                        },
+                        new java.io.PrintStream(out, true, StandardCharsets.UTF_8),
+                        System.err))
+                .isEqualTo(AdminMain.EXIT_FAILED);
+        TacacsExportVerifierTest.assertOutput(out.toString(StandardCharsets.UTF_8), "tacacs_accounting");
+    }
 }

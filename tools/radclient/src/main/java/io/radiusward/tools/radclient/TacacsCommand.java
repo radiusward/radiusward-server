@@ -15,7 +15,8 @@ import java.util.List;
 
 /**
  * {@code radclient tacacs login|author|acct}: one TACACS+ request as a network device sends it (ADR 0070), over TLS
- * 1.3 with {@code --tls-*} (port 300) or plain TACACS+ with {@code --key} (port 49), and the answer printed.
+ * 1.3 with {@code --tls-*} (port 300) or plain TACACS+ with {@code --key} (port 49), and the answer printed;
+ * {@code radclient tacacs load}: accounting tasks under load ({@link TacacsLoad}).
  */
 final class TacacsCommand {
 
@@ -26,17 +27,24 @@ final class TacacsCommand {
     }
 
     int run(Options o) throws IOException {
-        String action = o.positional("login|author|acct");
+        String action = o.positional("login|author|acct|load");
         boolean tls = o.has("tls-ca");
         if (tls == o.has("key")) {
             throw new UsageException("either --key (plain TACACS+) or --tls-ca (TACACS+ over TLS)");
         }
         InetSocketAddress server = o.server(tls ? 300 : 49);
+        Duration timeout = o.duration("timeout", Duration.ofSeconds(5));
+        String port = o.value("port", "tty0");
+        String remoteAddress = o.value("remote-address", "");
+        if (action.equals("load")) {
+            client(o, tls, server).close(); // the TLS settings checked once, before the run
+            return TacacsLoad.run(
+                    o, () -> client(o, tls, server).timeout(timeout).line(port, remoteAddress), out);
+        }
         String user = o.required("user");
         String[] args = o.values("arg").toArray(String[]::new);
         try (TacacsClient client = client(o, tls, server)) {
-            client.timeout(o.duration("timeout", Duration.ofSeconds(5)))
-                    .line(o.value("port", "tty0"), o.value("remote-address", ""));
+            client.timeout(timeout).line(port, remoteAddress);
             TacacsClient.Reply reply = switch (action) {
                 case "login" -> login(o, client, user);
                 case "author" -> client.authorize(user, args);

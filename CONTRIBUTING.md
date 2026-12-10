@@ -117,7 +117,7 @@ Dependabot (`.github/dependabot.yml`) proposes updates of the pinned GitHub Acti
 | `junit` | `radiusward-junit`: `@Radiusward` and `RadiuswardExtension`, an embedded radiusward per test class or test with the server and its clients as parameters |
 | `bom` | `radiusward-bom`: the versions of every published artifact; no parent, so it pins only radiusward's own artifacts |
 | `testing/embedded-consumer` | a developer's Maven project outside the build that uses the published `radiusward-embedded` and `radiusward-junit` (CI's e2e job) |
-| `tools/radclient` | CLI test client (`acct`, `auth`, `replay`, `decode [--fixture]`, `load` with an optional Access-Request mix, `tacacs login\|author\|acct`), executable jar |
+| `tools/radclient` | CLI test client (`acct`, `auth`, `replay`, `decode [--fixture]`, `load` with an optional Access-Request mix, `tacacs login\|author\|acct\|load`), executable jar |
 | `tools/admin-cli` | `AdminClient`; `admin state`, `verify-acks` (acknowledged events vs replicated state), `sinks`, `resync`, `activate-version`, `export-schema`, `verify-export`, `disconnect`, `coa`, `tacacs-check` (a dry run of the TACACS+ rules) |
 | `testing/benchmarks` | JMH, only with `-Pbench` |
 | `testing/coverage` | Aggregate coverage report and module floors, only with `-Pcoverage` |

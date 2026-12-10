@@ -55,6 +55,8 @@ curl -s http://member:9090/metrics | grep radiusward_export_
 radiusward admin verify-export --jdbc-url … --ack-log acks.csv --nas-id 1001 --members m0,m1,m2
 radiusward admin verify-export --config /etc/radiusward/cluster.properties --sink kafka \
     --ack-log acks.csv --nas-id 1001 --members m0,m1,m2       # a plug-in sink, read back through its plug-in
+radiusward admin verify-export --jdbc-url … --tacacs-ack-log tacacs-acks.csv --nas-id 1001
+    # TACACS+ records of radclient tacacs load (--nas-id: the devices' NAS entry): acknowledged ones exported once
 ```
 
 | Situation | What happens | What to do |

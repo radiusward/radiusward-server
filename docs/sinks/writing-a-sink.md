@@ -96,6 +96,8 @@ A provider may also implement `exportedSessions(SinkContext)`: the stored sessio
 seconds), read the way the store's consumers would. `radiusward admin verify-export --config <the members' file>
 --sink <name>` then checks the sink against an acknowledgement log and the replicated state. Without it, the command
 says the type cannot be read back. The Kafka sink's is an example (newest version per session, read committed).
+`tacacsRecords(deviceId, taskId)` reads TACACS+ records back the same way (their types in log order, one per event
+id), for `verify-export --tacacs-ack-log`; its default says the store cannot.
 
 ## Testing
 
