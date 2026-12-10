@@ -21,9 +21,9 @@ import javax.net.ssl.SSLContext;
  * EAP logins as load: {@code rate} logins a second for {@code duration} with the TLS-based methods (EAP-TLS, PEAP,
  * TTLS, TEAP), each a whole exchange of Access-Requests and Access-Challenges until the Accept or Reject. A login takes
  * several round trips, so {@code threads} run them side by side, each with its own client and socket, starting
- * logins at their share of the rate. With {@code resume}, the threads share one TLS context and the server's address,
- * so a device's later logins resume its session (fewer rounds, no key exchange) as roaming devices do; without, every
- * login makes a full handshake.
+ * logins at their share of the rate. With {@code resume}, each thread is one device that roams back: its later logins
+ * resume its own session (fewer rounds, no key exchange), so all but each thread's first do; without, every login
+ * makes a full handshake.
  */
 final class EapLoad {
 
@@ -128,7 +128,7 @@ final class EapLoad {
         for (int i = 0; i < workers.length; i++) {
             InetSocketAddress server =
                     settings.servers().get(i % settings.servers().size());
-            workers[i] = new Worker(server, end, gapNanos, nextStart, counter);
+            workers[i] = new Worker(i, server, end, gapNanos, nextStart, counter);
             threads[i] = new Thread(workers[i], "eap-load-" + i);
             threads[i].setDaemon(true);
             threads[i].start();
@@ -186,8 +186,13 @@ final class EapLoad {
         return result;
     }
 
-    /** The login of number {@code n}: its method and user round-robin. */
-    private EapLogin login(long n, InetSocketAddress server) {
+    /**
+     * The login of number {@code n}: its method and user round-robin. With {@code resume}, the session cache's key is
+     * the server's host and the thread's {@code device} number: the threads share one TLS context, and a JDK client
+     * uses a TLS 1.3 session once (RFC 8446 §C.4), so with one key for all, two threads starting at the same moment
+     * would find one ticket between them and one of them would make a full handshake.
+     */
+    private EapLogin login(long n, InetSocketAddress server, int device) {
         Method method = settings.methods().get((int) (n % settings.methods().size()));
         String user = settings.users()
                 .get((int) ((n / settings.methods().size()) % settings.users().size()));
@@ -198,12 +203,13 @@ final class EapLoad {
             case TEAP -> EapLogin.teap(user, settings.password());
         };
         return settings.resume()
-                ? login.tlsContext(settings.tls(), server.getHostString(), server.getPort())
+                ? login.tlsContext(settings.tls(), server.getHostString(), device + 1)
                 : login.tlsContext(settings.tls(), null, -1);
     }
 
     /** Starts logins at the next free slot of the rate until the end, one at a time. */
     private final class Worker implements Runnable {
+        private final int device;
         private final InetSocketAddress server;
         private final long end;
         private final long gapNanos;
@@ -218,7 +224,14 @@ final class EapLoad {
         long resumed;
         String firstFailure;
 
-        Worker(InetSocketAddress server, long end, long gapNanos, AtomicLong nextStart, AtomicLong counter) {
+        Worker(
+                int device,
+                InetSocketAddress server,
+                long end,
+                long gapNanos,
+                AtomicLong nextStart,
+                AtomicLong counter) {
+            this.device = device;
             this.server = server;
             this.end = end;
             this.gapNanos = gapNanos;
@@ -245,7 +258,7 @@ final class EapLoad {
                     long begun = System.nanoTime();
                     started++;
                     try {
-                        EapResult r = client.eap(login(counter.getAndIncrement(), server));
+                        EapResult r = client.eap(login(counter.getAndIncrement(), server, device));
                         if (r.accepted()) {
                             accepted++;
                         } else if (r.rejected()) {

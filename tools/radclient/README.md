@@ -106,7 +106,7 @@ With TLS-based EAP methods in `--auth-methods` (`eap-tls`, `peap`, `ttls`, `teap
 Accept or Reject, with the published supplicant (`radiusward-client`), PEAP with MS-CHAPv2 inside, TTLS with PAP,
 TEAP with Basic-Password-Auth. `--eap-threads` (default 32) run them side by side, each with its own socket. They trust
 `--tls-ca`; EAP-TLS presents `--tls-cert` and `--tls-key` with the identity `--eap-tls-identity` (default the first
-user). `--eap-resume` shares one TLS session cache, so later logins resume earlier sessions as roaming devices do
+user). `--eap-resume` makes each of the `--eap-threads` a device that roams back: its later logins resume its own session
 (EAP-TLS, PEAP, TTLS and TEAP; PEAP and TTLS then also skip their inner method, TEAP runs it again). The summary line `eap:` counts started,
 accepted, rejected and failed logins, the logins per second, how many resumed a session (a session older than the
 login, as the RADIUS server tells; the round count shows it only for PEAP and TTLS, which also skip their inner method),
