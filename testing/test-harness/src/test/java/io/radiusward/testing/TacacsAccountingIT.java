@@ -74,6 +74,25 @@ class TacacsAccountingIT {
                 .radiusServers(1) // its accounting starts the log the members report their versions on
                 // members report their supported version with their log positions, for the purge
                 .purge(new io.radiusward.cluster.node.LogPurgeConfig(true, false, 128 << 20, Duration.ofSeconds(1)))
+                // and exports them, in the sessions-only mode too: the TACACS+ audit trail (ADR 0070, T7)
+                .export(id -> new io.radiusward.exporter.ExportConfig(
+                        java.util.List.of(new io.radiusward.exporter.SinkConfig(
+                                "audit",
+                                "file",
+                                true,
+                                0,
+                                Duration.ofHours(4).toMillis(),
+                                false,
+                                10,
+                                20,
+                                2000,
+                                Map.of(
+                                        "mode",
+                                        "sessions",
+                                        "dir",
+                                        dir.resolve("export-" + id).toString()))),
+                        null,
+                        null))
                 .start();
         RadiusServer a = server(2);
         RadiusServer b = server(3);
@@ -117,6 +136,16 @@ class TacacsAccountingIT {
                     .as("committed by the new leader")
                     .isTrue();
         }
+        Await.until(
+                Duration.ofSeconds(60),
+                "the three records in the file sink",
+                () -> tacacsLines().size() == 3);
+        java.util.List<String> lines = tacacsLines();
+        assertThat(lines)
+                .extracting(l -> l.replaceAll(".*\"record\":\"([a-z]+)\".*", "$1"))
+                .as("start, watchdog, stop; the duplicates not exported")
+                .containsExactly("start", "watchdog", "stop");
+        assertThat(lines.get(2)).contains("\"user\":\"alice\"").contains("\"task_id\":\"7\"");
         String metrics = a.metrics() + b.metrics();
         assertThat(metrics)
                 .contains("radiusward_server_tacacs_total{server=\"2\",transport=\"plain\",result=\"accounted\"} 3")
@@ -124,6 +153,29 @@ class TacacsAccountingIT {
                         "radiusward_server_tacacs_total{server=\"2\",transport=\"plain\",result=\"accounting_duplicates\"} 1")
                 .contains(
                         "radiusward_server_tacacs_total{server=\"3\",transport=\"plain\",result=\"accounting_duplicates\"} 1");
+    }
+
+    /** The TACACS+ lines the file sinks wrote, from whichever member exported (one holds the lease at a time). */
+    private java.util.List<String> tacacsLines() {
+        java.util.List<String> lines = new java.util.ArrayList<>();
+        for (int member = 0; member < 3; member++) { // only the sinks' directories: Aeron's files come and go
+            Path export = dir.resolve("export-" + member);
+            if (!java.nio.file.Files.isDirectory(export)) {
+                continue;
+            }
+            try (java.util.stream.Stream<Path> files = java.nio.file.Files.list(export)) {
+                for (Path f : files.filter(p -> p.toString().endsWith(".jsonl")).toList()) {
+                    java.nio.file.Files.readAllLines(f).stream()
+                            .filter(l -> l.startsWith("{\"type\":\"tacacs\""))
+                            .forEach(lines::add);
+                }
+            } catch (java.io.IOException | java.io.UncheckedIOException e) {
+                return java.util.List.of(); // asked again until it settles
+            }
+        }
+        lines.sort(java.util.Comparator.comparingLong(
+                l -> Long.parseLong(l.replaceAll(".*\"log_position\":([0-9]+).*", "$1"))));
+        return lines.stream().distinct().toList();
     }
 
     @Test

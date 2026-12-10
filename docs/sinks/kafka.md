@@ -15,6 +15,7 @@ consume many times.
 |---|---|---|---|
 | `radiusward.sessions` | session key | compact | the snapshot of a session after every change |
 | `radiusward.events` | session key; `nas:<nas id>` for Accounting-On/Off | delete (retention) | every exported event, only with `mode = sessions+events` |
+| `radiusward.tacacs` | `device:<device id>:<task_id>`, or `device:<device id>` without a task | delete (retention) | every TACACS+ accounting record, in every mode ([ADR 0070](../adr/0070-tacacs-plus.md)) |
 | `radiusward.checkpoints` | the sink's name | compact, one partition | the sink's position; not for consumers |
 
 The values are the same JSON records the [file sink](../../sinks/file/README.md) writes, one per Kafka record:
@@ -27,7 +28,8 @@ The values are the same JSON records the [file sink](../../sinks/file/README.md)
 ```
 
 Events add `event_id`, `log_position`, `committed_at`, `outcome` and the canonical attribute JSON
-(`attribute_format`, `attributes`). Every record has the headers `radiusward-type` (`session` or `event`) and
+(`attribute_format`, `attributes`). TACACS+ records are `{"type":"tacacs",…}` with the record type, user, port, remote address, `task_id` and every
+argument in order. Every record has the headers `radiusward-type` (`session`, `event` or `tacacs`) and
 `radiusward-version` (a session's `version`, an event's log position); events also have `radiusward-event-id`.
 
 Everything about one session lands in one partition, in the order the cluster committed it.
@@ -81,6 +83,7 @@ sink.stream.bootstrap.servers = kafka-1:9092,kafka-2:9092,kafka-3:9092
 sink.stream.mode = sessions+events                  # default: sessions
 sink.stream.topic.sessions = radiusward.sessions    # the defaults
 sink.stream.topic.events = radiusward.events
+sink.stream.topic.tacacs = radiusward.tacacs
 sink.stream.topic.checkpoints = radiusward.checkpoints
 sink.stream.transactional.id = radiusward-stream    # default: radiusward-<sink>
 sink.stream.transactions = true                     # false: for brokers without transactions, see below

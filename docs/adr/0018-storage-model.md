@@ -36,3 +36,12 @@ The same data has to fit MySQL, SQL Server, Oracle, Db2, Firebird, SQLite, Cassa
   Accounting-On/Off are decided once, by the state machine, not re-implemented per database.
 - Measured catch-up rates per variant: [testing/strategy.md](../testing/strategy.md#export-throughput-phase-3).
 - Rejected for now: `numeric(20,0)` counters (2^63 bytes per session is enough), tenant id, NAS generation.
+
+## Addendum (2026-12-10): TACACS+ accounting records
+TACACS+ accounting records (ADR 0070) are a third kind of exported row, in every storage mode: the only form the
+TACACS+ audit trail has. They follow the event rule, insert if absent, by the record key the RADIUS server hashes from
+the device, the record type and the whole record, so a record a device sends again is stored once even when the
+cluster commits it again later. PostgreSQL keeps them in `tacacs_accounting` (unpartitioned, its primary key the
+record key, deleted after `tacacs.retention`), the file sink as `{"type":"tacacs",…}` lines, the Kafka sink in
+`radiusward.tacacs`.
+

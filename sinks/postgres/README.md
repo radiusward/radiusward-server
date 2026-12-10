@@ -21,6 +21,7 @@ below. In the embedded server, `setting("export.sinks", "pg")` runs it beside th
 | `PostgresSink` | one transaction per batch: `COPY` into staging tables, then `INSERT … ON CONFLICT`, with an epoch-fenced checkpoint ([ADR 0018](../../docs/adr/0018-storage-model.md)) |
 | `accounting_session` | one row per session, open and closed; update only if newer (`projection_version`) |
 | `accounting_event` | the history with `mode = sessions+events`: insert if absent, daily partitions by commit day, dropped after `events.retention` |
+| `tacacs_accounting` | TACACS+ accounting records ([ADR 0070](../../docs/adr/0070-tacacs-plus.md)), every mode: insert if absent by the record key, with `task_id`, `service`, `cmd` and every argument (`text[]`); deleted after `tacacs.retention` |
 | `radacct` view | the radcheck/radreply schema's `radacct` column names over `accounting_session`, read-only (`radacct.view = true`) |
 | `sink_checkpoint`, `quarantine`, `schema_version` | position and epoch per sink; rows that failed on their own; applied migrations with checksums |
 
@@ -31,12 +32,13 @@ One batch, one transaction:
 3. `INSERT … ON CONFLICT DO NOTHING` into `accounting_event`;
 4. `INSERT … ON CONFLICT DO UPDATE … WHERE projection_version <` into `accounting_session` (values a closure does
    not know are kept);
-5. store position and epoch in `sink_checkpoint`; commit.
+5. `INSERT … ON CONFLICT (event_id) DO NOTHING` into `tacacs_accounting`;
+6. store position and epoch in `sink_checkpoint`; commit.
 
 A batch with a data error is written again row by row under savepoints; rows that still fail go to `quarantine`.
 Every hour the sink creates the partitions of today and the next two days, drops expired ones and removes closed sessions past
 `sessions.retention`. The schema is in `src/main/resources/io/radiusward/sink/postgres/migrations` (`V1__init.sql`
-to `V4__server_id.sql`); `radiusward admin export-schema` prints it for DBAs.
+to `V5__tacacs_accounting.sql`); `radiusward admin export-schema` prints it for DBAs.
 
 ## Configuration
 
@@ -59,6 +61,7 @@ sink.pg.radacct.view=true          # radacct view over accounting_session
 | `sink.<name>.schema.manage` | `auto` | `auto` (create and migrate), `validate` (check the version and checksums), `none` |
 | `sink.<name>.events.retention` | `90d` | event partitions older than this are dropped; `0` keeps all |
 | `sink.<name>.sessions.retention` | `0` (keep) | closed sessions older than this are deleted |
+| `sink.<name>.tacacs.retention` | `90d` | TACACS+ records older than this are deleted; `0` keeps all |
 | `sink.<name>.radacct.view` | `false` | create the `radacct` view (not with `schema.manage = none`) |
 | `sink.<name>.connect.timeout.seconds` / `.socket.timeout.seconds` | `5` / `120` | JDBC connect and socket timeouts |
 

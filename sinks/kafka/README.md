@@ -39,6 +39,7 @@ sink.stream.bootstrap.servers = kafka-1:9092,kafka-2:9092,kafka-3:9092
 sink.stream.mode = sessions+events                  # default: sessions
 sink.stream.topic.sessions = radiusward.sessions    # the defaults
 sink.stream.topic.events = radiusward.events
+sink.stream.topic.tacacs = radiusward.tacacs        # TACACS+ accounting records, every mode (ADR 0070)
 sink.stream.topic.checkpoints = radiusward.checkpoints
 sink.stream.transactional.id = radiusward-stream    # default: radiusward-<sink>
 sink.stream.transactions = true                     # false: no transactions, no position of its own

@@ -89,4 +89,8 @@ Choices made while building, within the decisions above; details in the [plan](.
   whole record, so it adds no replicated state and no snapshot chunk. Without a commit in time the device gets ERROR,
   never SUCCESS: the ACK boundary holds, and TACACS+ has an ERROR where RADIUS accounting has only silence. A
   required sink over its lag refuses TACACS+ records as it refuses RADIUS entries (ADR 0017).
+- **Export (T7)**: a `TacacsRecord` list in `Batch`, the old constructor kept so sinks written before compile
+  unchanged; exported in every storage mode, since the record is the only form the audit trail has; insert if absent
+  by the record key (ADR 0018 addendum). PostgreSQL `tacacs_accounting`, file lines, Kafka `radiusward.tacacs`; the
+  RADIUS sink forwards none of them.
 

@@ -90,6 +90,7 @@ public final class KafkaSink implements AccountingSink {
     private boolean transactions;
     private String sessionsTopic;
     private String eventsTopic;
+    private String tacacsTopic;
     private String checkpointsTopic;
     private KafkaProducer<String, byte[]> producer;
     private long position = -1;
@@ -103,6 +104,7 @@ public final class KafkaSink implements AccountingSink {
         transactions = context.bool("transactions", true);
         sessionsTopic = context.setting("topic.sessions", "radiusward.sessions");
         eventsTopic = context.setting("topic.events", "radiusward.events");
+        tacacsTopic = context.setting("topic.tacacs", "radiusward.tacacs");
         checkpointsTopic = context.setting("topic.checkpoints", "radiusward.checkpoints");
         Properties client = clientProperties(context);
         if (context.bool("create.topics", false)) {
@@ -180,6 +182,7 @@ public final class KafkaSink implements AccountingSink {
         if (events) {
             wanted.add(new NewTopic(eventsTopic, partitions, replication));
         }
+        wanted.add(new NewTopic(tacacsTopic, partitions, replication)); // every mode (ADR 0070)
         if (transactions) {
             wanted.add(new NewTopic(checkpointsTopic, Optional.of(1), replication).configs(compact));
         }
@@ -325,8 +328,8 @@ public final class KafkaSink implements AccountingSink {
     }
 
     private List<Future<RecordMetadata>> send(Batch batch) {
-        List<Future<RecordMetadata>> sent =
-                new ArrayList<>(batch.events().size() + batch.sessions().size());
+        List<Future<RecordMetadata>> sent = new ArrayList<>(
+                batch.events().size() + batch.sessions().size() + batch.tacacs().size());
         if (events) {
             for (ExportEvent e : batch.events()) {
                 String key = e.sessionKey() == null
@@ -336,6 +339,14 @@ public final class KafkaSink implements AccountingSink {
                 h.add(EVENT_ID_HEADER, ascii(e.eventId().toString()));
                 sent.add(producer.send(new ProducerRecord<>(eventsTopic, null, key, record(e), h)));
             }
+        }
+        for (io.radiusward.export.TacacsRecord r : batch.tacacs()) { // every mode: the TACACS+ audit trail
+            String task = r.argument("task_id");
+            // a task's records keep their order on one partition; without a task_id, the device's do
+            String key = task == null ? "device:" + r.deviceId() : "device:" + r.deviceId() + ":" + task;
+            RecordHeaders h = headers("tacacs", r.logPosition());
+            h.add(EVENT_ID_HEADER, ascii(r.eventId().toString()));
+            sent.add(producer.send(new ProducerRecord<>(tacacsTopic, null, key, record(r), h)));
         }
         for (SessionSnapshot s : batch.sessions()) {
             sent.add(producer.send(new ProducerRecord<>(
@@ -366,6 +377,11 @@ public final class KafkaSink implements AccountingSink {
     /** An event's record value: written as bytes into the reused buffer, then the array the producer keeps. */
     private byte[] record(ExportEvent e) {
         ExportJson.event(recordBytes.reset(), e, attributes);
+        return recordBytes.toByteArray();
+    }
+
+    private byte[] record(io.radiusward.export.TacacsRecord r) {
+        ExportJson.tacacs(recordBytes.reset(), r);
         return recordBytes.toByteArray();
     }
 

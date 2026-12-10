@@ -108,6 +108,11 @@ public final class FileSink implements AccountingSink {
             ExportJson.session(out, s, attributes);
             out.newline();
         }
+        for (io.radiusward.export.TacacsRecord r :
+                batch.tacacs()) { // in every mode: the TACACS+ audit trail (ADR 0070)
+            ExportJson.tacacs(out, r);
+            out.newline();
+        }
         ByteBuffer bytes = ByteBuffer.wrap(out.bytes(), 0, out.length());
         while (bytes.hasRemaining()) {
             channel.write(bytes);

@@ -3,7 +3,7 @@
 Design: [ADR 0070](../adr/0070-tacacs-plus.md). Protocol: [RFC 8907](https://www.rfc-editor.org/rfc/rfc8907); over TLS 1.3:
 [RFC 9887](https://www.rfc-editor.org/rfc/rfc9887).
 
-Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 (the codec), T3 (the agent), T4 (authentication), T5 (command authorization) and T6 (accounting through the cluster) done, T7 next. Decisions: all three services (D1), a users-file-style rules file
+Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 (the codec), T3 (the agent), T4 (authentication), T5 (command authorization), T6 (accounting through the cluster) and T7a (the export) done, T7b next. Decisions: all three services (D1), a users-file-style rules file
 (D2), TLS 1.3 from the start with plain TACACS+ opt-in per device (D3), before the generic JDBC sink (D4), accounting
 as events (D5), devices in the NAS registry (D6).
 
@@ -20,7 +20,7 @@ Each package is its own branch and pull request, with its tests and docs, merged
 | T4 | authentication, and the TACACS+ client for tests | ✅ |
 | T5 | command authorization: the rules file and its evaluation | ✅ |
 | T6 | accounting through the cluster | ✅ |
-| T7 | export of TACACS+ records to the sinks | |
+| T7 | export of TACACS+ records to the sinks: T7a the export ✅, T7b the load generator and `verify-export` | T7a ✅ |
 | T8 | embedded radiusward and the JUnit extension | |
 | T9 | interop, fault injection, dashboards | |
 | T10 | deployment and documentation | |
@@ -195,6 +195,22 @@ Done. As built:
   Kafka sink: a `radiusward.tacacs` topic.
 - `verify-export` for TACACS+ records against an acknowledgement log (`radclient tacacs load --ack-log`).
 - Tests: each sink's insert-if-absent for the new records, as the sink guide asks.
+
+T7a done (2026-12-10). As built:
+- `export-api`: `TacacsRecord` (its record key as `eventId`, position, commit time, device, server, flags with the record
+  type `start`/`stop`/`watchdog`/`update`, user, port, remote address, privilege and method, the arguments in order)
+  and a `tacacs()` list in `Batch`; the 7-argument constructor stays, so sinks written before compile unchanged.
+  `ExportJson.tacacs` renders `{"type":"tacacs",…}`; the golden file gained the line, the others unchanged.
+- Exported in **every** storage mode (decided 2026-12-10): the record is the only form the TACACS+ audit trail has.
+  The exporter's replica hands each committed record to the batch builder; duplicates and refused ones are not.
+- PostgreSQL `tacacs_accounting` (migration V5): unpartitioned, the record key as primary key, so a record sent again
+  even long after is stored once; `task_id`, `service`, `cmd` and every argument (`text[]`); `tacacs.retention`
+  (`90d`) deletes in batches; a record the database refuses goes to `quarantine`, whose text now drops NUL bytes the
+  database's message may quote (it failed on them, for events too). File sink lines; Kafka `radiusward.tacacs`, keyed
+  by device and `task_id`, header `radiusward-type: tacacs`. The RADIUS sink forwards none of them.
+- `TacacsAccountingIT` exports through a file sink in sessions-only mode: start, watchdog and stop arrive, the
+  duplicates do not.
+- T7b: `radclient tacacs load --ack-log` and `admin verify-export` for TACACS+ records.
 
 ## T8 Embedded radiusward and JUnit
 

@@ -94,6 +94,28 @@ class ExportFormatGoldenTest {
                         1_767_225_590_000L,
                         cisco),
                 ATTRIBUTES));
+        lines.add("# a TACACS+ accounting record (ADR 0070)");
+        lines.add(ExportJson.tacacs(new TacacsRecord(
+                new UUID(3, 3),
+                8192,
+                1_767_225_600_000L,
+                1001,
+                1,
+                TacacsRecord.STOP,
+                "alice",
+                "tty0",
+                "192.0.2.9",
+                15,
+                6,
+                1,
+                1,
+                java.util.List.of(
+                        "task_id=4321",
+                        "stop_time=1767225600",
+                        "elapsed_time=300",
+                        "service=shell",
+                        "cmd=show running-config <cr>",
+                        "timezone*UTC"))));
         String text = String.join("\n", lines) + "\n";
         if (Boolean.getBoolean("golden.update")) {
             Files.writeString(GOLDEN, text, StandardCharsets.UTF_8);

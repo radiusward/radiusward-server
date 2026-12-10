@@ -13,6 +13,7 @@ import io.radiusward.export.SessionSnapshot;
 import io.radiusward.export.SinkContext;
 import io.radiusward.export.SqlMigrations;
 import io.radiusward.export.StorageMode;
+import io.radiusward.export.TacacsRecord;
 import java.io.IOException;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -47,6 +48,8 @@ import org.postgresql.copy.CopyManager;
  *   <li>{@code INSERT … ON CONFLICT DO NOTHING} into {@code accounting_event} (insert if absent);
  *   <li>{@code INSERT … ON CONFLICT DO UPDATE … WHERE projection_version <} into {@code accounting_session}
  *       (update only if newer; values a closure does not know are kept);
+ *   <li>TACACS+ accounting records into {@code tacacs_accounting} in every mode (insert if absent by their record
+ *       key, ADR 0070);
  *   <li>store position and epoch in {@code sink_checkpoint}; commit.
  * </ol>
  *
@@ -54,7 +57,8 @@ import org.postgresql.copy.CopyManager;
  * {@code quarantine}. Settings: {@code url} (required), {@code user}, {@code password}, {@code mode},
  * {@code attributes} ({@code json} | {@code raw} | {@code none}), {@code schema.manage}, {@code events.retention}
  * (default {@code 90d}, {@code 0} keeps everything), {@code sessions.retention} (closed sessions, default
- * {@code 0}: keep), {@code radacct.view} ({@code true} creates a FreeRADIUS-compatible view).
+ * {@code 0}: keep), {@code tacacs.retention} (TACACS+ records, default {@code 90d}, {@code 0} keeps everything),
+ * {@code radacct.view} ({@code true} creates a FreeRADIUS-compatible view).
  */
 public final class PostgresSink implements AccountingSink {
 
@@ -70,6 +74,7 @@ public final class PostgresSink implements AccountingSink {
     private String attributeMode;
     private Duration eventsRetention;
     private Duration sessionsRetention;
+    private Duration tacacsRetention;
     private final Set<LocalDate> partitions = new HashSet<>();
     /** The COPY text of the batch being written, its buffer reused from batch to batch. */
     private final CopyText text = new CopyText();
@@ -89,6 +94,7 @@ public final class PostgresSink implements AccountingSink {
         }
         this.eventsRetention = context.duration("events.retention", "90d", null);
         this.sessionsRetention = context.duration("sessions.retention", "0", null);
+        this.tacacsRetention = context.duration("tacacs.retention", "90d", null);
         Properties props = new Properties();
         if (context.settings().containsKey("user")) {
             props.setProperty("user", context.settings().get("user"));
@@ -149,6 +155,7 @@ public final class PostgresSink implements AccountingSink {
             List<ExportEvent> rows = events ? batch.events() : List.of();
             try {
                 writeRows(rows, batch.sessions());
+                writeTacacs(batch.tacacs());
             } catch (SQLException e) {
                 if (!dataError(e)) {
                     throw e;
@@ -156,6 +163,7 @@ public final class PostgresSink implements AccountingSink {
                 rollback();
                 fence(batch.epoch());
                 writeRowByRow(rows, batch.sessions(), batch.toPosition());
+                writeTacacsRowByRow(batch.tacacs());
             }
             checkpoint(batch);
             connection.commit();
@@ -247,13 +255,66 @@ public final class PostgresSink implements AccountingSink {
         }
     }
 
+    /**
+     * TACACS+ accounting records (ADR 0070), in every storage mode: inserted if absent by their record key, so a record
+     * a device sent again, even long after, is kept once.
+     */
+    private void writeTacacs(List<TacacsRecord> records) throws SQLException {
+        if (records.isEmpty()) {
+            return;
+        }
+        try (PreparedStatement ps = connection.prepareStatement(INSERT_TACACS)) {
+            for (TacacsRecord r : records) {
+                ps.setObject(1, r.eventId());
+                ps.setLong(2, r.logPosition());
+                ps.setTimestamp(3, new java.sql.Timestamp(r.commitTime()));
+                ps.setInt(4, r.deviceId());
+                ps.setInt(5, r.serverId());
+                ps.setString(6, r.type());
+                ps.setShort(7, (short) r.flags());
+                ps.setString(8, emptyAsNull(r.user()));
+                ps.setString(9, emptyAsNull(r.port()));
+                ps.setString(10, emptyAsNull(r.remoteAddress()));
+                ps.setShort(11, (short) r.privilegeLevel());
+                ps.setShort(12, (short) r.authenMethod());
+                ps.setShort(13, (short) r.authenType());
+                ps.setShort(14, (short) r.authenService());
+                ps.setString(15, r.argument("task_id"));
+                ps.setString(16, r.argument("service"));
+                ps.setString(17, r.argument("cmd"));
+                ps.setArray(18, connection.createArrayOf("text", r.arguments().toArray()));
+                ps.addBatch();
+            }
+            ps.executeBatch();
+        }
+    }
+
+    /** After a data error: each TACACS+ record on its own savepoint; failures go to quarantine. */
+    private void writeTacacsRowByRow(List<TacacsRecord> records) throws SQLException {
+        for (TacacsRecord r : records) {
+            Savepoint sp = connection.setSavepoint();
+            try {
+                writeTacacs(List.of(r));
+                connection.releaseSavepoint(sp);
+            } catch (SQLException ex) {
+                connection.rollback(sp);
+                quarantine(r.logPosition(), ex.getMessage(), "tacacs " + r.eventId());
+            }
+        }
+    }
+
+    private static String emptyAsNull(String s) {
+        return s == null || s.isEmpty() ? null : s;
+    }
+
     private void quarantine(long position, String reason, String payload) throws SQLException {
         try (PreparedStatement ps = connection.prepareStatement(
                 "INSERT INTO quarantine (sink, log_position, reason, payload) VALUES (?, ?, ?, ?)")) {
             ps.setString(1, context.name());
             ps.setLong(2, position);
-            ps.setString(3, reason);
-            ps.setString(4, payload);
+            // the database's message may quote the refused value, NUL bytes included, which text cannot hold either
+            ps.setString(3, reason == null ? null : reason.replace('\0', '?'));
+            ps.setString(4, payload.replace('\0', '?'));
             ps.executeUpdate();
         }
     }
@@ -312,6 +373,17 @@ public final class PostgresSink implements AccountingSink {
             if (!eventsRetention.isZero()) {
                 dropPartitionsBefore(day(now - eventsRetention.toMillis()));
             }
+        }
+        if (!tacacsRetention.isZero()) {
+            try (PreparedStatement ps = connection.prepareStatement("""
+                    DELETE FROM tacacs_accounting WHERE event_id IN (
+                        SELECT event_id FROM tacacs_accounting WHERE committed_at < ? LIMIT 10000)""")) {
+                ps.setTimestamp(1, new java.sql.Timestamp(now - tacacsRetention.toMillis()));
+                while (ps.executeUpdate() > 0) {
+                    connection.commit();
+                }
+            }
+            connection.commit();
         }
         if (!sessionsRetention.isZero()) {
             try (PreparedStatement ps = connection.prepareStatement("""
@@ -459,6 +531,13 @@ public final class PostgresSink implements AccountingSink {
             connection = null;
         }
     }
+
+    private static final String INSERT_TACACS = """
+            INSERT INTO tacacs_accounting (event_id, log_position, committed_at, device_id, server_id, record, flags,
+                user_name, port, remote_address, privilege_level, authen_method, authen_type, authen_service, task_id,
+                service, cmd, arguments)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (event_id) DO NOTHING""";
 
     private static final String INSERT_EVENTS = "INSERT INTO accounting_event SELECT * FROM staging_event "
             + "ON CONFLICT (commit_day, event_id) DO NOTHING";

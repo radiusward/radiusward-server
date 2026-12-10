@@ -22,7 +22,9 @@ public final class MySink implements AccountingSink {
 ```
 
 A `Batch` holds the log range (`fromPosition`, `toPosition`], the lease `epoch`, the applied events
-(`ExportEvent`) and at most one `SessionSnapshot` per session. `SinkContext.attributes()` decodes the raw
+(`ExportEvent`), at most one `SessionSnapshot` per session, and the TACACS+ accounting records (`TacacsRecord`,
+[ADR 0070](../adr/0070-tacacs-plus.md)) in every storage mode. A sink written before them compiles unchanged (the
+7-argument `Batch` constructor stays) and simply does not store them; `ExportJson.tacacs(out, record)` renders one. `SinkContext.attributes()` decodes the raw
 attributes: `common(raw)` for typed columns, `json(raw, exclude)` for the canonical JSON. A sink that writes bytes
 (a file, a message, a COPY stream) can use `writeJson(raw, exclude, out)` and `ExportJson.event(out, …)` /
 `session(out, …)` instead: the same JSON as UTF-8 in a `JsonBytes` it reuses, without a string per event
@@ -33,6 +35,7 @@ attributes: `common(raw)` for typed columns, `json(raw, exclude)` for the canoni
 | | Rule | Why |
 |---|---|---|
 | events | **insert if absent** by `eventId` | after a crash or a lease handover the last batch can be written again |
+| TACACS+ records | **insert if absent** by `eventId`, the record key | the same; and a record a device sends again long after is committed again, with the same key |
 | sessions | **update only if newer** by `projectionVersion` | replays and late batches must never move a session back |
 
 `stoppedAt` is when the session ended: its Stop, the NAS's Accounting-On/Off, or for `IDLE_TIMEOUT` (lost Stop) its

@@ -33,6 +33,7 @@ public final class BatchBuilder implements StateMachineReplica.OutcomeListener, 
     private long fromPosition;
     private long lastEventTime;
     private final List<ExportEvent> events = new ArrayList<>();
+    private final List<io.radiusward.export.TacacsRecord> tacacs = new ArrayList<>();
     private final Map<UUID, SessionSnapshot> sessions = new LinkedHashMap<>();
 
     public BatchBuilder(String sink, boolean keepEvents) {
@@ -48,6 +49,65 @@ public final class BatchBuilder implements StateMachineReplica.OutcomeListener, 
         replica.machine().sessionListener(this);
         events.clear();
         sessions.clear();
+        tacacs.clear();
+    }
+
+    /**
+     * A TACACS+ accounting record the cluster committed: kept in every storage mode, since the record is the only form
+     * a TACACS+ audit trail has. Duplicates and records refused for the export lag are not exported, as for events.
+     */
+    @Override
+    public void onTacacs(long position, long timestamp, int result, LogApplier applier) {
+        if (position <= startPosition) {
+            return;
+        }
+        lastEventTime = timestamp;
+        if (result != Outcomes.APPLIED) {
+            return;
+        }
+        io.radiusward.protocol.TacacsAccountingDecoder r = applier.tacacsRecord();
+        String user = text(r.userLength(), (b, n) -> r.getUser(b, 0, n));
+        String port = text(r.portLength(), (b, n) -> r.getPort(b, 0, n));
+        String remote = text(r.remoteAddressLength(), (b, n) -> r.getRemoteAddress(b, 0, n));
+        byte[] raw = new byte[r.argumentsLength()];
+        r.getArguments(raw, 0, raw.length);
+        tacacs.add(new io.radiusward.export.TacacsRecord(
+                new UUID(r.recordKeyHi(), r.recordKeyLo()),
+                position,
+                timestamp,
+                r.deviceId(),
+                r.serverId(),
+                r.flags(),
+                user,
+                port,
+                remote,
+                r.privilegeLevel(),
+                r.authenMethod(),
+                r.authenType(),
+                r.authenService(),
+                arguments(raw)));
+    }
+
+    private interface Reader {
+        void read(byte[] into, int length);
+    }
+
+    private static String text(int length, Reader reader) {
+        byte[] bytes = new byte[length];
+        reader.read(bytes, length);
+        return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    /** The record's arguments as the RADIUS server wrote them: each a length byte, then the argument. */
+    static List<String> arguments(byte[] raw) {
+        List<String> arguments = new ArrayList<>();
+        int at = 0;
+        while (at < raw.length) {
+            int n = Math.min(raw[at] & 0xFF, raw.length - at - 1);
+            arguments.add(new String(raw, at + 1, n, java.nio.charset.StandardCharsets.UTF_8));
+            at += 1 + n;
+        }
+        return arguments;
     }
 
     @Override
@@ -209,9 +269,9 @@ public final class BatchBuilder implements StateMachineReplica.OutcomeListener, 
                 null));
     }
 
-    /** Rows waiting to be written (events plus distinct sessions). */
+    /** Rows waiting to be written (events, distinct sessions and TACACS+ records). */
     public int rows() {
-        return events.size() + sessions.size();
+        return events.size() + sessions.size() + tacacs.size();
     }
 
     /** Whether the replica has read past the last batch (also through entries without rows, e.g. checkpoints). */
@@ -223,10 +283,18 @@ public final class BatchBuilder implements StateMachineReplica.OutcomeListener, 
     public Batch take(long epoch) {
         long to = replica.position();
         Batch batch = new Batch(
-                sink, epoch, fromPosition, to, lastEventTime, List.copyOf(events), List.copyOf(sessions.values()));
+                sink,
+                epoch,
+                fromPosition,
+                to,
+                lastEventTime,
+                List.copyOf(events),
+                List.copyOf(sessions.values()),
+                List.copyOf(tacacs));
         fromPosition = to;
         events.clear();
         sessions.clear();
+        tacacs.clear();
         return batch;
     }
 }

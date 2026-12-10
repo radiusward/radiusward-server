@@ -60,6 +60,7 @@ class KafkaSinkTest extends AccountingSinkContract {
     private String sessions;
     private String events;
     private String checkpoints;
+    private String tacacs;
 
     @BeforeAll
     static void startKafka() {
@@ -84,6 +85,7 @@ class KafkaSinkTest extends AccountingSinkContract {
         sessions = name + ".sessions";
         events = name + ".events";
         checkpoints = name + ".checkpoints";
+        tacacs = name + ".tacacs";
         try (Admin admin =
                 Admin.create(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getBootstrapServers()))) {
             admin.createTopics(List.of(
@@ -91,6 +93,7 @@ class KafkaSinkTest extends AccountingSinkContract {
                                     .configs(Map.of(
                                             TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_COMPACT)),
                             new NewTopic(events, 3, (short) 1),
+                            new NewTopic(tacacs, 3, (short) 1),
                             new NewTopic(checkpoints, 1, (short) 1)
                                     .configs(Map.of(
                                             TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_COMPACT))))
@@ -106,6 +109,7 @@ class KafkaSinkTest extends AccountingSinkContract {
         s.put("topic.sessions", sessions);
         s.put("topic.events", events);
         s.put("topic.checkpoints", checkpoints);
+        s.put("topic.tacacs", tacacs);
         return s;
     }
 
@@ -243,6 +247,63 @@ class KafkaSinkTest extends AccountingSinkContract {
         assertThat(committed(events)).isEmpty();
     }
 
+    /** TACACS+ accounting records (ADR 0070): in every mode, keyed so a task's records keep their order. */
+    @Test
+    void tacacsRecordsGoToTheirTopicInEveryMode() throws Exception {
+        io.radiusward.export.TacacsRecord stop = new io.radiusward.export.TacacsRecord(
+                new java.util.UUID(0x7ac, 1),
+                100,
+                0,
+                1001,
+                1,
+                io.radiusward.export.TacacsRecord.STOP,
+                "alice",
+                "vty0",
+                "",
+                15,
+                6,
+                1,
+                1,
+                List.of("task_id=7", "elapsed_time=60"));
+        io.radiusward.export.TacacsRecord noTask = new io.radiusward.export.TacacsRecord(
+                new java.util.UUID(0x7ac, 2),
+                110,
+                0,
+                1001,
+                1,
+                io.radiusward.export.TacacsRecord.START,
+                "bob",
+                "",
+                "",
+                1,
+                6,
+                1,
+                1,
+                List.of("service=shell"));
+        KafkaSink sink = open("sessions");
+        Batch b = new Batch("k", 1, 0, 120, 0, List.of(), List.of(), List.of(stop, noTask));
+        sink.write(b);
+        sink.write(b); // the same batch again: skipped by the transaction's checkpoint
+        sink.close();
+        List<ConsumerRecord<String, String>> records = committed(tacacs);
+        assertThat(records).extracting(ConsumerRecord::key).containsExactly("device:1001:7", "device:1001");
+        assertThat(records.get(0).value()).startsWith("{\"type\":\"tacacs\",").contains("\"task_id\":\"7\"");
+        assertThat(new String(
+                        records.get(0)
+                                .headers()
+                                .lastHeader(KafkaSink.TYPE_HEADER)
+                                .value(),
+                        java.nio.charset.StandardCharsets.US_ASCII))
+                .isEqualTo("tacacs");
+        assertThat(new String(
+                        records.get(0)
+                                .headers()
+                                .lastHeader(KafkaSink.EVENT_ID_HEADER)
+                                .value(),
+                        java.nio.charset.StandardCharsets.US_ASCII))
+                .isEqualTo(new java.util.UUID(0x7ac, 1).toString());
+    }
+
     @Test
     void theSameBatchTwiceChangesNothing() throws Exception {
         KafkaSink sink = open("sessions+events");
@@ -375,6 +436,7 @@ class KafkaSinkTest extends AccountingSinkContract {
         s.put("topic.sessions", name + ".new.sessions");
         s.put("topic.events", name + ".new.events");
         s.put("topic.checkpoints", name + ".new.checkpoints");
+        s.put("topic.tacacs", name + ".new.tacacs");
         s.put("create.topics", "true");
         s.put("partitions", "2");
         s.put("replication.factor", "1");
@@ -387,13 +449,19 @@ class KafkaSinkTest extends AccountingSinkContract {
 
         try (Admin admin =
                 Admin.create(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getBootstrapServers()))) {
-            var described = admin.describeTopics(
-                            List.of(name + ".new.sessions", name + ".new.events", name + ".new.checkpoints"))
+            var described = admin.describeTopics(List.of(
+                            name + ".new.sessions",
+                            name + ".new.events",
+                            name + ".new.checkpoints",
+                            name + ".new.tacacs"))
                     .allTopicNames()
                     .get();
             assertThat(described.get(name + ".new.sessions").partitions()).hasSize(2);
             assertThat(described.get(name + ".new.events").partitions()).hasSize(2);
             assertThat(described.get(name + ".new.checkpoints").partitions()).hasSize(1);
+            assertThat(described.get(name + ".new.tacacs").partitions())
+                    .as("TACACS+ records, in every mode")
+                    .hasSize(2);
             var configs = admin.describeConfigs(List.of(
                             new ConfigResource(ConfigResource.Type.TOPIC, name + ".new.sessions"),
                             new ConfigResource(ConfigResource.Type.TOPIC, name + ".new.events"),
