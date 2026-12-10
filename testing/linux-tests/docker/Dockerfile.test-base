@@ -13,7 +13,7 @@
 #   scripts/test-images.sh build linux-test-base
 ARG LAZYFS_REF=d93e54a
 
-FROM ubuntu:24.04 AS build
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS build
 ARG LAZYFS_REF
 COPY apt-update.sh /usr/local/bin/apt-update.sh
 RUN apt-update.sh && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
@@ -34,7 +34,7 @@ RUN git clone -q https://github.com/dsrhaslab/lazyfs.git /src/lazyfs \
     && mkdir -p /out/lib && cp -P /src/lazyfs/libs/libpcache/build/*.so* /out/lib/
 
 # the release image's base, so the jar runs on the same runtime
-FROM eclipse-temurin:25-jre-noble
+FROM eclipse-temurin:25-jre-noble@sha256:22979b66470fe2b26bfe2716793388ddcc131cc6965772f1d0383c8154138fdd
 COPY apt-update.sh /usr/local/bin/apt-update.sh
 RUN apt-update.sh && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends fuse3 iptables \
     && rm -rf /var/lib/apt/lists/* \

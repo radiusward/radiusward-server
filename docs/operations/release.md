@@ -97,6 +97,14 @@ credentials: `DOCKER_CONFIG=$(mktemp -d) docker pull ghcr.io/radiusward/radiuswa
 4. Check the workflow, the image (`docker run --rm ghcr.io/radiusward/radiusward-server:0.2.0-rc.1 version`)
    and the release page.
 
+## Java and OS updates
+
+The image's base, `eclipse-temurin:25-jre-noble`, is pinned by digest in `deploy/docker/Dockerfile`: the same commit
+builds the same Java. Dependabot proposes a new digest weekly when Temurin publishes one (a Java 25 patch, an Ubuntu
+update); CI tests it like any change. A published image keeps the Java it was built with, so when such an update fixes
+a vulnerability (Java's quarterly updates come in January, April, July and October), cut a patch release (`X.Y.Z+1`)
+after merging it instead of waiting for the next feature release.
+
 ## Upgrading a cluster
 
 State-machine rules are versioned ([ADR 0005](../adr/0005-log-determinism-versioning.md)); a release may know a newer

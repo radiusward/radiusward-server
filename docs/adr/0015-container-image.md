@@ -9,7 +9,7 @@ deployment, stay small and run without root.
 ## Decision
 - **One image** for all components, `ghcr.io/radiusward/radiusward-server`, entrypoint `radiusward`:
   `cluster-node`, `server`, `radclient`, `admin`, `probe`, `cluster-tool`, `version`.
-- Base `eclipse-temurin:25-jre-noble` (multi-arch, glibc, maintained). The jar is built with JDK 25 for
+- Base `eclipse-temurin:25-jre-noble` (multi-arch, glibc, maintained), pinned by digest and updated by Dependabot ([release.md](../operations/release.md#java-and-os-updates)). The jar is built with JDK 25 for
   bytecode level 25 since Phase 5.8 (ADR 0027); before that it was 21.
 - Runs as **uid/gid 10001** (`radiusward`), no root, no extra capabilities.
 - Layout: `/opt/radiusward/radiusward.jar`, licences next to it; data in the `VOLUME /var/lib/radiusward`;

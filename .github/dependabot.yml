@@ -1,5 +1,7 @@
-# Keeps the workflows' actions and the Maven dependencies and plugins current. Third-party actions are pinned to
-# commit SHAs (a tag can be moved to other code); Dependabot updates the SHA and its version comment together.
+# Keeps the workflows' actions, the Maven dependencies and plugins, and the images' base images current. Third-party
+# actions are pinned to commit SHAs (a tag can be moved to other code); Dependabot updates the SHA and its version
+# comment together. Base images are pinned by digest next to their tag (eclipse-temurin:25-jre-noble@sha256:...), so
+# a build is reproducible and a new Java 25 patch or OS update arrives as a pull request, tested before it is used.
 # Maven updates come weekly in one pull request for minor and patch versions; a major version gets its own, since
 # it may need code changes. CI must pass before merging, as for any change.
 version: 2
@@ -20,3 +22,17 @@ updates:
       maven-minor-and-patch:
         patterns: ["*"]
         update-types: [minor, patch]
+  - package-ecosystem: docker
+    # the image's Java base, and the test images' bases
+    directories:
+      - "/deploy/docker"
+      - "/testing/linux-tests/docker"
+      - "/testing/eapol-test"
+      - "/testing/interop-debs"
+      - "/testing/radsec-client"
+      - "/testing/samba-ad"
+    schedule:
+      interval: weekly
+    groups:
+      base-images:
+        patterns: ["*"]
