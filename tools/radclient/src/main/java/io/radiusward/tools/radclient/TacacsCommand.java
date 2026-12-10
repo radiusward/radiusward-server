@@ -51,7 +51,7 @@ final class TacacsCommand {
     private static TacacsClient client(Options o, boolean tls, InetSocketAddress server) {
         String host = server.getHostString();
         if (!tls) {
-            return TacacsClient.plain(host, server.getPort(), o.value("key"));
+            return TacacsClient.plain(host, server.getPort(), o.required("key"));
         }
         try {
             return TacacsClient.tls(
