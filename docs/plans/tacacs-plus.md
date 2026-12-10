@@ -118,6 +118,10 @@ Done. As built:
 - `enable` is checked against the user `$enab<level>$`, the convention of TACACS+ servers, so no new store format.
 - Change-password and SENDAUTH are answered with FAIL (RFC 8907 §5.4.2); an abort ends the session unanswered (the
   RFC leaves it open); a session reaching sequence number 255 ends (§4.1).
+- Out of scope, decided 2026-12-10: SENDAUTH, which RFC 8907 §10.5.3 says servers should not implement (it hands
+  stored credentials to devices); and change-password, since identity stores only look users up and passwords are
+  changed where they are kept (the directory, the database). Adding it would mean a write operation per store
+  (LDAP/Active Directory first, with the user's old password) and an ADR of its own.
 - `TacacsSessions`: the table moved from T3, with `tacacs.sessions.per.connection`, `tacacs.session.timeout` (a user
   who stops typing) and `tacacs.auth.timeout` (the workers not answering: ERROR); a route names the connection, the
   session and their generations, so a late answer is never taken for the next session.
