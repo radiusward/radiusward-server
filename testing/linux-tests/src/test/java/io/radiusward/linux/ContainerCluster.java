@@ -67,9 +67,28 @@ final class ContainerCluster implements AutoCloseable {
             boolean postgres,
             Map<String, String> nodeEnv,
             boolean systemd,
-            boolean kafka) {
+            boolean kafka,
+            String release) {
         static Options defaults() {
-            return new Options(2, false, 1024, 384, 0, false, Map.of(), false, false);
+            return new Options(2, false, 1024, 384, 0, false, Map.of(), false, false, null);
+        }
+
+        /**
+         * Members and RADIUS servers on a released image ({@code ghcr.io/radiusward/radiusward-server:X.Y.Z}), each
+         * member's data on a named volume, to be replaced one by one with the build under test ({@link #upgrade}).
+         */
+        Options release(String image) {
+            return new Options(
+                    fileSyncLevel,
+                    lazyFs,
+                    nodeMemoryMib,
+                    serverMemoryMib,
+                    dataTmpfsMib,
+                    postgres,
+                    nodeEnv,
+                    systemd,
+                    kafka,
+                    image);
         }
 
         /**
@@ -78,34 +97,88 @@ final class ContainerCluster implements AutoCloseable {
          */
         Options systemd(boolean on) {
             return new Options(
-                    fileSyncLevel, lazyFs, nodeMemoryMib, serverMemoryMib, dataTmpfsMib, postgres, nodeEnv, on, kafka);
+                    fileSyncLevel,
+                    lazyFs,
+                    nodeMemoryMib,
+                    serverMemoryMib,
+                    dataTmpfsMib,
+                    postgres,
+                    nodeEnv,
+                    on,
+                    kafka,
+                    release);
         }
 
         Options fileSyncLevel(int level) {
             return new Options(
-                    level, lazyFs, nodeMemoryMib, serverMemoryMib, dataTmpfsMib, postgres, nodeEnv, systemd, kafka);
+                    level,
+                    lazyFs,
+                    nodeMemoryMib,
+                    serverMemoryMib,
+                    dataTmpfsMib,
+                    postgres,
+                    nodeEnv,
+                    systemd,
+                    kafka,
+                    release);
         }
 
         Options lazyFs(boolean on) {
             return new Options(
-                    fileSyncLevel, on, nodeMemoryMib, serverMemoryMib, dataTmpfsMib, postgres, nodeEnv, systemd, kafka);
+                    fileSyncLevel,
+                    on,
+                    nodeMemoryMib,
+                    serverMemoryMib,
+                    dataTmpfsMib,
+                    postgres,
+                    nodeEnv,
+                    systemd,
+                    kafka,
+                    release);
         }
 
         /** Data directory on a tmpfs of this size (0: the image volume), to run out of disk space. */
         Options dataTmpfsMib(long mib) {
             return new Options(
-                    fileSyncLevel, lazyFs, nodeMemoryMib, serverMemoryMib, mib, postgres, nodeEnv, systemd, kafka);
+                    fileSyncLevel,
+                    lazyFs,
+                    nodeMemoryMib,
+                    serverMemoryMib,
+                    mib,
+                    postgres,
+                    nodeEnv,
+                    systemd,
+                    kafka,
+                    release);
         }
 
         Options memoryMib(long node, long radiusServer) {
             return new Options(
-                    fileSyncLevel, lazyFs, node, radiusServer, dataTmpfsMib, postgres, nodeEnv, systemd, kafka);
+                    fileSyncLevel,
+                    lazyFs,
+                    node,
+                    radiusServer,
+                    dataTmpfsMib,
+                    postgres,
+                    nodeEnv,
+                    systemd,
+                    kafka,
+                    release);
         }
 
         /** PostgreSQL at the compose address with the compose sink {@code pg} enabled on the members. */
         Options postgres(boolean on) {
             return new Options(
-                    fileSyncLevel, lazyFs, nodeMemoryMib, serverMemoryMib, dataTmpfsMib, on, nodeEnv, systemd, kafka);
+                    fileSyncLevel,
+                    lazyFs,
+                    nodeMemoryMib,
+                    serverMemoryMib,
+                    dataTmpfsMib,
+                    on,
+                    nodeEnv,
+                    systemd,
+                    kafka,
+                    release);
         }
 
         /**
@@ -122,7 +195,8 @@ final class ContainerCluster implements AutoCloseable {
                     postgres,
                     nodeEnv,
                     systemd,
-                    on);
+                    on,
+                    release);
         }
 
         /** An extra environment variable for every member, e.g. {@code RADIUSWARD_SINK_PG_MAX_LAG=30s}. */
@@ -138,7 +212,8 @@ final class ContainerCluster implements AutoCloseable {
                     postgres,
                     Map.copyOf(env),
                     systemd,
-                    kafka);
+                    kafka,
+                    release);
         }
     }
 
@@ -154,6 +229,9 @@ final class ContainerCluster implements AutoCloseable {
     private final GenericContainer<?> tools;
     private final GenericContainer<?> postgres;
     private final GenericContainer<?> kafka;
+    /** Each member's data volume, by member id, with {@link Options#release}: it outlives the member's container. */
+    private final Map<Integer, String> volumes = new java.util.HashMap<>();
+
     static final String KAFKA_IP = "172.28.0.60";
     static final Path KAFKA_PLUGIN = Path.of(System.getProperty("radiusward.kafka.plugin", "target/kafka-plugin"));
     static final String POSTGRES_IP = "172.28.0.40";
@@ -223,8 +301,21 @@ final class ContainerCluster implements AutoCloseable {
         if (options.systemd()) {
             return systemdNode(id);
         }
+        return node(id, options.release() != null ? options.release() : TEST_IMAGE);
+    }
+
+    /** A member on {@code image}: the test image (LazyFS), or a plain release image and its data volume. */
+    private GenericContainer<?> node(int id, String image) {
         String ip = "172.28.0.1" + id;
-        GenericContainer<?> c = new GenericContainer<>(DockerImageName.parse(TEST_IMAGE))
+        String volume = options.release() == null
+                ? null
+                : volumes.computeIfAbsent(
+                        id,
+                        k -> docker.createVolumeCmd()
+                                .withName("radiusward-" + testName + "-node-" + k + "-" + System.nanoTime())
+                                .exec()
+                                .getName());
+        GenericContainer<?> c = new GenericContainer<>(DockerImageName.parse(image))
                 .withNetwork(network)
                 .withEnv("RADIUSWARD_PROFILE", "small")
                 .withEnv("RADIUSWARD_CLUSTER_NODE_ID", Integer.toString(id))
@@ -255,6 +346,11 @@ final class ContainerCluster implements AutoCloseable {
                     if (options.dataTmpfsMib() > 0) {
                         cmd.getHostConfig()
                                 .withTmpFs(Map.of("/var/lib/radiusward", "rw,size=" + options.dataTmpfsMib() + "m"));
+                    }
+                    if (volume != null) {
+                        cmd.getHostConfig()
+                                .withBinds(new com.github.dockerjava.api.model.Bind(
+                                        volume, new com.github.dockerjava.api.model.Volume("/var/lib/radiusward")));
                     }
                 });
         if (options.kafka()) {
@@ -291,8 +387,12 @@ final class ContainerCluster implements AutoCloseable {
         if (options.systemd()) {
             return systemdServer(index);
         }
+        return radiusServer(index, options.release() != null ? options.release() : IMAGE);
+    }
+
+    private GenericContainer<?> radiusServer(int index, String image) {
         String ip = "172.28.0.2" + index;
-        return new GenericContainer<>(DockerImageName.parse(IMAGE))
+        return new GenericContainer<>(DockerImageName.parse(image))
                 .withNetwork(network)
                 .withEnv("RADIUSWARD_PROFILE", "small")
                 .withEnv("RADIUSWARD_SERVER_ID", Integer.toString(index + 1))
@@ -614,6 +714,46 @@ final class ContainerCluster implements AutoCloseable {
     }
 
     /** {@code kill -9} of the container's main process. LazyFS dies with it: unsynced writes are gone. */
+    /**
+     * Replaces a member or RADIUS server running {@link Options#release} with the build under test ({@link #IMAGE}), as
+     * an operator upgrades it: stopped with SIGTERM, started on the new image with the same address and, for a member,
+     * the same data volume. Waits until it is ready; its log on the release is kept with the others.
+     */
+    Member upgrade(Member m) {
+        return Reports.step("upgrade " + m.name() + " to " + IMAGE, () -> {
+            saveLog(m, m.name() + "-before-upgrade.log");
+            docker.stopContainerCmd(m.container().getContainerId())
+                    .withTimeout(30)
+                    .exec();
+            m.container().stop();
+            boolean member = nodes.contains(m);
+            List<Member> list = member ? nodes : radiusServers;
+            int index = list.indexOf(m);
+            GenericContainer<?> c = member
+                    ? node(Integer.parseInt(m.name().substring("node-".length())), IMAGE)
+                    : radiusServer(index, IMAGE);
+            c.start();
+            Member upgraded = new Member(m.name(), m.ip(), c);
+            list.set(index, upgraded);
+            awaitReady(List.of(upgraded), Duration.ofSeconds(90));
+            return upgraded;
+        });
+    }
+
+    private Path logDir() {
+        return Path.of(System.getProperty("radiusward.logs.dir", "target/container-logs"))
+                .resolve(testName);
+    }
+
+    private void saveLog(Member m, String file) {
+        try {
+            Files.createDirectories(logDir());
+            Files.writeString(logDir().resolve(file), m.container().getLogs());
+        } catch (IOException | RuntimeException e) {
+            System.err.println("could not save the log of " + m.name() + ": " + e);
+        }
+    }
+
     void kill(Member m) {
         Reports.step("kill -9 " + m.name(), () -> {
             docker.killContainerCmd(m.container().getContainerId())
@@ -902,8 +1042,7 @@ final class ContainerCluster implements AutoCloseable {
     /** Saves every container's log under {@code target/container-logs/<test>/}, then removes everything. */
     @Override
     public void close() {
-        Path dir = Path.of(System.getProperty("radiusward.logs.dir", "target/container-logs"))
-                .resolve(testName);
+        Path dir = logDir();
         savedLogs.add(dir);
         List<Member> all = new ArrayList<>(nodes);
         all.addAll(radiusServers);
@@ -923,6 +1062,13 @@ final class ContainerCluster implements AutoCloseable {
             }
         }
         all.forEach(m -> m.container().stop());
+        for (String volume : volumes.values()) {
+            try {
+                docker.removeVolumeCmd(volume).exec();
+            } catch (RuntimeException e) {
+                System.err.println("could not remove volume " + volume + ": " + e);
+            }
+        }
         tools.stop();
         if (postgres != null) {
             postgres.stop();
