@@ -237,7 +237,7 @@ Users of some realms are authenticated by other RADIUS servers ([ADR 0037](adr/0
 | `proxy.enabled` | `false` | proxy the configured realms |
 | `realm.<id>.name` | `<id>` | the realm (`user@realm`, `REALM\user`), case-insensitive; `*`: every realm no other entry names |
 | `realm.<id>.pool` | — | the pool its users go to |
-| `realm.<id>.strip` | `false` | send the user name without the realm |
+| `realm.<id>.strip` | `false` | send the user name without the realm; not for EAP: the EAP identity inside keeps the realm, and home servers that check it against User-Name refuse the login |
 | `realm.<id>.pre-proxy.remove` | none | standard attributes left out of requests to its home servers ([ADR 0055](adr/0055-proxy-transports-and-rewriting.md)) |
 | `realm.<id>.pre-proxy.add` | none | attributes added to those requests, as items: `Operator-Name = "1example.net", Cisco-AVPair += "x=y"` |
 | `realm.<id>.post-proxy.remove` | none | standard attributes left out of the home servers' answers to the NAS |

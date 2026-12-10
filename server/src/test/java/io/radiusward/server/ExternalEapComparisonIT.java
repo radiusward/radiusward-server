@@ -64,6 +64,11 @@ class ExternalEapComparisonIT {
     static int externalCertificatePort;
     static RadiusServer radiusServer;
     static RadiusServer certificateServer;
+    /**
+     * A RADIUS server proxying the realm {@code partner.example} to the external server, the realm kept: a home server
+     * refuses EAP whose User-Name differs from the EAP identity, so EAP is proxied unstripped, as roaming does.
+     */
+    static RadiusServer proxyServer;
 
     /** What a profile must end with on both servers. */
     enum Outcome {
@@ -121,6 +126,7 @@ class ExternalEapComparisonIT {
         radiusServer = launch(settings, "default");
         settings.put("auth.eap.peap.client.certificate", "true");
         certificateServer = launch(settings, "certificate");
+        proxyServer = launchProxy(users);
 
         peer = new GenericContainer<>(TestImages.image("eapol-test"))
                 .withExtraHost("host.docker.internal", "host-gateway");
@@ -128,6 +134,26 @@ class ExternalEapComparisonIT {
         copy(pki.caPem, "ca.pem");
         copy(laptopPem, "laptop.pem");
         copy(laptopKey, "laptop.key");
+    }
+
+    private static RadiusServer launchProxy(Path users) {
+        Config config = Config.of(Map.ofEntries(
+                Map.entry("auth.stores", "local"),
+                Map.entry("auth.store.local.type", "file"),
+                Map.entry("auth.store.local.path", users.toString()),
+                Map.entry("auth.plugins.dir", dir.resolve("no-plugins").toString()),
+                Map.entry("proxy.enabled", "true"),
+                Map.entry("home.external.address", "127.0.0.1:" + externalPort),
+                Map.entry("home.external.secret", SECRET),
+                Map.entry("pool.partner.servers", "external"),
+                Map.entry("realm.partner.name", "partner.example"),
+                Map.entry("realm.partner.pool", "partner")));
+        AuthConfig auth = new AuthConfig(true, 0, 2, 256, 4096, Duration.ofSeconds(10));
+        return RadiusServer.builder(serverConfig("proxy"), nas())
+                .auth(auth)
+                .handlerFactory(RadiusServer.storeHandler(config, auth))
+                .proxy(ProxyConfig.from(config))
+                .start();
     }
 
     private static RadiusServer launch(Map<String, String> settings, String name) {
@@ -276,7 +302,7 @@ class ExternalEapComparisonIT {
         if (peer != null) {
             peer.stop();
         }
-        for (RadiusServer g : new RadiusServer[] {radiusServer, certificateServer}) {
+        for (RadiusServer g : new RadiusServer[] {radiusServer, certificateServer, proxyServer}) {
             if (g != null) {
                 g.close();
             }
@@ -443,6 +469,50 @@ class ExternalEapComparisonIT {
             }
         }
         assertThat(differences).as("see " + LOGS).isEmpty();
+    }
+
+    /**
+     * A whole EAP login proxied to an independent home server, as a roaming user's (eduroam-style): the realm in the
+     * outer identity sends every round to the external server, which runs the TLS session; the proxy re-encrypts the
+     * MS-MPPE keys of the Accept for the NAS, and {@code eapol_test} finds them equal to its own MSK, twice per run
+     * (the second login resumes at home).
+     */
+    @Test
+    void aWholeEapLoginThroughTheProxyKeepsItsKeys() throws Exception {
+        List<Profile> profiles = List.of(
+                new Profile("peap-tls12", Outcome.ACCEPTED, roaming(peap(TLS12, "auth=MSCHAPV2", "Alice-Passw0rd!"))),
+                new Profile("peap-tls13", Outcome.ACCEPTED, roaming(peap(TLS13, "auth=MSCHAPV2", "Alice-Passw0rd!"))),
+                new Profile("tls-tls12", Outcome.ACCEPTED, roaming(tls(TLS12))),
+                new Profile("tls-tls13", Outcome.ACCEPTED, roaming(tls(TLS13))),
+                new Profile("peap-wrong", Outcome.REJECTED, roaming(peap(TLS12, "auth=MSCHAPV2", "wrong"))));
+        List<String> differences = new java.util.ArrayList<>();
+        for (Profile p : profiles) {
+            Container.ExecResult result = run("proxied-" + p.name(), p.network(), proxyServer.authPort());
+            check(p, "through the proxy", result, differences);
+            if (p.outcome() == Outcome.ACCEPTED) {
+                assertThat(result.getStdout())
+                        .as(p.name() + ": the proxied keys equal the peer's MSK, both logins")
+                        .contains("MPPE keys OK: 2  mismatch: 0");
+            }
+        }
+        assertThat(differences).as("logs in " + LOGS).isEmpty();
+        assertThat(proxyServer.metrics())
+                .as("decided at home, every round through the proxy")
+                .containsPattern("radiusward_server_proxy_requests_total\\{server=\"\\d+\",home=\"external\","
+                        + "result=\"accepted\"\\} [1-9]")
+                .containsPattern("radiusward_server_proxy_requests_total\\{server=\"\\d+\",home=\"external\","
+                        + "result=\"challenged\"\\} [1-9]");
+    }
+
+    /**
+     * The profile with the realm in its outer identity: a tunnel's anonymous one (the inner {@code alice} stays as the
+     * home server knows it), or EAP-TLS's only one.
+     */
+    private static String roaming(String network) {
+        return network.contains("anonymous_identity=")
+                ? network.replace(
+                        "anonymous_identity=\"anonymous\"", "anonymous_identity=\"anonymous@partner.example\"")
+                : network.replace("identity=\"alice\"\n", "identity=\"alice@partner.example\"\n");
     }
 
     @Test
