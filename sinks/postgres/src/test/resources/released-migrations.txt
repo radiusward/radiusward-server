@@ -1,0 +1,5 @@
+# Every migration a release shipped, in order, with its SHA-256: never change one of these.
+V1__init.sql 692b0ba86933aa8cff85b8d36d508554149191051cb3efc54867d7f8f345a214
+V2__nas_device.sql f3ceab098ba0bd37a2cfd5f70d383da001e7adda63ce75cc16aed3c30f66274c
+V3__acct_multi_session_id.sql 58bdeb318adc0eb5bbce65f9ee7209e007a962128590f9e6d5b25a23d6c91e69
+V4__server_id.sql 2c63233da10a4d8358e29520f82ae0d48f4e9cc2fa84b3c05c2b15067934e6f6
