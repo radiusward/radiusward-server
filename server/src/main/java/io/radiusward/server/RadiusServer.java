@@ -44,6 +44,7 @@ public final class RadiusServer implements AutoCloseable {
     }
 
     private final RadsecAgent radsecAgent;
+    private final TacacsAgent tacacsAgent;
     private final DynamicAuthorization dynamicAuthorization;
     private final CoaService coaService;
     private final CoaApi coaApi;
@@ -75,7 +76,8 @@ public final class RadiusServer implements AutoCloseable {
             CoaService coaService,
             StoreSweep sweep,
             CoaApi coaApi,
-            CoaRelay coaRelay) {}
+            CoaRelay coaRelay,
+            TacacsAgent tacacsAgent) {}
 
     RadiusServer(Parts p) {
         this.config = p.config();
@@ -88,6 +90,7 @@ public final class RadiusServer implements AutoCloseable {
         this.runners = p.runners().toArray(AgentRunner[]::new);
         this.reservations = p.reservations();
         this.radsecAgent = p.radsecAgent();
+        this.tacacsAgent = p.tacacsAgent();
         this.workers = java.util.List.copyOf(p.workers());
         this.registry = p.registry();
         this.dictionary = p.dictionary();
@@ -118,6 +121,7 @@ public final class RadiusServer implements AutoCloseable {
         private AuthConfig auth = AuthConfig.DISABLED;
         private java.util.function.Function<Dictionary, AccessHandler> handlerFactory = dictionary -> null;
         private RadsecConfig radsec = RadsecConfig.DISABLED;
+        private TacacsConfig tacacs = TacacsConfig.DISABLED;
         private CoaConfig coa = CoaConfig.DISABLED;
         private ProxyConfig proxy = ProxyConfig.DISABLED;
 
@@ -153,6 +157,12 @@ public final class RadiusServer implements AutoCloseable {
             return this;
         }
 
+        /** TACACS+ (ADR 0070) when {@code tacacs} is enabled. */
+        public Builder tacacs(TacacsConfig tacacs) {
+            this.tacacs = tacacs;
+            return this;
+        }
+
         /** Sends CoA and Disconnect-Requests when enabled (ADR 0036). */
         public Builder coa(CoaConfig coa) {
             this.coa = coa;
@@ -166,7 +176,7 @@ public final class RadiusServer implements AutoCloseable {
         }
 
         public RadiusServer start() {
-            return ServerAssembly.start(config, registry, auth, handlerFactory, radsec, coa, proxy);
+            return ServerAssembly.start(config, registry, auth, handlerFactory, radsec, coa, proxy, tacacs);
         }
     }
 
@@ -188,6 +198,7 @@ public final class RadiusServer implements AutoCloseable {
                 .auth(auth)
                 .handlerFactory(auth.enabled() ? storeHandler(config, auth, plugins) : dictionary -> null)
                 .radsec(RadsecConfig.from(config, serverConfig.listenHost()))
+                .tacacs(TacacsConfig.from(config, serverConfig.listenHost()))
                 .coa(CoaConfig.from(config))
                 .proxy(ProxyConfig.from(config))
                 .start();
@@ -277,6 +288,19 @@ public final class RadiusServer implements AutoCloseable {
         }
         awaitBound(() -> radsecAgent.bound());
         return radsecAgent.localDtlsPort();
+    }
+
+    /** The TACACS+ port actually bound, over TLS or plain, -1 without it; waits briefly for the bind. */
+    public int tacacsPort(boolean tls) {
+        if (tacacsAgent == null) {
+            return -1;
+        }
+        awaitBound(() -> tacacsAgent.bound());
+        return tacacsAgent.localPort(tls);
+    }
+
+    TacacsAgent tacacsAgent() {
+        return tacacsAgent;
     }
 
     /** The CoA relay's port, -1 without it (ADR 0043). */
@@ -418,6 +442,9 @@ public final class RadiusServer implements AutoCloseable {
         if (radsecAgent != null && !radsecAgent.bound()) {
             return Health.down("RadSec socket not bound");
         }
+        if (tacacsAgent != null && !tacacsAgent.bound()) {
+            return Health.down("TACACS+ socket not bound");
+        }
         if (!stats.connected()) {
             return Health.down("not connected to the cluster");
         }
@@ -477,6 +504,9 @@ public final class RadiusServer implements AutoCloseable {
         if (radsecAgent != null) {
             radsecAgent.writeMetrics(w, id);
         }
+        if (tacacsAgent != null) {
+            tacacsAgent.writeMetrics(w, id);
+        }
         if (dynamicAuthorization != null) {
             dynamicAuthorization.writeMetrics(w, id);
             coaService.writeMetrics(w, id);
@@ -513,6 +543,9 @@ public final class RadiusServer implements AutoCloseable {
         }
         if (radsecAgent != null && radsecAgent.credentials() != null) {
             credentials.put("radsec", radsecAgent.credentials());
+        }
+        if (tacacsAgent != null && tacacsAgent.credentials() != null) {
+            credentials.put("tacacs", tacacsAgent.credentials());
         }
         if (credentials.isEmpty()) {
             return;

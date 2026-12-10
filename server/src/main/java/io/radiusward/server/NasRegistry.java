@@ -34,9 +34,9 @@ import org.agrona.collections.Int2ObjectHashMap;
  * nas.core.access.message-authenticator = required   # on Access-Requests (default required: BlastRADIUS)
  * </pre>
  *
- * An entry without {@code address} but with {@code radsec = true} and {@code radsec.identity} (or {@code dtls = true}
- * and {@code dtls.identity}) is identified by its RadSec or DTLS client certificate alone (NAT, changing addresses);
- * it is kept out of the address lookup.
+ * An entry without {@code address} but with {@code radsec = true} and {@code radsec.identity} (or the same for
+ * {@code dtls} or {@code tacacs}) is identified by its RadSec, DTLS or TACACS+ client certificate alone (NAT, changing
+ * addresses); it is kept out of the address lookup.
  */
 public final class NasRegistry {
 

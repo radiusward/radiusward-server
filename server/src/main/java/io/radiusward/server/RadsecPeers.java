@@ -58,48 +58,70 @@ final class RadsecPeers {
             String transport,
             EnumCounters<RadsecAgent.Counter> counters)
             throws Refused {
+        int index = bind(
+                registry, engine, remote, indexes, name -> clients.get(name).identity(), byCertificate, transport);
+        if (index < 0) {
+            counters.increment(Counter.NAS_REFUSED);
+            throw new Refused();
+        }
+        return index;
+    }
+
+    /**
+     * The index of the entry a TLS peer belongs to, for any transport that binds peers to NAS entries by address and
+     * certificate (RadSec, DTLS, TACACS+): the entry of its address if {@code indexes} allows it (and its certificate
+     * carries the entry's identity, if one is set), else a certificate-only entry its certificate names.
+     *
+     * @param identityOf the identity an allowed entry's certificate must carry, by entry name; {@code null}: any
+     * @return the entry's index in {@code indexes}; -1 when refused, the reason logged
+     */
+    static int bind(
+            NasRegistry registry,
+            SSLEngine engine,
+            InetSocketAddress remote,
+            Map<String, Integer> indexes,
+            java.util.function.Function<String, String> identityOf,
+            List<NasClient> byCertificate,
+            String transport) {
         X509Certificate certificate = peerCertificate(engine);
         NasClient nas = registry.lookup(remote.getAddress());
         Integer index = nas == null ? null : indexes.get(nas.name());
-        RadsecConfig.Client client = index == null ? null : clients.get(nas.name());
-        if (client == null && certificate != null) { // no entry for the address allows it: by certificate alone
+        if (index == null && certificate != null) { // no entry for the address allows it: by certificate alone
             for (NasClient candidate : byCertificate) {
-                if (CertificateIdentity.matches(
-                        certificate, clients.get(candidate.name()).identity())) {
+                if (CertificateIdentity.matches(certificate, identityOf.apply(candidate.name()))) {
                     nas = candidate;
                     index = indexes.get(candidate.name());
-                    client = clients.get(candidate.name());
                     break;
                 }
             }
         }
+        String identity = index == null ? null : identityOf.apply(nas.name());
         if (certificate == null
-                || client == null
-                || (client.identity() != null && !CertificateIdentity.matches(certificate, client.identity()))) {
-            counters.increment(Counter.NAS_REFUSED);
+                || index == null
+                || (identity != null && !CertificateIdentity.matches(certificate, identity))) {
             LOG.info(
                     "{} connection from {} refused: {}",
                     transport,
                     remote,
-                    refusal(nas, client, certificate, transport));
-            throw new Refused();
+                    refusal(nas, index != null, identity, certificate, transport));
+            return -1;
         }
         LOG.info("{} connection from {} for NAS {}", transport, remote, nas.name());
         return index;
     }
 
     private static String refusal(
-            NasClient nas, RadsecConfig.Client client, X509Certificate certificate, String transport) {
+            NasClient nas, boolean allowed, String identity, X509Certificate certificate, String transport) {
         if (nas == null) {
             return "no NAS entry for the address";
         }
-        if (client == null) {
+        if (!allowed) {
             return "NAS entry " + nas.name() + " does not allow " + transport;
         }
         if (certificate == null) {
             return "no client certificate";
         }
-        return "certificate " + certificate.getSubjectX500Principal() + " does not name " + client.identity();
+        return "certificate " + certificate.getSubjectX500Principal() + " does not name " + identity;
     }
 
     private static X509Certificate peerCertificate(SSLEngine engine) {

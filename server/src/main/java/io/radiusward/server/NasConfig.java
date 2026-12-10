@@ -32,10 +32,15 @@ final class NasConfig {
             String prefix = "nas." + name + ".";
             String address = config.string(prefix + "address", "").trim();
             boolean byCertificate = address.isEmpty();
-            if (byCertificate && !byCertificate(config, prefix, "radsec") && !byCertificate(config, prefix, "dtls")) {
-                throw new ConfigException(prefix + "address: required, unless the entry is identified by its RadSec"
-                        + " or DTLS certificate (" + prefix + "radsec = true and " + prefix + "radsec.identity, or "
-                        + prefix + "dtls = true and " + prefix + "dtls.identity)");
+            if (byCertificate
+                    && !byCertificate(config, prefix, "radsec")
+                    && !byCertificate(config, prefix, "dtls")
+                    && !byCertificate(config, prefix, "tacacs")) {
+                throw new ConfigException(prefix + "address: required, unless the entry is identified by its RadSec,"
+                        + " DTLS or TACACS+ certificate (" + prefix + "radsec = true and " + prefix
+                        + "radsec.identity, "
+                        + prefix + "dtls = true and " + prefix + "dtls.identity, or " + prefix + "tacacs = true and "
+                        + prefix + "tacacs.identity)");
             }
             int slash = address.indexOf('/');
             String host = slash < 0 ? address : address.substring(0, slash);

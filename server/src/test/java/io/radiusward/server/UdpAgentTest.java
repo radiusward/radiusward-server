@@ -72,6 +72,11 @@ class UdpAgentTest {
     private DatagramChannel client;
 
     static ServerConfig config(Duration delay, int pendingCapacity) {
+        return config(delay, pendingCapacity, "/tmp/unused");
+    }
+
+    /** With a media driver directory of the test's own, for a test that starts a whole RADIUS server. */
+    static ServerConfig config(Duration delay, int pendingCapacity, String aeronDir) {
         return new ServerConfig(
                 1,
                 "127.0.0.1",
@@ -87,7 +92,7 @@ class UdpAgentTest {
                 Duration.ofSeconds(30),
                 false,
                 Profile.SMALL.idleStrategyName(),
-                "/tmp/unused",
+                aeronDir,
                 null,
                 delay);
     }

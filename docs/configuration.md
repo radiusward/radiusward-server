@@ -200,6 +200,52 @@ nas.ap-cloud.dtls          = true
 nas.ap-cloud.dtls.identity = controller.ap-cloud.example
 ```
 
+## TACACS+ (server)
+
+TACACS+ for device administration ([ADR 0070](adr/0070-tacacs-plus.md), being built: [plan](plans/tacacs-plus.md)).
+A device is a NAS entry that allows it: over TLS 1.3 (RFC 9887) with a client certificate, or over plain TACACS+
+(RFC 8907) with a shared key, which only obfuscates the body and is meant for a protected management network. Each
+listener opens only when some device uses it. Until authentication, authorization and accounting are decided (the
+plan's next steps), every request is answered with its service's ERROR status.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `tacacs.enabled` | `false` | accept TACACS+ connections on `server.listen.host` |
+| `tacacs.tls.port` | `300` | TCP port of TACACS+ over TLS (RFC 9887) |
+| `tacacs.plain.port` | `49` | TCP port of plain TACACS+ |
+| `tacacs.tls.certificate` / `tacacs.tls.key` | — | the server's certificate chain and unencrypted PKCS#8 key, PEM; needed when a device uses TLS |
+| `tacacs.tls.ca` | — | CAs (PEM) that device certificates must chain to; required when a device uses TLS |
+| `tacacs.tls.revocation`, `tacacs.tls.crl`, `tacacs.tls.ocsp.url`, `tacacs.tls.ocsp.timeout`, `tacacs.tls.revocation.soft.fail`, `tacacs.tls.reload` | as `auth.eap.tls.*` | revocation of device certificates and reload of the files, as for EAP and RadSec |
+| `tacacs.tls.session.timeout` | `1h` | how long a TLS session may be resumed on reconnect |
+| `tacacs.connections` | `256` | connections at once; more are closed right after accepting |
+| `tacacs.connections.per.device` | `16` | connections one device may hold at once; more are closed (over TLS once the device is known from its certificate) |
+| `tacacs.max.body` | `64k` | the longest packet body accepted, from `1k` to `16m`; a longer one closes the connection |
+| `tacacs.single.connect` | `true` | a device that asks for single-connection mode (RFC 8907 §4.3) may carry session after session on one connection; otherwise each connection is closed after its session |
+| `tacacs.handshake.timeout` | `10s` | a TLS connection that has not finished its handshake by then is closed |
+| `tacacs.handshake.threads` | `2` | threads that run the TLS handshakes' certificate checks and OCSP queries, off the TACACS+ thread |
+| `tacacs.idle.timeout` | `10m` | close a connection without traffic for this long (`0s`: never) |
+| `nas.<name>.tacacs` | `false` | this NAS entry may connect over TLS |
+| `nas.<name>.tacacs.identity` | — | a name its client certificate must carry (common name, DNS, e-mail or UPN); unset: any certificate of `tacacs.tls.ca` |
+| `nas.<name>.tacacs.key` | — | the shared key of plain TACACS+; set, the entry may connect over plain TACACS+ from its address |
+| `nas.<name>.address` omitted | | with `tacacs = true` and `tacacs.identity`: the device is identified by its certificate alone, as for RadSec |
+
+Ports 300 and 49 are below 1024: on Linux the RADIUS server needs `CAP_NET_BIND_SERVICE` for them, or other ports
+that a load balancer or a NAT rule maps them to.
+
+```properties
+tacacs.enabled         = true
+tacacs.tls.certificate = /etc/radiusward/tls/tacacs.pem
+tacacs.tls.key         = /etc/radiusward/tls/tacacs.key
+tacacs.tls.ca          = /etc/radiusward/tls/device-ca.pem
+nas.core-sw-1.address         = 10.20.0.11
+nas.core-sw-1.secret          = ${env:CORE_SW_1_SECRET}   # RADIUS, as for every NAS entry
+nas.core-sw-1.tacacs          = true
+nas.core-sw-1.tacacs.identity = core-sw-1.mgmt.example
+nas.lab-router.address    = 10.99.0.5
+nas.lab-router.secret     = ${env:LAB_SECRET}
+nas.lab-router.tacacs.key = ${env:LAB_TACACS_KEY}
+```
+
 ## CoA and Disconnect (server)
 
 The RADIUS server changes or ends sessions on their NAS (RFC 5176, [ADR 0036](adr/0036-coa-and-session-identity.md)).

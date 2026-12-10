@@ -45,7 +45,8 @@ final class ServerAssembly {
             java.util.function.Function<Dictionary, AccessHandler> handlerFactory,
             RadsecConfig radsec,
             CoaConfig coa,
-            ProxyConfig proxy) {
+            ProxyConfig proxy,
+            TacacsConfig tacacs) {
         if (proxy.enabled() && !auth.enabled()) {
             throw new IllegalArgumentException("proxy.enabled needs server.auth.enabled");
         }
@@ -144,6 +145,11 @@ final class ServerAssembly {
                         radsec, registry, link, radsecIndex, dtlsIndex, tcpIndex, auth.enabled(), System::nanoTime);
                 socketAgents.add(radsecAgent);
             }
+            TacacsAgent tacacsAgent = null;
+            if (tacacs.enabled()) {
+                tacacsAgent = new TacacsAgent(tacacs, registry, System::nanoTime);
+                socketAgents.add(tacacsAgent);
+            }
             ClusterQueries queries = null;
             DynamicAuthorization dynamic = null;
             if (coa.enabled()) {
@@ -215,7 +221,8 @@ final class ServerAssembly {
                         coaService,
                         sweep,
                         coaApi,
-                        coaRelay));
+                        coaRelay,
+                        tacacsAgent));
                 LOG.info(
                         "RADIUS server {} started: {} NAS, cluster {}, {} threads",
                         config.serverId(),
