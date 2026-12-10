@@ -19,10 +19,15 @@ public final class Obfuscation {
 
     private static final int BLOCK = 16;
 
+    // kept, not made local (S9428): a digest per packet would allocate on the hot path
+    @SuppressWarnings("java:S9428")
     private final MessageDigest md5;
-    private final byte[] prefix = new byte[6]; // session id, then version and sequence number after the key
-    private final byte[] block = new byte[BLOCK];
 
+    private final byte[] prefix = new byte[6]; // session id, then version and sequence number after the key
+    private final byte[] pad = new byte[BLOCK];
+
+    // MD5 is what RFC 8907 §4.5 defines the pad with, not a choice of hash; TLS (RFC 9887) is the secure transport
+    @SuppressWarnings("java:S4790")
     public Obfuscation() {
         try {
             md5 = MessageDigest.getInstance("MD5");
@@ -69,17 +74,17 @@ public final class Obfuscation {
             md5.update(key, 0, key.length);
             md5.update(prefix, 4, 2);
             if (done > 0) {
-                md5.update(block, 0, BLOCK);
+                md5.update(pad, 0, BLOCK);
             }
             try {
-                md5.digest(block, 0, BLOCK);
+                md5.digest(pad, 0, BLOCK);
             } catch (DigestException e) {
                 throw new IllegalStateException(e); // a 16-byte buffer for MD5 cannot be too small
             }
             int n = Math.min(BLOCK, bodyLength - done);
             for (int i = 0; i < n; i++) {
                 int at = bodyOffset + done + i;
-                buffer.putByte(at, (byte) (buffer.getByte(at) ^ block[i]));
+                buffer.putByte(at, (byte) (buffer.getByte(at) ^ pad[i]));
             }
         }
     }
