@@ -354,4 +354,102 @@ class ServerAllocationIT {
             }
         }
     }
+
+    /**
+     * Accounting over RADIUS over TCP (ADR 0045): the RadSec agent's selector loop reads each request and hands it to
+     * the accounting agent, and writes the reply after the commit; TLS left out, whose engine allocates on its own.
+     */
+    @Test
+    void radiusOverTcpDoesNotAllocate() throws Exception {
+        long[] clock = {1_000_000_000L};
+        NasRegistry registry = UdpAgentTest.registry(NasClient.MessageAuthenticatorPolicy.OPTIONAL);
+        RadsecLink link = new RadsecLink(registry.clients().toArray(NasClient[]::new));
+        OneToOneRingBuffer toCluster = UdpAgentTest.ring();
+        OneToOneRingBuffer fromCluster = UdpAgentTest.ring();
+        UdpAgent udp = new UdpAgent(
+                UdpAgentTest.config(Duration.ZERO, 1024),
+                registry,
+                UdpAgentTest.FORMATS,
+                toCluster,
+                fromCluster,
+                new ServerStats(),
+                () -> clock[0],
+                link);
+        RadsecConfig config = new RadsecConfig(
+                true,
+                "127.0.0.1",
+                0,
+                null,
+                java.util.List.of(),
+                4,
+                Duration.ofSeconds(10),
+                1,
+                Duration.ZERO,
+                java.util.Map.of(),
+                false,
+                RadsecConfig.Dtls.DISABLED,
+                new RadsecConfig.Plain(true, 0, 0, java.util.Set.of("local")));
+        RadsecAgent radsec = new RadsecAgent(
+                config,
+                registry,
+                link,
+                java.util.Map.of(),
+                java.util.Map.of(),
+                java.util.Map.of("local", 0),
+                false,
+                () -> clock[0]);
+        udp.onStart();
+        radsec.onStart();
+        try (SocketChannel nas = SocketChannel.open(new InetSocketAddress("127.0.0.1", radsec.localTcpPort(false)))) {
+            nas.configureBlocking(false);
+            ByteBuffer[] packets = buildPackets(2 * PACKETS, false);
+            ByteBuffer response = ByteBuffer.allocateDirect(4096);
+            FakeCluster cluster = new FakeCluster(fromCluster);
+            tcpRounds(radsec, udp, nas, packets, 0, toCluster, cluster, response, clock); // warm-up
+            long before = THREADS.getCurrentThreadAllocatedBytes();
+            tcpRounds(radsec, udp, nas, packets, PACKETS, toCluster, cluster, response, clock);
+            long allocated = THREADS.getCurrentThreadAllocatedBytes() - before;
+
+            assertThat(radsec.getTcp(RadsecAgent.Counter.REPLIES)).isEqualTo(2L * PACKETS);
+            assertThat(allocated)
+                    .as("bytes allocated for %d packets (%.3f per packet)", PACKETS, (double) allocated / PACKETS)
+                    .isLessThan(64 * 1024);
+        } finally {
+            radsec.onClose();
+            udp.onClose();
+        }
+    }
+
+    private static void tcpRounds(
+            RadsecAgent radsec,
+            UdpAgent udp,
+            SocketChannel nas,
+            ByteBuffer[] packets,
+            int from,
+            OneToOneRingBuffer toCluster,
+            FakeCluster cluster,
+            ByteBuffer response,
+            long[] clock)
+            throws Exception {
+        for (int i = from; i < from + PACKETS; i++) {
+            packets[i].clear();
+            while (packets[i].hasRemaining()) {
+                nas.write(packets[i]);
+            }
+            clock[0] += 1_000_000;
+            int read = 0;
+            for (int spin = 0; read == 0 && spin < 1_000_000; spin++) {
+                radsec.doWork();
+                udp.doWork();
+                toCluster.read(cluster);
+                udp.doWork();
+                radsec.doWork();
+                response.clear();
+                read = nas.read(response);
+            }
+            if (read <= 0) {
+                throw new AssertionError("no response for packet " + i);
+            }
+        }
+    }
 }

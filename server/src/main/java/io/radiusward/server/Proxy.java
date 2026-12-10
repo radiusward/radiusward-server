@@ -110,6 +110,7 @@ final class Proxy {
     private long now;
     private HomeState reading; // the TLS home server whose packets are being read
     private final TlsClient.Packets tlsPackets = this::onTlsPacket;
+    private final java.util.function.Consumer<java.nio.channels.SelectionKey> keyHandler = this::onKey;
 
     Proxy(ProxyConfig config, Replies replies, boolean requireMessageAuthenticator) {
         this(config, replies, requireMessageAuthenticator, null);
@@ -288,28 +289,24 @@ final class Proxy {
         onAnswer(reading, len, now);
     }
 
+    /** A home server connection with something to read or write. */
+    private void onKey(java.nio.channels.SelectionKey key) {
+        if (key.isValid() && key.attachment() instanceof HomeConnection client) {
+            reading = homes.of(client);
+            try {
+                client.onSelected(tlsPackets);
+            } catch (IOException e) {
+                LOG.debug("RadSec to home server {}: {}", reading.config.name(), e.toString());
+                client.close(); // waiting requests time out; the next request or probe reconnects
+            }
+        }
+    }
+
     /** Answers from home servers, timeouts, health; returns the work done. */
     int poll(long now) throws IOException {
         this.now = now;
         int work = 0;
-        if (selector.selectNow() > 0) {
-            for (java.util.Iterator<java.nio.channels.SelectionKey> it =
-                            selector.selectedKeys().iterator();
-                    it.hasNext(); ) {
-                java.nio.channels.SelectionKey key = it.next();
-                it.remove();
-                work++;
-                if (key.isValid() && key.attachment() instanceof HomeConnection client) {
-                    reading = homes.of(client);
-                    try {
-                        client.onSelected(tlsPackets);
-                    } catch (IOException e) {
-                        LOG.debug("RadSec to home server {}: {}", reading.config.name(), e.toString());
-                        client.close(); // waiting requests time out; the next request or probe reconnects
-                    }
-                }
-            }
-        }
+        work += selector.selectNow(keyHandler); // without the selected-key set's iterator: no allocation
         for (int i = 0; i < 64; i++) {
             receiveBuffer.clear();
             SocketAddress sender = channel.receive(receiveBuffer);
