@@ -58,10 +58,7 @@ final class TacacsCommand {
                     host,
                     server.getPort(),
                     io.radiusward.units.Pem.clientContext(
-                            "TLS",
-                            o.has("tls-cert") ? Path.of(o.value("tls-cert")) : null,
-                            o.has("tls-key") ? Path.of(o.value("tls-key")) : null,
-                            Path.of(o.value("tls-ca"))));
+                            "TLS", o.path("tls-cert"), o.path("tls-key"), Path.of(o.required("tls-ca"))));
         } catch (IOException | java.security.GeneralSecurityException e) {
             throw new UsageException("--tls-*: " + e.getMessage());
         }
