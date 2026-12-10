@@ -68,3 +68,20 @@ sinks. The accounting part fits best: a command audit trail is exactly the data 
 - **D5 Accounting records:** command and session records as events; a session view (who was logged in to which
   device when) may follow.
 - **D6 Devices:** the existing NAS entries, extended with a TACACS+ key or a TLS identity.
+
+## As built (T2–T5, 2026-12-10)
+Choices made while building, within the decisions above; details in the [plan](../plans/tacacs-plus.md):
+- **Authentication as Access-Requests.** The TACACS+ agent writes each login as an Access-Request, signed with the
+  device's RADIUS secret, and the RADIUS server's own workers decide it. Every identity store and verifier, the check
+  items, the reject delay, the authentication log, tracing and proxying therefore apply to TACACS+ unchanged, and a
+  TACACS+ device must also be a NAS entry with a RADIUS secret (D6).
+- **`enable`** is checked against the user `$enab<level>$`, the convention of TACACS+ servers: no new store format.
+- **Not implemented:** change-password, since identity stores only look users up (a write operation per store would
+  need an ADR of its own); and SENDAUTH, which RFC 8907 §10.5.3 says servers should not implement. Both are answered
+  with FAIL (§5.4.2). An MS-CHAPv2 PASS carries no authenticator response, for which RFC 8907 has no place.
+- **The rules file (D2)** has device groups, command sets of permit and deny patterns over the whole command line, and
+  rules naming users, store groups or everyone; the first match decides, none denies. It is decided on workers of its
+  own, since a user's groups come from the identity stores; groups' check items, conditions on RADIUS requests, do
+  not apply. It reloads with the configuration and when the file changes.
+- **Restart:** the devices and the `tacacs.*` keys are read at start, as RadSec's clients are.
+

@@ -217,7 +217,10 @@ login) or CHAP-Password and CHAP-Challenge (CHAP, needs the store's `chap` opt-i
 remote address, and Service-Type Login-User, or Administrative-User for `enable`. A user whose realm is proxied is
 proxied like an Access-Request. `enable` to a privilege level is checked against the user `$enab<level>$` of the
 stores (`$enab15$` for level 15), the convention of TACACS+ servers. Change-password and SENDAUTH are answered with
-FAIL (RFC 8907 §5.4.2). Authentication without `server.auth.enabled` is answered with ERROR.
+FAIL (RFC 8907 §5.4.2). Authentication without `server.auth.enabled` is answered with ERROR. An MS-CHAPv2 PASS carries
+no authenticator response (the `S=` string a RADIUS Access-Accept carries in MS-CHAP2-Success): RFC 8907 defines no
+place for it, so a device that insists on verifying the server (mutual authentication) fails such a login; use PAP or
+MS-CHAPv1 with it, or TACACS+ over TLS, which authenticates the server by its certificate.
 
 **Command authorization** (RFC 8907 §6) is decided by the rules file `tacacs.rules`, on workers of its own: who may
 start a shell on which devices with which privilege, and which commands they may run there. Without the file,
@@ -285,6 +288,10 @@ alice,bob         devices=lab-r1       priv-lvl=15  commands=all        idletime
 | `nas.<name>.tacacs.identity` | — | a name its client certificate must carry (common name, DNS, e-mail or UPN); unset: any certificate of `tacacs.tls.ca` |
 | `nas.<name>.tacacs.key` | — | the shared key of plain TACACS+; set, the entry may connect over plain TACACS+ from its address |
 | `nas.<name>.address` omitted | | with `tacacs = true` and `tacacs.identity`: the device is identified by its certificate alone, as for RadSec |
+
+The devices are read at start: adding one, or changing its `tacacs`, `tacacs.identity`, `tacacs.key` or RADIUS
+secret, needs a restart, as for RadSec, DTLS and TCP clients; so do the `tacacs.*` keys. SIGHUP and `POST /reload`
+read the rules file again (above).
 
 Ports 300 and 49 are below 1024: on Linux the RADIUS server needs `CAP_NET_BIND_SERVICE` for them, or other ports
 that a load balancer or a NAT rule maps them to.
