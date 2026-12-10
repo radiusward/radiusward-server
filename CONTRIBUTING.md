@@ -34,6 +34,10 @@ see the [roadmap](docs/plans/roadmap.md). The Linux fault-injection tests (`-Pli
 ./mvnw -pl radius-codec -am test -Dtest=VendorFixtureTest -Dsurefire.failIfNoSpecifiedTests=false
 ./mvnw -pl radius-codec -am test -Dtest=VendorFixtureTest -Dfixtures.update=true -Dsurefire.failIfNoSpecifiedTests=false
                                                 # rewrite fixture packet: lines after editing a fixture
+./mvnw -pl cluster-service -am test -Dtest=SnapshotFixtureTest -Dsnapshot.release=X.Y.Z -Dsurefire.failIfNoSpecifiedTests=false
+                                                # at a release: keep its snapshot, read by every later version
+./mvnw -pl sinks/postgres -am test -Dtest=ReleasedMigrationsTest -Dmigrations.update=true -Dsurefire.failIfNoSpecifiedTests=false
+                                                # at a release with new SQL migrations: freeze them
 ./mvnw -Pbench -pl testing/benchmarks -am package -DskipTests && java -jar testing/benchmarks/target/benchmarks.jar
 ./mvnw -Pe2e verify                             # end-to-end tests against separate radiusward processes
 ./mvnw -f testing/embedded-consumer/pom.xml verify   # radiusward-embedded from a project outside the build (after ./mvnw install)
@@ -96,7 +100,7 @@ Dependabot (`.github/dependabot.yml`) proposes updates of the pinned GitHub Acti
 | `server` | NIO UDP agent, cluster client agent, NAS registry, response cache, event keys |
 | `distribution` | `radiusward.jar`: `cluster-node`, `server`, `cluster-backup`, `cluster-restore`, `radclient`, `admin`, `probe`, `cluster-tool` |
 | `testing/test-harness` | `LocalCluster` (and its builder), `DevCluster`; `FakeNas` and `AccountingRequest` for tests that send accounting |
-| `testing/test-support` | `Reports` (steps for the published reports), `Await` (waiting in tests, [strategy](docs/testing/strategy.md#waiting-in-tests)), `Ports`: for every module's tests, without dependencies on radiusward |
+| `testing/test-support` | `Reports` (steps for the published reports), `Await` (waiting in tests, [strategy](docs/testing/strategy.md#waiting-in-tests)), `Ports`, `ShippedConfig` (the shipped configuration files and Compose environment, for tests that read them): for every module's tests, without dependencies on radiusward |
 | `testing/test-peers` | `TestPki` (a throwaway CA: server and client certificates with EC or RSA keys, an intermediate CA, any validity, CRLs, an OCSP responder) and fake RADIUS peers that answer accounting over UDP, TCP, TLS and DTLS (`UdpResponder`, `StreamResponder`, `DtlsResponder`), for every module's tests |
 | `testing/test-images` | `TestImages`: the prebuilt test images from GHCR, built locally when not published |
 | `testing/interop-debs` | the interop tests' server packages as `.deb` files for CI, installed without a package mirror |
