@@ -22,6 +22,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -395,6 +396,133 @@ class RadsecIT {
                     .as(protocol + ": the second and third connection resumed")
                     .isEqualTo(2);
         }
+    }
+
+    private static final java.time.Instant NOW = java.time.Instant.now();
+    private static final java.time.Instant HOUR_AGO = NOW.minus(1, java.time.temporal.ChronoUnit.HOURS);
+    private static final java.time.Instant TOMORROW = NOW.plus(1, java.time.temporal.ChronoUnit.DAYS);
+
+    /** An Access-Request over a new connection; refused handshakes throw, as a NAS sees them. */
+    private static void accepted(int port, javax.net.ssl.SSLContext context, String protocol) throws Exception {
+        try (RadsecClient client = new RadsecClient(port, context, protocol)) {
+            byte[] request = AuthAgentTest.accessRequest(7, "arctangent", true, false, RADSEC);
+            client.send(request);
+            AuthAgentTest.assertSignedReplyTo(client.receive(), request, RadiusCode.ACCESS_ACCEPT, RADSEC);
+        }
+    }
+
+    private void failedHandshakes(long count) {
+        Await.until(
+                Duration.ofSeconds(5),
+                count + " failed handshakes",
+                () -> radiusServer.radsecAgent().get(RadsecAgent.Counter.HANDSHAKES_FAILED) == count);
+    }
+
+    @Test
+    void rsaKeysAndAnIntermediateCaOnBothSides() throws Exception {
+        TestPki.Issued intermediate = pki.intermediate();
+        TestPki.Issued server =
+                pki.issue("radius.radsec.test", intermediate, TestPki.KeyType.RSA, true, HOUR_AGO, TOMORROW);
+        int port = start(Map.of(
+                "radsec.certificate",
+                        TestPki.writeChain(dir.resolve("rsa-chain.pem"), server, intermediate)
+                                .toString(),
+                "radsec.key",
+                        TestPki.writeKey(dir.resolve("rsa-chain.key"), server).toString()));
+        TestPki.Issued nas = pki.issue("nas-1", intermediate, TestPki.KeyType.RSA, false, HOUR_AGO, TOMORROW);
+        for (String protocol : new String[] {"TLSv1.2", "TLSv1.3"}) {
+            accepted(port, TestPki.chainContext(List.of(nas, intermediate), pki.ca, "TLS"), protocol);
+        }
+        assertThatThrownBy(() -> accepted(port, TestPki.clientContext(nas, pki.ca), "TLSv1.2"))
+                .as("a NAS that leaves out its intermediate does not chain to radsec.ca")
+                .isInstanceOf(IOException.class);
+        failedHandshakes(1);
+    }
+
+    @Test
+    void certificatesOutsideTheirValidityAreRefused() throws Exception {
+        int port = start(Map.of());
+        TestPki.Issued expired = pki.issue(
+                "nas-1",
+                pki.ca,
+                TestPki.KeyType.EC,
+                false,
+                NOW.minus(30, java.time.temporal.ChronoUnit.DAYS),
+                NOW.minus(1, java.time.temporal.ChronoUnit.DAYS));
+        TestPki.Issued notYet = pki.issue(
+                "nas-1", pki.ca, TestPki.KeyType.EC, false, TOMORROW, NOW.plus(30, java.time.temporal.ChronoUnit.DAYS));
+        assertThatThrownBy(() -> accepted(port, TestPki.clientContext(expired, pki.ca), "TLSv1.2"))
+                .as("expired")
+                .isInstanceOf(IOException.class);
+        assertThatThrownBy(() -> accepted(port, TestPki.clientContext(notYet, pki.ca), "TLSv1.2"))
+                .as("not valid yet")
+                .isInstanceOf(IOException.class);
+        failedHandshakes(2);
+    }
+
+    @Test
+    void revokedCertificatesAreRefusedByCrlAndOcsp() throws Exception {
+        TestPki.Issued good = pki.client("nas-1");
+        TestPki.Issued stolen = pki.client("nas-1");
+        Path crl = pki.crl(dir.resolve("radsec.crl"), stolen);
+        int port = start(Map.of("radsec.revocation", "crl", "radsec.crl", crl.toString()));
+        accepted(port, TestPki.clientContext(good, pki.ca), "TLSv1.2");
+        assertThatThrownBy(() -> accepted(port, TestPki.clientContext(stolen, pki.ca), "TLSv1.2"))
+                .as("listed in the CRL")
+                .isInstanceOf(IOException.class);
+        failedHandshakes(1);
+        radiusServer.close();
+        radiusServer = null;
+
+        com.sun.net.httpserver.HttpServer responder =
+                pki.ocspResponder(java.util.Set.of(stolen.certificate().getSerialNumber()));
+        try {
+            int ocspPort = start(Map.of(
+                    "radsec.revocation",
+                    "ocsp",
+                    "radsec.ocsp.url",
+                    "http://127.0.0.1:" + responder.getAddress().getPort() + "/"));
+            accepted(ocspPort, TestPki.clientContext(good, pki.ca), "TLSv1.2");
+            assertThatThrownBy(() -> accepted(ocspPort, TestPki.clientContext(stolen, pki.ca), "TLSv1.2"))
+                    .as("revoked by the OCSP responder")
+                    .isInstanceOf(IOException.class);
+            failedHandshakes(1);
+        } finally {
+            responder.stop(0);
+        }
+    }
+
+    @Test
+    void theServerCertificateIsReloadedWhenItsFilesChange() throws Exception {
+        Path chain = dir.resolve("reloaded.pem");
+        Path key = dir.resolve("reloaded.key");
+        Files.copy(pki.serverPem, chain, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        Files.copy(pki.serverKey, key, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        int port = start(
+                Map.of("radsec.certificate", chain.toString(), "radsec.key", key.toString(), "radsec.reload", "100ms"));
+        accepted(port, TestPki.clientContext(pki.client("nas-1"), pki.ca), "TLSv1.3");
+
+        TestPki renewed = new TestPki(dir, "renewed-radsec");
+        Files.copy(renewed.serverPem, chain, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        Files.copy(renewed.serverKey, key, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        java.nio.file.attribute.FileTime later =
+                java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 10_000);
+        Files.setLastModifiedTime(chain, later);
+        Files.setLastModifiedTime(key, later);
+        Thread.sleep(200);
+        accepted(port, TestPki.clientContext(pki.client("nas-1"), renewed.ca), "TLSv1.3");
+        assertThat(radiusServer.metrics())
+                .as("the renewed certificate is served without a restart")
+                .contains("radiusward_server_radsec_tls_reloads_total{server=\"1\",result=\"loaded\"} 1");
+    }
+
+    @Test
+    void aTlsVersionThatIsNotEnabledIsRefused() throws Exception {
+        int port = start(Map.of("radsec.versions", "TLSv1.3"));
+        javax.net.ssl.SSLContext nas = TestPki.clientContext(pki.client("nas-1"), pki.ca);
+        accepted(port, nas, "TLSv1.3");
+        assertThatThrownBy(() -> accepted(port, nas, "TLSv1.2")).isInstanceOf(IOException.class);
+        failedHandshakes(1);
     }
 
     @Test

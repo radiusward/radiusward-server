@@ -195,6 +195,72 @@ class DtlsIT {
     }
 
     @Test
+    void reconnectsResumeTheirDtlsSession() throws Exception {
+        int port = start(Map.of());
+        javax.net.ssl.SSLContext nas = TestPki.clientContext(pki.client("nas-1"), pki.ca, "DTLS");
+        for (int i = 0; i < 3; i++) {
+            try (DtlsClient client = new DtlsClient(port, nas)) {
+                byte[] good = AuthAgentTest.accessRequest(i, "arctangent", true, false, DTLS);
+                client.send(good);
+                AuthAgentTest.assertSignedReplyTo(client.receive(), good, RadiusCode.ACCESS_ACCEPT, DTLS);
+            }
+            Thread.sleep(20); // the session must be older than the next association
+        }
+        assertThat(agent().getDtls(RadsecAgent.Counter.HANDSHAKES_RESUMED))
+                .as("the second and third association resumed")
+                .isEqualTo(2);
+    }
+
+    @Test
+    void expiredAndChainlessCertificatesAreRefusedAChainedOneIsNot() throws Exception {
+        java.time.Instant now = java.time.Instant.now();
+        int port = start(Map.of("radsec.dtls.retransmit", "200ms"));
+        TestPki.Issued expired = pki.issue(
+                "nas-1",
+                pki.ca,
+                TestPki.KeyType.EC,
+                false,
+                now.minus(30, java.time.temporal.ChronoUnit.DAYS),
+                now.minus(1, java.time.temporal.ChronoUnit.DAYS));
+        TestPki.Issued intermediate = pki.intermediate();
+        TestPki.Issued chained = pki.issue(
+                "nas-1",
+                intermediate,
+                TestPki.KeyType.RSA,
+                false,
+                now.minus(1, java.time.temporal.ChronoUnit.HOURS),
+                now.plus(1, java.time.temporal.ChronoUnit.DAYS));
+        assertThatThrownBy(() -> new DtlsClient(port, TestPki.clientContext(expired, pki.ca, "DTLS")))
+                .as("expired");
+        assertThatThrownBy(() -> new DtlsClient(port, TestPki.clientContext(chained, pki.ca, "DTLS")))
+                .as("without its intermediate");
+        try (DtlsClient client =
+                new DtlsClient(port, TestPki.chainContext(java.util.List.of(chained, intermediate), pki.ca, "DTLS"))) {
+            byte[] good = AuthAgentTest.accessRequest(1, "arctangent", true, false, DTLS);
+            client.send(good);
+            AuthAgentTest.assertSignedReplyTo(client.receive(), good, RadiusCode.ACCESS_ACCEPT, DTLS);
+        }
+        assertThat(agent().getDtls(RadsecAgent.Counter.HANDSHAKES_FAILED)).isEqualTo(2);
+    }
+
+    @Test
+    void revokedCertificatesAreRefused() throws Exception {
+        TestPki.Issued good = pki.client("nas-1");
+        TestPki.Issued stolen = pki.client("nas-1");
+        Path crl = pki.crl(dir.resolve("dtls.crl"), stolen);
+        int port = start(
+                Map.of("radsec.revocation", "crl", "radsec.crl", crl.toString(), "radsec.dtls.retransmit", "200ms"));
+        try (DtlsClient client = new DtlsClient(port, TestPki.clientContext(good, pki.ca, "DTLS"))) {
+            byte[] request = AuthAgentTest.accessRequest(1, "arctangent", true, false, DTLS);
+            client.send(request);
+            AuthAgentTest.assertSignedReplyTo(client.receive(), request, RadiusCode.ACCESS_ACCEPT, DTLS);
+        }
+        assertThatThrownBy(() -> new DtlsClient(port, TestPki.clientContext(stolen, pki.ca, "DTLS")))
+                .as("listed in the CRL");
+        assertThat(agent().getDtls(RadsecAgent.Counter.HANDSHAKES_FAILED)).isEqualTo(1);
+    }
+
+    @Test
     void aRestartedNasReplacesItsAssociation() throws Exception {
         int port = start(Map.of());
         DtlsClient before = connect(port, "nas-1");

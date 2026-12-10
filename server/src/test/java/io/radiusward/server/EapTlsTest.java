@@ -326,6 +326,127 @@ class EapTlsTest {
         assertThat(tls(any, "whoever", pki.client("laptop-9"))).isEqualTo(AccessHandler.ACCEPT);
     }
 
+    /** A server certificate of {@code issuer}'s with this key, written with {@code chain} after it, and its key. */
+    private TlsCredentials server(
+            String name,
+            TestPki.Issued issuer,
+            TestPki.KeyType keyType,
+            Duration sessionTimeout,
+            TestPki.Issued... chain)
+            throws Exception {
+        java.time.Instant now = java.time.Instant.now();
+        TestPki.Issued server = pki.issue(
+                "radius." + name + ".test",
+                issuer,
+                keyType,
+                true,
+                now.minus(1, java.time.temporal.ChronoUnit.HOURS),
+                now.plus(1, java.time.temporal.ChronoUnit.DAYS));
+        TestPki.Issued[] all = new TestPki.Issued[chain.length + 1];
+        all[0] = server;
+        System.arraycopy(chain, 0, all, 1, chain.length);
+        return new TlsCredentials(
+                "auth.eap.tls.",
+                TestPki.writeChain(dir.resolve(name + ".pem"), all),
+                TestPki.writeKey(dir.resolve(name + ".key"), server),
+                pki.caPem,
+                List.of(),
+                TlsCredentials.Revocation.NONE,
+                null,
+                false,
+                Duration.ZERO,
+                sessionTimeout);
+    }
+
+    private int tls(StoreAccessHandler h, String identity, javax.net.ssl.SSLContext device, String protocol)
+            throws Exception {
+        return converse(h, identity, new EapTlsPeer(device, "radius.test", 0, protocol, 1024, null, 0));
+    }
+
+    @Test
+    void rsaKeysOnBothSides() throws Exception {
+        StoreAccessHandler h =
+                tlsWith(server("rsa", pki.ca, TestPki.KeyType.RSA, null), CertificateIdentity.Check.MATCH);
+        TestPki.Issued laptop = pki.client("rsa-laptop-1", TestPki.KeyType.RSA);
+        for (String protocol : new String[] {"TLSv1.2", "TLSv1.3"}) {
+            assertThat(tls(h, "rsa-laptop-1", TestPki.clientContext(laptop, pki.ca), protocol))
+                    .as(protocol)
+                    .isEqualTo(AccessHandler.ACCEPT);
+        }
+    }
+
+    @Test
+    void certificatesChainToTheCaThroughAnIntermediate() throws Exception {
+        TestPki.Issued intermediate = pki.intermediate();
+        StoreAccessHandler h = tlsWith(
+                server("chained", intermediate, TestPki.KeyType.EC, null, intermediate),
+                CertificateIdentity.Check.MATCH);
+        java.time.Instant now = java.time.Instant.now();
+        TestPki.Issued laptop = pki.issue(
+                "chained-laptop-1",
+                intermediate,
+                TestPki.KeyType.RSA,
+                false,
+                now.minus(1, java.time.temporal.ChronoUnit.HOURS),
+                now.plus(1, java.time.temporal.ChronoUnit.DAYS));
+        assertThat(tls(
+                        h,
+                        "chained-laptop-1",
+                        TestPki.chainContext(List.of(laptop, intermediate), pki.ca, "TLS"),
+                        "TLSv1.3"))
+                .as("the device sends its intermediate: trusted through the root alone")
+                .isEqualTo(AccessHandler.ACCEPT);
+        assertThat(tls(h, "chained-laptop-1", TestPki.clientContext(laptop, pki.ca), "TLSv1.3"))
+                .as("without its intermediate the chain does not reach the root")
+                .isEqualTo(AccessHandler.REJECT);
+    }
+
+    @Test
+    void certificatesOutsideTheirValidityFail() throws Exception {
+        StoreAccessHandler h = handler(1024, false, 65_536);
+        java.time.Instant now = java.time.Instant.now();
+        TestPki.Issued expired = pki.issue(
+                "old-laptop-1",
+                pki.ca,
+                TestPki.KeyType.EC,
+                false,
+                now.minus(30, java.time.temporal.ChronoUnit.DAYS),
+                now.minus(1, java.time.temporal.ChronoUnit.DAYS));
+        TestPki.Issued notYet = pki.issue(
+                "new-laptop-1",
+                pki.ca,
+                TestPki.KeyType.EC,
+                false,
+                now.plus(1, java.time.temporal.ChronoUnit.DAYS),
+                now.plus(30, java.time.temporal.ChronoUnit.DAYS));
+        assertThat(tls(h, "old-laptop-1", expired)).as("expired").isEqualTo(AccessHandler.REJECT);
+        assertThat(tls(h, "new-laptop-1", notYet)).as("not valid yet").isEqualTo(AccessHandler.REJECT);
+    }
+
+    @Test
+    void sessionsAreNotResumedAfterTheSessionTimeout() throws Exception {
+        // the bound ADR 0035 sets on a revoked certificate or a changed password: past it, a full handshake
+        StoreAccessHandler h = tlsWith(
+                server("short", pki.ca, TestPki.KeyType.EC, Duration.ofSeconds(2)), CertificateIdentity.Check.MATCH);
+        javax.net.ssl.SSLContext device = TestPki.clientContext(pki.client("laptop-7"), pki.ca);
+        assertThat(tls(h, "laptop-7", device, "TLSv1.2")).isEqualTo(AccessHandler.ACCEPT);
+        Thread.sleep(20); // the session must be older than the next conversation
+        assertThat(tls(h, "laptop-7", device, "TLSv1.2")).isEqualTo(AccessHandler.ACCEPT);
+        assertThat(resumptions(h)).as("resumed within the timeout").isEqualTo(1);
+        Thread.sleep(3_100);
+        assertThat(tls(h, "laptop-7", device, "TLSv1.2")).isEqualTo(AccessHandler.ACCEPT);
+        assertThat(resumptions(h)).as("a full handshake after it").isEqualTo(1);
+    }
+
+    private static long resumptions(StoreAccessHandler h) {
+        var metrics = new io.radiusward.common.management.PrometheusWriter();
+        h.writeMetrics(metrics, "1");
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                        "radiusward_server_eap_tls_resumptions_total\\{server=\"1\"\\} (\\d+)")
+                .matcher(metrics.finish());
+        return m.find() ? Long.parseLong(m.group(1)) : -1;
+    }
+
     private TlsCredentials revocation(
             List<Path> crls, TlsCredentials.Revocation revocation, java.net.URI ocsp, boolean softFail) {
         return new TlsCredentials(
