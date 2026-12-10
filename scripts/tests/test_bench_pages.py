@@ -37,6 +37,16 @@ class HelpersTest(unittest.TestCase):
         self.assertEqual(pages.pretty("3 accounting requests unanswered after 4 attempts"),
                          "3 accounting requests unanswered after 4 attempts")
 
+    def test_only_the_radius_packet_path_is_in_its_table(self):
+        jmh = [{"benchmark": "io.radiusward.benchmarks.CodecBenchmark.extract", "score": 20.0, "error": 1.0,
+                "unit": "ops/us"},
+               {"benchmark": "io.radiusward.benchmarks.TacacsCodecBenchmark.decode", "score": 50.0, "error": 1.0,
+                "unit": "ops/us"}]
+        table = pages.jmh_table(jmh)
+        self.assertIn("extract", table)
+        self.assertNotIn("decode", table)
+        self.assertEqual(pages.jmh_table(jmh[1:]), "", "TACACS+ alone: no RADIUS table")
+
     def test_a_rate_probed_again_shows_its_last_probe(self):
         steps = [{"target_rps": 2000, "generators": 1}, {"target_rps": 1000}, {"target_rps": 2000, "generators": 2}]
         self.assertEqual(pages.per_rate(steps), [{"target_rps": 1000}, {"target_rps": 2000, "generators": 2}])

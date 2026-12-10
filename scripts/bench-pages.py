@@ -183,6 +183,12 @@ JMH = {"validate": "structure check of the packet and its attributes",
        "signAccessAccept": "an Access-Accept signed: its Message-Authenticator (HMAC-MD5) and Response Authenticator (MD5)"}
 
 
+def radius_path(benchmark):
+    """A benchmark of the RADIUS server's packet path (CodecBenchmark); the others (TacacsCodecBenchmark) stay in the
+    JSON, out of this table and its trend."""
+    return ".CodecBenchmark." in benchmark
+
+
 def at_ceiling(w):
     return next((s for s in w["steps"] if s.get("rps") == w["ceiling_rps"]), None)
 
@@ -334,7 +340,7 @@ def jmh_table(jmh):
     rows = []
     order = list(JMH)  # the packet's way through the RADIUS server, the whole path first
     order.insert(0, order.pop())
-    for b in sorted(jmh, key=lambda b: order.index(b["benchmark"].split(".")[-1])
+    for b in sorted((b for b in jmh if radius_path(b["benchmark"])), key=lambda b: order.index(b["benchmark"].split(".")[-1])
                     if b["benchmark"].split(".")[-1] in order else len(order)):
         name = b["benchmark"].split(".")[-1]
         score = b["score"]
@@ -425,9 +431,11 @@ def trend_section(runs):
                           for i, r in zip(idx, rs))
         parts.append(f'<h3>{esc(where)}</h3><div class="pair"><figure>{chart(series, "run", "ceiling, requests/s")}'
                      f'<figcaption>The ceilings per run.</figcaption></figure>')
-        names = sorted({b["benchmark"].split(".")[-1] for r in rs if isinstance(r.get("jmh"), list) for b in r["jmh"]})
+        names = sorted({b["benchmark"].split(".")[-1] for r in rs if isinstance(r.get("jmh"), list) for b in r["jmh"]
+                        if radius_path(b["benchmark"])})
         if names:
-            jseries = [(n, [(i, next((b["score"] for b in (r.get("jmh") or []) if b["benchmark"].endswith("." + n)),
+            jseries = [(n, [(i, next((b["score"] for b in (r.get("jmh") or [])
+                                           if radius_path(b["benchmark"]) and b["benchmark"].endswith("." + n)),
                                      None)) for i, r in zip(idx, rs)]) for n in names]
             parts.append(f'<figure>{chart(jseries, "run", "packets per µs, one core")}'
                          f'<figcaption>The server\'s packet path (JMH) per run.</figcaption></figure>')

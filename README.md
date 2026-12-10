@@ -241,6 +241,7 @@ class NasTest {
 | [`radius-dictionary-freeradius`](radius-dictionary-freeradius/README.md) | Bundled FreeRADIUS dictionaries (CC BY 4.0) |
 | [`radius-codegen`](radius-codegen/README.md) | Generates constants and the hot-attribute extractor |
 | [`radius-codec`](radius-codec/README.md) | Zero-allocation RADIUS packet codec |
+| [`tacacs-codec`](tacacs-codec/README.md) | Zero-allocation TACACS+ packet codec (RFC 8907), for the TACACS+ server being built |
 | [`tools/radclient`](tools/radclient/README.md) | Command-line test client: accounting and Access-Requests (PAP, CHAP, MS-CHAPv2), replays, decoding, load |
 | [`tools/admin-cli`](tools/admin-cli/README.md) | replicated state, sinks, export checks against PostgreSQL or a sink's plug-in (Kafka), resync, CoA/Disconnect, state versions |
 | [`testing/test-harness`](testing/test-harness/README.md) | in-JVM local cluster, dev mode |

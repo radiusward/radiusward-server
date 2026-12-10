@@ -66,6 +66,7 @@
         <module>radius-dictionary-freeradius</module>
         <module>radius-codegen</module>
         <module>radius-codec</module>
+        <module>tacacs-codec</module>
         <module>protocol</module>
         <module>common</module>
         <module>cluster-service</module>
@@ -191,6 +192,11 @@
             <dependency>
                 <groupId>io.radiusward</groupId>
                 <artifactId>radiusward-codec</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.radiusward</groupId>
+                <artifactId>radiusward-tacacs-codec</artifactId>
                 <version>${project.version}</version>
             </dependency>
 

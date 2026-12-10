@@ -119,7 +119,8 @@ and the harness waits until every member is ready again.
   after a RADIUS server restart. It records how long until each generator's connections were all open again (the
   longest and the median, `reconnect_ms`), the gap as the maximum latency, and fails on requests left unanswered;
   requests in flight on a closed connection are sent again on the new one.
-- **JMH** (`--jmh`): the codec and hot-path micro-benchmarks, as scores with their error.
+- **JMH** (`--jmh`): the codec and hot-path micro-benchmarks, as scores with their error. The pages show the RADIUS
+  packet path (`CodecBenchmark`); the TACACS+ codec's scores (`TacacsCodecBenchmark`) are in the JSON only.
 
 ## Where it runs
 
