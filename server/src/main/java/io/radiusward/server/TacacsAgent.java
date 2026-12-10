@@ -10,6 +10,7 @@ import io.radiusward.radius.codec.RadiusCode;
 import io.radiusward.radius.codec.RadiusPacket;
 import io.radiusward.radius.codec.attributes.Ietf;
 import io.radiusward.tacacs.codec.AcctRequest;
+import io.radiusward.tacacs.codec.Arguments;
 import io.radiusward.tacacs.codec.AuthenContinue;
 import io.radiusward.tacacs.codec.AuthenStart;
 import io.radiusward.tacacs.codec.AuthorRequest;
@@ -109,6 +110,16 @@ final class TacacsAgent implements Agent {
         DENIED,
         /** An authorization the workers could not decide (a store unavailable): ERROR. */
         AUTHORIZATION_ERRORS,
+        /** An accounting record committed by the cluster: SUCCESS. */
+        ACCOUNTED,
+        /** An accounting record the cluster had committed before (a retransmission): SUCCESS. */
+        ACCOUNTING_DUPLICATES,
+        /** An accounting record before state version 10 is active (ADR 0005): ERROR, not recorded. */
+        ACCOUNTING_UNSUPPORTED,
+        /** An accounting record while a required sink is over its lag (ADR 0017): ERROR, not recorded. */
+        ACCOUNTING_EXPORT_LAG,
+        /** An accounting record too long for a pending command: ERROR. */
+        RECORD_TOO_LONG,
         REPLIES,
         TIMED_OUT,
         CONNECTIONS_CLOSED
@@ -129,6 +140,11 @@ final class TacacsAgent implements Agent {
 
     private static final byte[] NO_AUTHORIZATION =
             "TACACS+ authorization is not available".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] NO_COMMIT = "no answer from the cluster".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] EXPORT_LAG =
+            "accounting paused: a required sink is behind".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] NOT_ACTIVE =
+            "TACACS+ accounting is not active in the cluster yet".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] NO_ACCOUNTING =
             "TACACS+ accounting is not available".getBytes(StandardCharsets.US_ASCII);
 
@@ -159,6 +175,21 @@ final class TacacsAgent implements Agent {
     private final AuthenContinue authenContinue = new AuthenContinue();
     private final TacacsLink link; // null: authentication not enabled on this RADIUS server
     private final TacacsAuthorizations authorizations; // null: no rules file, authorization answered with ERROR
+    private final TacacsClusterLink cluster; // null: accounting answered with ERROR
+    private final TacacsAccountingPending pending;
+    private final int serverId;
+    private final int[] deviceIds;
+    private final MessageHandler clusterMessages = this::onCluster;
+    private final io.radiusward.protocol.MessageHeaderEncoder sbeHeader =
+            new io.radiusward.protocol.MessageHeaderEncoder();
+    private final io.radiusward.protocol.MessageHeaderDecoder sbeHeaderDecoder =
+            new io.radiusward.protocol.MessageHeaderDecoder();
+    private final io.radiusward.protocol.TacacsAccountingEncoder record =
+            new io.radiusward.protocol.TacacsAccountingEncoder();
+    private final io.radiusward.protocol.TacacsAccountingResultDecoder result =
+            new io.radiusward.protocol.TacacsAccountingResultDecoder();
+    private final Murmur3 murmur = new Murmur3();
+    private final UnsafeBuffer arguments = new UnsafeBuffer(new byte[TacacsAccountingPending.SLOT_SIZE]);
     private final TacacsAccessRequests accessRequests =
             new TacacsAccessRequests(new java.security.SecureRandom().nextLong());
     private final UnsafeBuffer request = new UnsafeBuffer(new byte[RadiusPacket.MAX_LENGTH]);
@@ -186,22 +217,47 @@ final class TacacsAgent implements Agent {
         this(config, registry, clock, link, null);
     }
 
-    /**
-     * @param link to the auth agent, whose workers decide logins; {@code null} without authentication
-     * @param authorizations to the workers that decide authorization requests; {@code null} without rules
-     */
     TacacsAgent(
             TacacsConfig config,
             NasRegistry registry,
             UdpAgent.NanoClock clock,
             TacacsLink link,
             TacacsAuthorizations authorizations) {
+        this(config, registry, clock, link, authorizations, null, 0);
+    }
+
+    /**
+     * @param link to the auth agent, whose workers decide logins; {@code null} without authentication
+     * @param authorizations to the workers that decide authorization requests; {@code null} without rules
+     * @param cluster to the cluster, which commits accounting records; {@code null}: accounting answered with ERROR
+     * @param serverId this RADIUS server's id, in the commands
+     */
+    TacacsAgent(
+            TacacsConfig config,
+            NasRegistry registry,
+            UdpAgent.NanoClock clock,
+            TacacsLink link,
+            TacacsAuthorizations authorizations,
+            TacacsClusterLink cluster,
+            int serverId) {
         this.link = link;
         this.authorizations = authorizations;
+        this.cluster = cluster;
+        this.serverId = serverId;
+        this.pending = cluster == null ? null : new TacacsAccountingPending(config.accountingPending());
         this.config = config;
         this.registry = registry;
         this.clock = clock;
         this.names = config.deviceNames().toArray(String[]::new);
+        this.deviceIds = new int[names.length];
+        for (int i = 0; i < names.length; i++) {
+            String name = names[i];
+            deviceIds[i] = registry.clients().stream()
+                    .filter(n -> n.name().equals(name))
+                    .mapToInt(NasClient::id)
+                    .findFirst()
+                    .orElse(0);
+        }
         this.devices = new TacacsConfig.Device[names.length];
         for (int i = 0; i < names.length; i++) {
             devices[i] = config.devices().get(names[i]);
@@ -271,6 +327,9 @@ final class TacacsAgent implements Agent {
         }
         if (authorizations != null) {
             work += decided();
+        }
+        if (cluster != null) {
+            work += cluster.fromCluster.read(clusterMessages, 64);
         }
         if (now - nextHousekeeping >= 0) {
             housekeeping();
@@ -499,8 +558,10 @@ final class TacacsAgent implements Agent {
             login(c, buffer);
         } else if (type == Tacacs.TYPE_AUTHORIZATION && authorizations != null) {
             authorize(c, buffer, offset, length);
+        } else if (type == Tacacs.TYPE_ACCOUNTING && cluster != null) {
+            account(c, buffer);
         } else {
-            error(c, type); // authorization and accounting: the plan's next steps
+            error(c, type); // no authentication, rules or cluster for it on this RADIUS server
         }
     }
 
@@ -693,6 +754,11 @@ final class TacacsAgent implements Agent {
 
     /** Ends a session; without single-connection mode its connection closes once the last reply is written. */
     private void end(TacacsConnection c, int s) {
+        int slot = c.sessions.pending(s);
+        if (slot >= 0) {
+            pending.release(slot); // a late commit finds the session gone: stale
+            c.sessions.pending(s, -1);
+        }
         c.sessions.end(s);
         if (c.sessions.open() == 0) {
             closeUnlessSingle(c);
@@ -825,13 +891,168 @@ final class TacacsAgent implements Agent {
 
     /** The session's last answer, an ERROR of its own service, which ends it. */
     private void sessionError(TacacsConnection c, int s, int seq, byte[] message) throws IOException {
-        if (c.sessions.type(s) != Tacacs.TYPE_AUTHORIZATION) {
+        int type = c.sessions.type(s);
+        if (type == Tacacs.TYPE_AUTHENTICATION) {
             finish(c, s, seq, Tacacs.AUTHEN_STATUS_ERROR, message);
             return;
         }
         encoder.header(c.sessions.minorVersion(s), seq, flags(c), c.sessions.id(s));
-        send(c, encoder.authorResponse(replyView, 0, Tacacs.AUTHOR_STATUS_ERROR, null, 0, message, null), seq);
+        send(
+                c,
+                type == Tacacs.TYPE_AUTHORIZATION
+                        ? encoder.authorResponse(replyView, 0, Tacacs.AUTHOR_STATUS_ERROR, null, 0, message, null)
+                        : encoder.acctReply(replyView, 0, Tacacs.ACCT_STATUS_ERROR, message, null),
+                seq);
         end(c, s);
+    }
+
+    // ---- accounting (RFC 8907 §7) -------------------------------------------------------------------------------
+
+    /**
+     * An accounting REQUEST as a {@code TacacsAccounting} command to the cluster, answered when it is committed
+     * ({@link #onCluster}): the ACK boundary of RADIUS accounting holds for TACACS+ too. The record key, which
+     * deduplicates a retransmission, is a hash of the whole revealed body (the record type, user, port, remote address
+     * and arguments) told apart by the device; the session id is left out, since a device sends a record again in a
+     * new session.
+     */
+    private void account(TacacsConnection c, UnsafeBuffer buffer) throws IOException {
+        int s = c.sessions.start(
+                header.sessionId(), Tacacs.TYPE_ACCOUNTING, header.minorVersion(), acct.privilegeLevel(), false, now);
+        if (s < 0) {
+            c.counters.increment(Counter.SESSIONS_REFUSED);
+            error(c, Tacacs.TYPE_ACCOUNTING);
+            return;
+        }
+        int slot = pending.allocate();
+        if (slot < 0) {
+            c.counters.increment(Counter.AUTH_BUSY);
+            end(c, s);
+            error(c, Tacacs.TYPE_ACCOUNTING);
+            return;
+        }
+        int length = encodeRecord(c, s, buffer, slot);
+        if (length < 0) {
+            c.counters.increment(Counter.RECORD_TOO_LONG);
+            pending.release(slot);
+            end(c, s);
+            error(c, Tacacs.TYPE_ACCOUNTING);
+            return;
+        }
+        pending.length[slot] = length;
+        if (!cluster.toCluster.write(
+                TacacsClusterLink.COMMAND_MSG, pending.commands, TacacsAccountingPending.offset(slot), length)) {
+            c.counters.increment(Counter.AUTH_BUSY);
+            pending.release(slot);
+            end(c, s);
+            error(c, Tacacs.TYPE_ACCOUNTING);
+            return;
+        }
+        c.sessions.pending(s, slot);
+        c.sessions.waitFor(s, TacacsSessions.IN_FLIGHT, header.sequenceNumber(), now);
+    }
+
+    /** The command of the record {@link #acct} holds, into a pending slot; its length, or -1 when it does not fit. */
+    private int encodeRecord(TacacsConnection c, int s, UnsafeBuffer buffer, int slot) {
+        Arguments args = acct.arguments();
+        int argumentBytes = 0;
+        for (int i = 0; i < args.count(); i++) {
+            argumentBytes += 1 + args.length(i);
+        }
+        int fixed = io.radiusward.protocol.MessageHeaderEncoder.ENCODED_LENGTH
+                + io.radiusward.protocol.TacacsAccountingEncoder.BLOCK_LENGTH
+                + 4 * 4; // the length of each var data field
+        if (fixed + acct.userLength() + acct.portLength() + acct.remoteAddressLength() + argumentBytes
+                > TacacsAccountingPending.SLOT_SIZE) {
+            return -1;
+        }
+        int at = 0;
+        for (int i = 0; i < args.count(); i++) { // as sent: a length byte, then name=value or name*value
+            arguments.putByte(at++, (byte) args.length(i));
+            arguments.putBytes(at, buffer, args.offset(i), args.length(i));
+            at += args.length(i);
+        }
+        murmur.hash(buffer, header.bodyOffset(), header.bodyLength());
+        int device = deviceIds[c.device];
+        record.wrapAndApplyHeader(pending.commands, TacacsAccountingPending.offset(slot), sbeHeader)
+                .correlationId(TacacsLink.route(c.index, c.generation, s, c.sessions.generation(s)))
+                .serverId(serverId)
+                .deviceId(device)
+                .recordKeyHi(murmur.hi() ^ RECORD_KEY_TAG)
+                .recordKeyLo(murmur.lo() ^ (((long) device << 32) | 0x7ac))
+                .flags((short) acct.flags())
+                .authenMethod((short) acct.authenticationMethod())
+                .privilegeLevel((short) acct.privilegeLevel())
+                .authenType((short) acct.authenticationType())
+                .authenService((short) acct.authenticationService());
+        record.putUser(buffer, acct.userOffset(), acct.userLength());
+        record.putPort(buffer, acct.portOffset(), acct.portLength());
+        record.putRemoteAddress(buffer, acct.remoteAddressOffset(), acct.remoteAddressLength());
+        record.putArguments(arguments, 0, at);
+        return io.radiusward.protocol.MessageHeaderEncoder.ENCODED_LENGTH + record.encodedLength();
+    }
+
+    /** Tells a TACACS+ record key from a RADIUS exact key in the cluster's exact-key window. */
+    private static final long RECORD_KEY_TAG = 0x7AC0_5EED_0000_0001L;
+
+    /** From the cluster: a record's result, or a new leader, after which the pending commands go again. */
+    private void onCluster(int msgTypeId, org.agrona.DirectBuffer buffer, int index, int length) {
+        if (msgTypeId == TacacsClusterLink.NEW_LEADER_MSG) {
+            for (int slot = 0; slot < pending.capacity(); slot++) {
+                if (pending.inUse(slot)
+                        && !cluster.toCluster.write(
+                                TacacsClusterLink.COMMAND_MSG,
+                                pending.commands,
+                                TacacsAccountingPending.offset(slot),
+                                pending.length[slot])) {
+                    break; // the ring is full: the rest time out and their devices send them again
+                }
+            }
+            return;
+        }
+        result.wrapAndApplyHeader(buffer, index, sbeHeaderDecoder);
+        long route = result.correlationId();
+        TacacsConnection c = waiting(route);
+        if (c == null) {
+            return; // answered by its timeout already, or closed
+        }
+        int s = TacacsLink.session(route);
+        io.radiusward.protocol.TacacsAccountingOutcome outcome = result.outcome();
+        boolean recorded = outcome == io.radiusward.protocol.TacacsAccountingOutcome.APPLIED
+                || outcome == io.radiusward.protocol.TacacsAccountingOutcome.DUPLICATE;
+        c.counters.increment(
+                switch (outcome) {
+                    case APPLIED -> Counter.ACCOUNTED;
+                    case DUPLICATE -> Counter.ACCOUNTING_DUPLICATES;
+                    case EXPORT_LAG -> Counter.ACCOUNTING_EXPORT_LAG;
+                    default -> Counter.ACCOUNTING_UNSUPPORTED;
+                });
+        try {
+            int seq = c.sessions.sequence(s) + 1;
+            encoder.header(c.sessions.minorVersion(s), seq, flags(c), c.sessions.id(s));
+            send(
+                    c,
+                    encoder.acctReply(
+                            replyView,
+                            0,
+                            recorded ? Tacacs.ACCT_STATUS_SUCCESS : Tacacs.ACCT_STATUS_ERROR,
+                            recorded
+                                    ? null
+                                    : outcome == io.radiusward.protocol.TacacsAccountingOutcome.EXPORT_LAG
+                                            ? EXPORT_LAG
+                                            : NOT_ACTIVE,
+                            null),
+                    seq);
+            end(c, s);
+            c.flush();
+            closeIfDone(c);
+        } catch (IOException e) {
+            failed(c, e);
+        }
+    }
+
+    /** The accounting commands waiting for their commit; {@code null} without a cluster. */
+    TacacsAccountingPending pending() {
+        return pending;
     }
 
     /** The workers' authorization requests and slots; {@code null} without rules. */
@@ -883,7 +1104,11 @@ final class TacacsAgent implements Agent {
                 long waited = now - c.sessions.since(s);
                 if (state == TacacsSessions.IN_FLIGHT && waited > auth) {
                     c.counters.increment(Counter.AUTH_TIMEOUTS);
-                    sessionError(c, s, c.sessions.sequence(s) + 1, NO_ANSWER);
+                    sessionError(
+                            c,
+                            s,
+                            c.sessions.sequence(s) + 1,
+                            c.sessions.type(s) == Tacacs.TYPE_ACCOUNTING ? NO_COMMIT : NO_ANSWER);
                 } else if (state != TacacsSessions.FREE && state != TacacsSessions.IN_FLIGHT && waited > session) {
                     c.counters.increment(Counter.SESSION_TIMEOUTS);
                     end(c, s);
@@ -899,6 +1124,13 @@ final class TacacsAgent implements Agent {
     private void close(TacacsConnection c) {
         if (!connections.close(c.index, c, c.generation, c.device)) {
             return;
+        }
+        for (int s = 0; pending != null && s < c.sessions.capacity(); s++) {
+            int slot = c.sessions.pending(s);
+            if (slot >= 0) {
+                pending.release(slot); // a late commit finds the connection gone
+                c.sessions.pending(s, -1);
+            }
         }
         c.counters.increment(Counter.CONNECTIONS_CLOSED);
         try {

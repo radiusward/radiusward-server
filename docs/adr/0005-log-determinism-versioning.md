@@ -26,7 +26,8 @@ entry differently would make replicas diverge or change history.
   log or a snapshot) instead of applying entries with old rules; before activation a rollback stays possible.
 - Version 6 (2026-11-09, ADR 0023) is the first rule change behind the gate: users and devices of sessions and
   `AuthReservation` for simultaneous use. Then 7 identifying attributes and first event of sessions (ADR 0036), 8 SIM
-  sequence numbers (ADR 0061), 9 at most 10,000 idle sessions closed per sweep (ADR 0072).
+  sequence numbers (ADR 0061), 9 at most 10,000 idle sessions closed per sweep (ADR 0072), 10 TACACS+ accounting
+  records (ADR 0070).
 - Proven by `StateVersionsTest`, snapshot and log tests, `LocalClusterIT` and the process-based `RollingUpgradeIT`
   (members upgraded one by one, automatic activation on the last, a rolled-back member stops); the newer release is
   simulated with `debug.state.version.supported`.

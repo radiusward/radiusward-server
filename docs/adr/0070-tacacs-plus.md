@@ -84,4 +84,9 @@ Choices made while building, within the decisions above; details in the [plan](.
   own, since a user's groups come from the identity stores; groups' check items, conditions on RADIUS requests, do
   not apply. It reloads with the configuration and when the file changes.
 - **Restart:** the devices and the `tacacs.*` keys are read at start, as RadSec's clients are.
+- **Accounting (T6)** is state version 10, not 9 as first planned (9 went to ADR 0072). A record is deduplicated in
+  the cluster's existing exact-key window by a key the RADIUS server hashes from the device, the record type and the
+  whole record, so it adds no replicated state and no snapshot chunk. Without a commit in time the device gets ERROR,
+  never SUCCESS: the ACK boundary holds, and TACACS+ has an ERROR where RADIUS accounting has only silence. A
+  required sink over its lag refuses TACACS+ records as it refuses RADIUS entries (ADR 0017).
 

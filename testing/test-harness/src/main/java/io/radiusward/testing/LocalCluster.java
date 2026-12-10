@@ -296,28 +296,63 @@ public final class LocalCluster implements AutoCloseable {
             CoaConfig coa,
             ProxyConfig proxy,
             String listenHost) {
-        // through the parser a deployment's settings take, the rest of them at their defaults
-        ServerConfig config = ServerConfig.from(io.radiusward.common.config.Config.of(Map.of(
-                "server.id", Integer.toString(serverId),
-                "server.listen.host", listenHost,
-                "server.listen.port", Integer.toString(radiusPort),
-                "server.socket.receive.buffer", "1m",
-                "cluster.members", String.join(",", members()),
-                "cluster.base.port", Integer.toString(basePort),
-                "server.pending.capacity", "4096",
-                "server.aeron.dir", new File(baseDir, "aeron/server-" + serverId).getPath(),
-                "dictionary.dir", new File(baseDir, "no-dictionary.d").getPath()))); // none: the bundled ones alone
-        RadiusServer radiusServer = Reports.step(
-                "start RADIUS server " + serverId,
-                () -> RadiusServer.builder(config, registry)
-                        .auth(auth)
+        ServerConfig config = serverConfig(serverId, radiusPort, listenHost);
+        return launchServer(
+                serverId,
+                config,
+                registry,
+                b -> b.auth(auth)
                         .handlerFactory(handler)
                         .radsec(radsec)
                         .coa(coa)
-                        .proxy(proxy)
-                        .start());
+                        .proxy(proxy));
+    }
+
+    /**
+     * A RADIUS server of the cluster set up by {@code configure} from a builder with everything off (TACACS+, say:
+     * {@code b -> b.tacacs(TacacsConfig.from(config, "127.0.0.1"))}).
+     */
+    public RadiusServer startServer(
+            int serverId,
+            int radiusPort,
+            NasRegistry registry,
+            java.util.function.UnaryOperator<RadiusServer.Builder> configure) {
+        return launchServer(serverId, serverConfig(serverId, radiusPort, "127.0.0.1"), registry, configure);
+    }
+
+    private RadiusServer launchServer(
+            int serverId,
+            ServerConfig config,
+            NasRegistry registry,
+            java.util.function.UnaryOperator<RadiusServer.Builder> configure) {
+        RadiusServer radiusServer = Reports.step(
+                "start RADIUS server " + serverId,
+                () -> configure.apply(RadiusServer.builder(config, registry)).start());
         radiusServers.add(radiusServer);
         return radiusServer;
+    }
+
+    /** Through the parser a deployment's settings take, the rest of them at their defaults. */
+    private ServerConfig serverConfig(int serverId, int radiusPort, String listenHost) {
+        return ServerConfig.from(io.radiusward.common.config.Config.of(Map.of(
+                "server.id",
+                Integer.toString(serverId),
+                "server.listen.host",
+                listenHost,
+                "server.listen.port",
+                Integer.toString(radiusPort),
+                "server.socket.receive.buffer",
+                "1m",
+                "cluster.members",
+                String.join(",", members()),
+                "cluster.base.port",
+                Integer.toString(basePort),
+                "server.pending.capacity",
+                "4096",
+                "server.aeron.dir",
+                new File(baseDir, "aeron/server-" + serverId).getPath(),
+                "dictionary.dir",
+                new File(baseDir, "no-dictionary.d").getPath()))); // none: the bundled ones alone
     }
 
     public static NasRegistry registry() {

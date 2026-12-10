@@ -299,6 +299,11 @@ class ServerAllocationIT {
 
     private static TacacsAgent tacacsAgent(
             long[] clock, byte[] key, TacacsLink link, TacacsAuthorizations authorizations) {
+        return tacacsAgent(clock, key, link, authorizations, null);
+    }
+
+    private static TacacsAgent tacacsAgent(
+            long[] clock, byte[] key, TacacsLink link, TacacsAuthorizations authorizations, TacacsClusterLink cluster) {
         return new TacacsAgent(
                 new TacacsConfig(
                         true,
@@ -317,11 +322,123 @@ class ServerAllocationIT {
                         Duration.ofMinutes(2),
                         Duration.ofSeconds(10),
                         TacacsConfig.Authorization.NONE,
+                        16,
                         java.util.Map.of("local", new TacacsConfig.Device(false, null, key))),
                 UdpAgentTest.registry(NasClient.MessageAuthenticatorPolicy.OPTIONAL),
                 () -> clock[0],
                 link,
-                authorizations);
+                authorizations,
+                cluster,
+                1);
+    }
+
+    /**
+     * TACACS+ accounting (ADR 0070, T6), the agent's part: the record revealed and checked, its key hashed, the
+     * {@code TacacsAccounting} command written for the cluster, the commit taken back and answered with SUCCESS; the
+     * test thread answers for the cluster. Nothing allocated per record.
+     */
+    @Test
+    void tacacsAccountingDoesNotAllocate() throws Exception {
+        long[] clock = {1_000_000_000L};
+        byte[] key = "tac_plus_key".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        TacacsClusterLink cluster = new TacacsClusterLink();
+        TacacsAgent agent = tacacsAgent(clock, key, null, null, cluster);
+        UnsafeBuffer b = new UnsafeBuffer(new byte[512]);
+        byte[][] args = {
+            "task_id=4321".getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+            "service=shell".getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+            "cmd=show running-config <cr>".getBytes(java.nio.charset.StandardCharsets.US_ASCII)
+        };
+        int length = new io.radiusward.tacacs.codec.TacacsEncoder()
+                .header(0, 1, io.radiusward.tacacs.codec.Tacacs.FLAG_SINGLE_CONNECT, 0x0ACC)
+                .acctRequest(
+                        b,
+                        0,
+                        io.radiusward.tacacs.codec.Tacacs.ACCT_FLAG_STOP,
+                        6,
+                        15,
+                        1,
+                        1,
+                        "alice".getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                        null,
+                        null,
+                        args,
+                        3);
+        new io.radiusward.tacacs.codec.Obfuscation().apply(b, 12, length - 12, 0x0ACC, 0xC0, 1, key);
+        ByteBuffer request = ByteBuffer.allocateDirect(length);
+        b.getBytes(0, request, length);
+        ByteBuffer reply = ByteBuffer.allocateDirect(4096);
+        FakeTacacsCluster leader = new FakeTacacsCluster(cluster);
+        agent.onStart();
+        try (SocketChannel device = SocketChannel.open(new InetSocketAddress("127.0.0.1", agent.localPort(false)))) {
+            device.configureBlocking(false);
+            accountingRounds(agent, cluster, leader, device, request, reply); // warm-up
+            long before = THREADS.getCurrentThreadAllocatedBytes();
+            accountingRounds(agent, cluster, leader, device, request, reply);
+            long allocated = THREADS.getCurrentThreadAllocatedBytes() - before;
+
+            assertThat(agent.get(false, TacacsAgent.Counter.ACCOUNTED)).isEqualTo(2L * PACKETS);
+            assertThat(allocated)
+                    .as("bytes allocated for %d records (%.3f per record)", PACKETS, (double) allocated / PACKETS)
+                    .isLessThan(64 * 1024);
+        } finally {
+            agent.onClose();
+        }
+    }
+
+    /** Answers every {@code TacacsAccounting} command with APPLIED, like the cluster leader. */
+    static final class FakeTacacsCluster implements MessageHandler {
+        private final TacacsClusterLink link;
+        private final io.radiusward.protocol.MessageHeaderDecoder header =
+                new io.radiusward.protocol.MessageHeaderDecoder();
+        private final io.radiusward.protocol.TacacsAccountingDecoder command =
+                new io.radiusward.protocol.TacacsAccountingDecoder();
+        private final io.radiusward.protocol.TacacsAccountingResultEncoder result =
+                new io.radiusward.protocol.TacacsAccountingResultEncoder();
+        private final MessageHeaderEncoder headerEncoder = new MessageHeaderEncoder();
+        private final UnsafeBuffer out = new UnsafeBuffer(new byte[64]);
+
+        FakeTacacsCluster(TacacsClusterLink link) {
+            this.link = link;
+        }
+
+        @Override
+        public void onMessage(int msgTypeId, org.agrona.MutableDirectBuffer buffer, int index, int length) {
+            command.wrapAndApplyHeader(buffer, index, header);
+            result.wrapAndApplyHeader(out, 0, headerEncoder)
+                    .correlationId(command.correlationId())
+                    .outcome(io.radiusward.protocol.TacacsAccountingOutcome.APPLIED)
+                    .eventId(1);
+            link.fromCluster.write(
+                    TacacsClusterLink.RESULT_MSG, out, 0, MessageHeaderEncoder.ENCODED_LENGTH + result.encodedLength());
+        }
+    }
+
+    private static void accountingRounds(
+            TacacsAgent agent,
+            TacacsClusterLink cluster,
+            FakeTacacsCluster leader,
+            SocketChannel device,
+            ByteBuffer request,
+            ByteBuffer reply)
+            throws Exception {
+        for (int i = 0; i < PACKETS; i++) {
+            request.clear();
+            while (request.hasRemaining()) {
+                device.write(request);
+            }
+            int read = 0;
+            for (int spin = 0; read == 0 && spin < 1_000_000; spin++) {
+                agent.doWork();
+                cluster.toCluster.read(leader);
+                agent.doWork();
+                reply.clear();
+                read = device.read(reply);
+            }
+            if (read <= 0) {
+                throw new AssertionError("no reply for record " + i);
+            }
+        }
     }
 
     /**

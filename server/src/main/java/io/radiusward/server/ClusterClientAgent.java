@@ -43,6 +43,7 @@ final class ClusterClientAgent implements Agent, EgressListener {
     private final ServerStats stats;
     private final ClusterReservations reservations;
     private ClusterQueries queries;
+    private TacacsClusterLink tacacs;
     private final io.radiusward.protocol.SqnResultDecoder sqnResult = new io.radiusward.protocol.SqnResultDecoder();
     private final io.radiusward.protocol.AuthReservationResultDecoder reservationResult =
             new io.radiusward.protocol.AuthReservationResultDecoder();
@@ -97,6 +98,9 @@ final class ClusterClientAgent implements Agent, EgressListener {
         }
         if (queries != null) {
             work += queries.requests().controlledRead(commandHandler, 8);
+        }
+        if (tacacs != null) {
+            work += tacacs.toCluster.controlledRead(commandHandler, 16);
         }
         if (now - lastSendNs > KEEP_ALIVE_INTERVAL_NS && cluster.sendKeepAlive()) {
             lastSendNs = now;
@@ -164,6 +168,12 @@ final class ClusterClientAgent implements Agent, EgressListener {
             }
             return;
         }
+        if (headerDecoder.templateId() == io.radiusward.protocol.TacacsAccountingResultDecoder.TEMPLATE_ID) {
+            if (tacacs != null && !tacacs.fromCluster.write(TacacsClusterLink.RESULT_MSG, buffer, offset, length)) {
+                stats.incrementShared(Counter.RING_FULL); // the device's record times out and is sent again
+            }
+            return;
+        }
         if (headerDecoder.templateId() == io.radiusward.protocol.SqnResultDecoder.TEMPLATE_ID) {
             if (reservations != null) {
                 sqnResult.wrapAndApplyHeader(buffer, offset, headerDecoder);
@@ -203,6 +213,14 @@ final class ClusterClientAgent implements Agent, EgressListener {
         if (!fromCluster.write(UdpAgent.NEW_LEADER_MSG, signal, 0, 1)) {
             stats.incrementShared(Counter.RING_FULL); // NAS retransmits remain the fallback
         }
+        if (tacacs != null && !tacacs.fromCluster.write(TacacsClusterLink.NEW_LEADER_MSG, signal, 0, 1)) {
+            stats.incrementShared(Counter.RING_FULL); // the device's record times out and is sent again
+        }
+    }
+
+    /** TACACS+ accounting records (ADR 0070); set before the agent starts. */
+    void tacacs(TacacsClusterLink link) {
+        this.tacacs = link;
     }
 
     /** Questions to the replicated state (CoA, ADR 0036); set before the agent starts. */

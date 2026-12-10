@@ -133,6 +133,9 @@ public final class StateMachineReplica implements ClusterLogReader.Listener {
             }
         } else if (outcome == LogApplier.AUTH_RESERVATION) {
             applier.claimSweepTimer(); // as the service does after a reservation
+        } else if (outcome == LogApplier.TACACS_ACCOUNTING
+                && applier.tacacsResult() != io.radiusward.cluster.service.AccountingStateMachine.TACACS_UNSUPPORTED) {
+            applier.claimSweepTimer(); // as the service does after a TACACS+ record, once state version 10 is active
         }
     }
 

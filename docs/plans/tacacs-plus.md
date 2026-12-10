@@ -3,7 +3,7 @@
 Design: [ADR 0070](../adr/0070-tacacs-plus.md). Protocol: [RFC 8907](https://www.rfc-editor.org/rfc/rfc8907); over TLS 1.3:
 [RFC 9887](https://www.rfc-editor.org/rfc/rfc9887).
 
-Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 (the codec), T3 (the agent), T4 (authentication) and T5 (command authorization) done, T6 next. Decisions: all three services (D1), a users-file-style rules file
+Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 (the codec), T3 (the agent), T4 (authentication), T5 (command authorization) and T6 (accounting through the cluster) done, T7 next. Decisions: all three services (D1), a users-file-style rules file
 (D2), TLS 1.3 from the start with plain TACACS+ opt-in per device (D3), before the generic JDBC sink (D4), accounting
 as events (D5), devices in the NAS registry (D6).
 
@@ -19,7 +19,7 @@ Each package is its own branch and pull request, with its tests and docs, merged
 | T3 | the TACACS+ agent: TLS 1.3, plain opt-in, devices, connections | ✅ |
 | T4 | authentication, and the TACACS+ client for tests | ✅ |
 | T5 | command authorization: the rules file and its evaluation | ✅ |
-| T6 | accounting through the cluster | |
+| T6 | accounting through the cluster | ✅ |
 | T7 | export of TACACS+ records to the sinks | |
 | T8 | embedded radiusward and the JUnit extension | |
 | T9 | interop, fault injection, dashboards | |
@@ -161,12 +161,31 @@ Done. As built:
 
 - A new command in the replicated log (SBE): the device, `task_id`, START/STOP/WATCHDOG, user, port, remote address,
   time and the arguments.
-- Applied by a new state-machine rule behind state version 9 (`atLeast(9)`, ADR 0005), activated once every member runs
-  it: deduplicated by device, `task_id` and record type, kept as events (D5), the duplicate keys purged like the
+- Applied by a new state-machine rule behind state version 10 (`atLeast(10)`, ADR 0005; 9 went to ADR 0072),
+  activated once every member runs it: deduplicated by device, `task_id` and record type, kept as events (D5), the duplicate keys purged like the
   RADIUS exact keys.
 - The REPLY goes out only after the commit; without a majority the request stays unanswered (the ACK boundary).
 - Tests: the state machine, determinism (`DeterminismRulesTest`), retransmissions after a reconnect, an e2e test
   across a leader failover.
+
+Done. As built:
+- `TacacsAccounting` (id 32) and `TacacsAccountingResult` (id 33), schema version 9. The record key is the RADIUS
+  server's hash of the revealed body (record type, user, port, remote address, arguments) told apart by the device and
+  from RADIUS's exact keys; the session id is left out, since a device sends a record again in a new session.
+- No new replicated state: the key goes into the exact-key window RADIUS uses for events without a session (15
+  minutes, in the snapshots already), the record counts with the applied and duplicate events, and its change goes
+  into the digest. Before state version 10 nothing changes, not even the sweep timer, so a member without the message
+  stays identical; the exporter's replica claims the timer the same way and skips the command (its `LogApplier` result
+  is negative): exporting it is T7. Like a RADIUS accounting entry, a record is refused (`EXPORT_LAG`) while a required
+  sink is over its lag, decided in version 10 so that T7 needs no new state version for it; the exporter's
+  checkpoints move past TACACS+ records it skips, so they make no lag of their own.
+- The RADIUS server: `TacacsClusterLink`, rings of their own between the TACACS+ agent and the cluster client (the
+  accounting ring has one producer); the correlation id is the session's route; `TacacsAccountingPending` keeps each
+  command for a new leader and frees it when the session ends. Without a commit within `tacacs.auth.timeout` the
+  device gets ERROR (never SUCCESS), so it sends the record again; a resend after a commit is a duplicate.
+- Tests: `TacacsAccountingTest` (the rule, the gate, a snapshot, two members on one log), `TacacsAccountingIT` (three
+  members: commit, duplicates across sessions and RADIUS servers, a WATCHDOG, a leader failover, the gate),
+  `ClusterClientAgentTest`, and `ServerAllocationIT` for the agent's part.
 
 ## T7 Export
 

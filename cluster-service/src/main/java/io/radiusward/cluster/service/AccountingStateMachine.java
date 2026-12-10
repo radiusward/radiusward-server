@@ -41,9 +41,12 @@ public final class AccountingStateMachine {
      * NAS entry = {@link StateVersions#BASELINE}. From 6 on, new rules check {@link #atLeast(int)}: 6 users and
      * devices of sessions, {@code AuthReservation} (simultaneous use); 7 identifying attributes and first event of
      * sessions; 8 SIM sequence numbers (ADR 0061); 9 at most {@link #SWEEP_MAX_IDLE} idle sessions closed per sweep
-     * (ADR 0072).
+     * (ADR 0072); 10 TACACS+ accounting records (ADR 0070).
      */
-    public static final int STATE_VERSION = 9;
+    public static final int STATE_VERSION = 10;
+
+    /** {@link #tacacsAccounting} before state version 10 is active: nothing recorded, nothing changed. */
+    public static final int TACACS_UNSUPPORTED = -1;
 
     /**
      * Idle sessions one sweep closes at most (state version 9, ADR 0072); the rest wait for the next sweep, which the
@@ -438,6 +441,36 @@ public final class AccountingStateMachine {
                     }
                 }
             }
+        }
+        return outcome;
+    }
+
+    /**
+     * A TACACS+ accounting record (state version 10, ADR 0070): kept as an event in the log, deduplicated by its record
+     * key (the device, the record type and the whole record, hashed by the RADIUS server) in the exact-key window, like
+     * the RADIUS events without a session. Counted with the accounting events. Like a RADIUS accounting entry it is
+     * refused while a required sink is over its lag (ADR 0017): nothing is acknowledged that cannot be exported.
+     *
+     * @param position the record's log position, for the export lag
+     * @return {@link Outcomes#APPLIED}, {@link Outcomes#DUPLICATE}, {@link Outcomes#REJECTED_EXPORT_LAG} or
+     *     {@link #TACACS_UNSUPPORTED}
+     */
+    public int tacacsAccounting(long recordKeyHi, long recordKeyLo, long position, long now) {
+        if (!atLeast(10)) {
+            return TACACS_UNSUPPORTED;
+        }
+        if (export.blocks(position, now)) {
+            countRejected();
+            export.commandProcessed(position);
+            return Outcomes.REJECTED_EXPORT_LAG;
+        }
+        export.commandProcessed(position);
+        int outcome = exactOnly(recordKeyHi, recordKeyLo, now);
+        if (outcome == Outcomes.APPLIED) {
+            applied++;
+            digest = mix(digest, 0x7ac_0010L, recordKeyHi, recordKeyLo, 0);
+        } else {
+            duplicates++;
         }
         return outcome;
     }

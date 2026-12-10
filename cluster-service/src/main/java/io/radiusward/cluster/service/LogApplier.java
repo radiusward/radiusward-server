@@ -46,6 +46,12 @@ public final class LogApplier {
     /** An {@code SqnNext}; {@link #sqnResult()} holds the result (state version 8, ADR 0061). */
     public static final int SQN_NEXT = -7;
 
+    /**
+     * A {@code TacacsAccounting} record; {@link #tacacsResult()} holds the result (state version 10, ADR 0070). Negative
+     * like the other non-RADIUS commands, so the exporter never takes it for a RADIUS accounting event.
+     */
+    public static final int TACACS_ACCOUNTING = -8;
+
     private final AccountingStateMachine machine;
     private final MessageHeaderDecoder headerDecoder = new MessageHeaderDecoder();
     private final AccountingCommandDecoder commandDecoder = new AccountingCommandDecoder();
@@ -65,6 +71,9 @@ public final class LogApplier {
     private int reservationResult;
     private final io.radiusward.protocol.SqnNextDecoder sqnDecoder = new io.radiusward.protocol.SqnNextDecoder();
     private long sqnResult;
+    private final io.radiusward.protocol.TacacsAccountingDecoder tacacsDecoder =
+            new io.radiusward.protocol.TacacsAccountingDecoder();
+    private int tacacsResult;
     private int activationResult;
     private int activatedVersion;
     private final byte[] sinkName = new byte[ExportState.NAME_LENGTH];
@@ -139,8 +148,27 @@ public final class LogApplier {
                 sqnResult = machine.nextSqn(sqnDecoder.subscriberKey(), sqnDecoder.floor());
                 yield SQN_NEXT;
             }
+            case io.radiusward.protocol.TacacsAccountingDecoder.TEMPLATE_ID -> {
+                tacacsDecoder.wrapAndApplyHeader(buffer, offset, headerDecoder);
+                tacacsResult = machine.tacacsAccounting(
+                        tacacsDecoder.recordKeyHi(), tacacsDecoder.recordKeyLo(), position, timestamp);
+                yield TACACS_ACCOUNTING;
+            }
             default -> NOT_A_COMMAND;
         };
+    }
+
+    /** The {@code TacacsAccounting} decoded by the last {@link #apply} that returned {@link #TACACS_ACCOUNTING}. */
+    public io.radiusward.protocol.TacacsAccountingDecoder tacacsRecord() {
+        return tacacsDecoder;
+    }
+
+    /**
+     * {@link AccountingStateMachine#tacacsAccounting} result of the last {@link #TACACS_ACCOUNTING}: an {@link Outcomes}
+     * value, or {@link AccountingStateMachine#TACACS_UNSUPPORTED} when nothing changed.
+     */
+    public int tacacsResult() {
+        return tacacsResult;
     }
 
     /** The {@code AuthReservation} decoded by the last {@link #apply} that returned {@link #AUTH_RESERVATION}. */

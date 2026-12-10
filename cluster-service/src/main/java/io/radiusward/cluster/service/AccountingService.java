@@ -69,6 +69,8 @@ public final class AccountingService implements ClusteredService {
     private final io.radiusward.protocol.ActivateVersionResultEncoder activationEncoder =
             new io.radiusward.protocol.ActivateVersionResultEncoder();
     private final io.radiusward.protocol.SqnResultEncoder sqnEncoder = new io.radiusward.protocol.SqnResultEncoder();
+    private final io.radiusward.protocol.TacacsAccountingResultEncoder tacacsEncoder =
+            new io.radiusward.protocol.TacacsAccountingResultEncoder();
     private final io.radiusward.protocol.AuthReservationResultEncoder reservationEncoder =
             new io.radiusward.protocol.AuthReservationResultEncoder();
     private boolean holdWarned;
@@ -183,6 +185,8 @@ public final class AccountingService implements ClusteredService {
                 onAuthReservation(session, timestamp, buffer, offset, header);
             case io.radiusward.protocol.SqnNextDecoder.TEMPLATE_ID ->
                 onSqnNext(session, timestamp, buffer, offset, header);
+            case io.radiusward.protocol.TacacsAccountingDecoder.TEMPLATE_ID ->
+                onTacacsAccounting(session, timestamp, buffer, offset, header);
             case StateQueryDecoder.TEMPLATE_ID -> queries.state(session, buffer, offset, headerDecoder);
             case SessionQueryDecoder.TEMPLATE_ID -> queries.session(session, buffer, offset, headerDecoder);
             case io.radiusward.protocol.UserSessionsQueryDecoder.TEMPLATE_ID ->
@@ -234,6 +238,34 @@ public final class AccountingService implements ClusteredService {
                         });
         if (session != null) {
             reply(session, MessageHeaderEncoder.ENCODED_LENGTH + reservationEncoder.encodedLength());
+        }
+    }
+
+    /**
+     * A TACACS+ accounting record (ADR 0070): recorded, and answered after the commit. Before state version 10 nothing
+     * changes, not even the sweep timer, so a member that does not know the message stays identical.
+     */
+    private void onTacacsAccounting(
+            ClientSession session, long timestamp, DirectBuffer buffer, int offset, Header header) {
+        applier.apply(buffer, offset, header.position(), timestamp);
+        int result = applier.tacacsResult();
+        if (result != AccountingStateMachine.TACACS_UNSUPPORTED && applier.claimSweepTimer()) {
+            scheduleSweep(timestamp); // its record key leaves the exact-key window with the sweep
+        }
+        tacacsEncoder
+                .wrapAndApplyHeader(egressBuffer, 0, headerEncoder)
+                .correlationId(applier.tacacsRecord().correlationId())
+                .outcome(
+                        switch (result) {
+                            case Outcomes.APPLIED -> io.radiusward.protocol.TacacsAccountingOutcome.APPLIED;
+                            case Outcomes.DUPLICATE -> io.radiusward.protocol.TacacsAccountingOutcome.DUPLICATE;
+                            case Outcomes.REJECTED_EXPORT_LAG ->
+                                io.radiusward.protocol.TacacsAccountingOutcome.EXPORT_LAG;
+                            default -> io.radiusward.protocol.TacacsAccountingOutcome.UNSUPPORTED;
+                        })
+                .eventId(header.position());
+        if (session != null) {
+            reply(session, MessageHeaderEncoder.ENCODED_LENGTH + tacacsEncoder.encodedLength());
         }
     }
 

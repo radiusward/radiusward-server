@@ -7,8 +7,9 @@ package io.radiusward.server;
 import org.agrona.DirectBuffer;
 
 /**
- * The sessions of one TACACS+ connection (RFC 8907 §4.3, §5, §6): logins waiting for the user to type a name or
- * password, and logins and authorization requests the workers are deciding. A fixed table, one slot per session, allocated
+ * The sessions of one TACACS+ connection (RFC 8907 §4.3, §5, §6, §7): logins waiting for the user to type a name or
+ * password, logins and authorization requests the workers are deciding, and accounting records waiting for the
+ * cluster's commit. A fixed table, one slot per session, allocated
  * with the connection: the session id, where it stands, the last sequence number, and the user, port
  * and remote address of its START, kept for an interactive login's later rounds. Each slot has a generation, so a
  * late reply for a session that has gone is not taken for the next one in its slot. Used on the agent's thread only.
@@ -28,6 +29,7 @@ final class TacacsSessions {
 
     private final int[] id;
     private final int[] type;
+    private final int[] pending;
     private final int[] state;
     private final int[] sequence;
     private final int[] generation;
@@ -46,6 +48,7 @@ final class TacacsSessions {
     TacacsSessions(int capacity) {
         id = new int[capacity];
         type = new int[capacity];
+        pending = new int[capacity];
         state = new int[capacity];
         sequence = new int[capacity];
         generation = new int[capacity];
@@ -91,6 +94,7 @@ final class TacacsSessions {
             if (state[s] == FREE) {
                 id[s] = sessionId;
                 type[s] = service;
+                pending[s] = -1;
                 state[s] = IN_FLIGHT; // set by the caller to what it waits for
                 minorVersion[s] = minor;
                 privilegeLevel[s] = privilege;
@@ -136,7 +140,16 @@ final class TacacsSessions {
         return id[s];
     }
 
-    /** The session's packet type: {@code Tacacs.TYPE_AUTHENTICATION} or {@code TYPE_AUTHORIZATION}. */
+    /** The slot of the session's accounting command in {@link TacacsAccountingPending}; -1 without one. */
+    int pending(int s) {
+        return pending[s];
+    }
+
+    void pending(int s, int slot) {
+        pending[s] = slot;
+    }
+
+    /** The session's packet type: authentication, authorization or accounting. */
     int type(int s) {
         return type[s];
     }

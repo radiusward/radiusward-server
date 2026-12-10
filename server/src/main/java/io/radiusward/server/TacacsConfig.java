@@ -39,6 +39,8 @@ import java.util.TreeMap;
  * @param authTimeout a login or authorization request the workers have not decided by then is answered with ERROR
  *     ({@code tacacs.auth.timeout})
  * @param authorization command authorization: the rules file and its workers
+ * @param accountingPending accounting records waiting for the cluster's commit at once
+ *     ({@code tacacs.accounting.pending}); beyond, ERROR
  * @param devices the NAS entries that may use TACACS+, by name
  */
 public record TacacsConfig(
@@ -58,6 +60,7 @@ public record TacacsConfig(
         Duration sessionTimeout,
         Duration authTimeout,
         Authorization authorization,
+        int accountingPending,
         Map<String, Device> devices) {
 
     /** TLS 1.3 only (RFC 9887 §3.1): TACACS+ over TLS has no older peers to serve. */
@@ -80,6 +83,7 @@ public record TacacsConfig(
             Duration.ZERO,
             Duration.ZERO,
             Authorization.NONE,
+            0,
             Map.of());
 
     /**
@@ -177,6 +181,7 @@ public record TacacsConfig(
                 config.positive("tacacs.session.timeout", Duration.ofMinutes(2)),
                 config.positive("tacacs.auth.timeout", Duration.ofSeconds(10)),
                 Authorization.from(config),
+                config.integer("tacacs.accounting.pending", 256, 1, 65_536),
                 devices);
     }
 
