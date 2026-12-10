@@ -511,10 +511,7 @@ class TacacsAuthenticationIT {
             assertThat(error.status()).isEqualTo(Tacacs.AUTHEN_STATUS_ERROR);
             assertThat(error.message()).isEqualTo("no answer from the identity stores");
             release.countDown();
-            Await.until(
-                    Duration.ofSeconds(5),
-                    "the late answer let go",
-                    () -> agent.get(false, Counter.REPLIES_STALE) == 1);
+            Await.until(Duration.ofSeconds(5), "the late answer let go", () -> agent.staleReplies() == 1);
             device.send(pap(device, 82, "alice", "arctangent"));
             assertThat(reply(device.receive(), 82, 2).status()).isEqualTo(Tacacs.AUTHEN_STATUS_PASS);
         }

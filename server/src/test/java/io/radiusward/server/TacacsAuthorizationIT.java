@@ -316,10 +316,10 @@ class TacacsAuthorizationIT {
             Await.until(
                     Duration.ofSeconds(5),
                     "the late decision let go",
-                    () -> agent.get(false, Counter.REPLIES_STALE) == 1
-                            && agent.authorizations().inUse() == 0);
+                    () -> agent.staleReplies() == 1 && agent.authorizations().inUse() == 0);
         }
         assertThat(agent.get(false, Counter.AUTH_BUSY)).isEqualTo(1);
         assertThat(agent.get(false, Counter.AUTH_TIMEOUTS)).isEqualTo(1);
+        assertThat(radiusServer.metrics()).contains("radiusward_server_tacacs_replies_stale_total{server=\"1\"} 1");
     }
 }

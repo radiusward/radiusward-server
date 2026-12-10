@@ -103,8 +103,6 @@ final class TacacsAgent implements Agent {
         AUTH_TIMEOUTS,
         /** The user did not type the name or password within {@code tacacs.session.timeout}: the session ended. */
         SESSION_TIMEOUTS,
-        /** An answer for a session or connection that has gone. */
-        REPLIES_STALE,
         /** An authorization request permitted (PASS_ADD). */
         AUTHORIZED,
         /** An authorization request denied by the rules (FAIL). */
@@ -146,6 +144,12 @@ final class TacacsAgent implements Agent {
     private final HandshakeTasks tasks;
     private final EnumCounters<Counter> tlsCounts = new EnumCounters<>(Counter.class);
     private final EnumCounters<Counter> plainCounts = new EnumCounters<>(Counter.class);
+    /**
+     * Answers from the workers for a session or connection that has gone (answered by a timeout, or closed); not by
+     * transport, since the connection whose slot a route names may be gone or another one now.
+     */
+    private final java.util.concurrent.atomic.AtomicLong staleReplies = new java.util.concurrent.atomic.AtomicLong();
+
     private final TacacsConnection.Handshakes handshakes = this::established;
     private final TacacsConnection.Packets packets = this::packet;
     private final java.util.function.Consumer<SelectionKey> keyHandler = this::onKey;
@@ -746,7 +750,7 @@ final class TacacsAgent implements Agent {
                 || s >= c.sessions.capacity()
                 || c.sessions.state(s) != TacacsSessions.IN_FLIGHT
                 || c.sessions.generation(s) != TacacsLink.sessionGeneration(route)) {
-            (c != null ? c.counters : plainCounts).increment(Counter.REPLIES_STALE);
+            staleReplies.lazySet(staleReplies.get() + 1); // this thread only: the transport may be gone with it
             return null;
         }
         return c;
@@ -904,6 +908,11 @@ final class TacacsAgent implements Agent {
         }
     }
 
+    /** Answers from the workers for a session or connection that had gone. */
+    long staleReplies() {
+        return staleReplies.get();
+    }
+
     long get(boolean tls, Counter counter) {
         return (tls ? tlsCounts : plainCounts).get(counter);
     }
@@ -931,6 +940,10 @@ final class TacacsAgent implements Agent {
         }
         w.gauge("radiusward_server_tacacs_connections", "Open TACACS+ connections")
                 .sample(connections.open(), "server", radiusServer);
+        w.counter(
+                        "radiusward_server_tacacs_replies_stale_total",
+                        "Answers from the workers for a TACACS+ session that had gone: answered by a timeout, or closed")
+                .sample(staleReplies.get(), "server", radiusServer);
         if (config.credentials() != null) {
             w.counter(
                     "radiusward_server_tacacs_tls_reloads_total",
