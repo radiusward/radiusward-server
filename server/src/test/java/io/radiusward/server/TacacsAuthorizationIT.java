@@ -260,6 +260,37 @@ class TacacsAuthorizationIT {
         }
     }
 
+    /** SIGHUP and {@code POST /reload} (ADR 0054) read the rules again, also with the change check off. */
+    @Test
+    void aReloadOfTheConfigurationReadsTheRulesAgain() throws Exception {
+        start(Map.of("tacacs.rules.reload.interval", "0s"));
+        Config config = Config.of(Map.of(
+                "nas.local.address", "127.0.0.1",
+                "nas.local.secret", "radius-secret",
+                "auth.stores", "dir",
+                "auth.store.dir.type", "memory-directory",
+                "auth.plugins.dir", dir.resolve("no-plugins").toString()));
+        try (TacacsClient client = plain()) {
+            assertThat(client.authorize("eve", "service=shell", "cmd=").passed())
+                    .isFalse();
+            Files.writeString(rules, RULES + "eve priv-lvl=1\n");
+            assertThat(client.authorize("eve", "service=shell", "cmd=").passed())
+                    .as("not checked for changes")
+                    .isFalse();
+            assertThat(radiusServer.reload(config)).endsWith("TACACS+ rules: 3");
+            assertThat(client.authorize("eve", "service=shell", "cmd=").passed())
+                    .isTrue();
+
+            Files.writeString(rules, "eve color=red\n");
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> radiusServer.reload(config))
+                    .isInstanceOf(io.radiusward.common.config.ConfigException.class)
+                    .hasMessageContaining("unknown setting color");
+            assertThat(client.authorize("eve", "service=shell", "cmd=").passed())
+                    .as("a reload that does not load changes nothing")
+                    .isTrue();
+        }
+    }
+
     @Test
     void aDecisionThatTakesTooLongGetsAnErrorAndTheWorkersAreLimited() throws Exception {
         start(Map.of("tacacs.auth.timeout", "300ms", "tacacs.authorization.pending", "1"));

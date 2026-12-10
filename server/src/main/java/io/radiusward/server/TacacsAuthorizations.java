@@ -41,6 +41,7 @@ final class TacacsAuthorizations {
     private final int[] free;
     private int freeCount;
     private volatile AuthLog authLog;
+    private TacacsRulesFile rules;
 
     /** @param maxBody the longest body a request may have ({@code tacacs.max.body}), at most 64k kept per slot */
     TacacsAuthorizations(int capacity, int maxBody) {
@@ -87,6 +88,15 @@ final class TacacsAuthorizations {
 
     int requestOffset(int slot) {
         return slot * requestSize;
+    }
+
+    /** The rules the workers decide by, for a reload of the configuration; set before the workers start. */
+    void rules(TacacsRulesFile rules) {
+        this.rules = rules;
+    }
+
+    TacacsRulesFile rules() {
+        return rules;
     }
 
     /** The authentication log (ADR 0058) the workers write decisions to; {@code null}: none. */

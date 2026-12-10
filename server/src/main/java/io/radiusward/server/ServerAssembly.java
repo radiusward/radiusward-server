@@ -167,6 +167,7 @@ final class ServerAssembly {
                             name -> registry.clients().stream()
                                     .anyMatch(n -> n.name().equals(name)),
                             System::currentTimeMillis);
+                    authorizations.rules(rules);
                     TacacsAuthorizer.Groups groups = handler instanceof StoreAccessHandler stores
                             ? TacacsAuthorizer.of(stores)
                             : TacacsAuthorizer.Groups.NONE;

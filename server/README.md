@@ -119,7 +119,7 @@ nas.local.message-authenticator=optional
 | `proxy.enabled`, `realm.<id>.*`, `pool.<id>.*`, `home.<id>.*` | [Proxying](../docs/configuration.md#proxying-server) |
 | `coa.*` | [CoA and Disconnect](../docs/configuration.md#coa-and-disconnect-server) |
 
-NAS entries, identity stores, counters, pools, TOTP, CUI, the reject delay, rules and trace conditions reload on
+NAS entries, identity stores, counters, pools, TOTP, CUI, the reject delay, rules, the TACACS+ rules and trace conditions reload on
 SIGHUP or `POST /reload` ([ADR 0054](../docs/adr/0054-config-reload.md)); everything else needs a restart.
 
 ## Requirements

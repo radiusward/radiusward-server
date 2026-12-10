@@ -12,7 +12,7 @@ port to listen on may be 0: any free one; a server to reach, from 1). A choice, 
 accepted in any case. A value out of its range stops the start with the key, the range and the value named.
 Examples: [config/local](../config/local).
 
-RADIUS servers reload NAS entries, identity stores, counters, pools, TOTP, CUI, the reject delay, rules and trace conditions on SIGHUP or
+RADIUS servers reload NAS entries, identity stores, counters, pools, TOTP, CUI, the reject delay, rules, the TACACS+ rules and trace conditions on SIGHUP or
 `POST /reload` ([ADR 0054](adr/0054-config-reload.md)); everything else needs a restart.
 
 ## Common
@@ -253,8 +253,10 @@ alice,bob         devices=lab-r1       priv-lvl=15  commands=all        idletime
   exactly, group names ignoring case.
 - A store that cannot answer, or no decision within `tacacs.auth.timeout`, gets ERROR. Each decision goes to the
   authentication log (ADR 0058) as `TACACS+ authorization of <command line or shell>: <why>`.
-- A file that does not parse stops the RADIUS server at start; a later change that does not parse keeps the rules in
-  use and is logged. `radiusward admin tacacs-check` says which rule decides a user, device and command.
+- The file is read again on SIGHUP or `POST /reload` with the rest of the configuration, and when it changes (checked
+  every `tacacs.rules.reload.interval`). A file that does not parse stops the RADIUS server at start and fails a
+  reload; a change found by the check that does not parse keeps the rules in use and is logged. `radiusward admin
+  tacacs-check` says which rule decides a user, device and command.
 
 | Key | Default | Meaning |
 |---|---|---|

@@ -151,8 +151,10 @@ Done. As built:
   the agent copies the request into a slot and sends the worker's RESPONSE, allocating nothing (`ServerAllocationIT`).
   A store that cannot answer, or a decision later than `tacacs.auth.timeout`, gets ERROR. Groups' check items do not
   apply (they are conditions on RADIUS requests); the users file has no groups, so its users are named in rules.
-- Reload: the file is checked for changes every `tacacs.rules.reload.interval`, like `auth.rules` (ADR 0051), rather
-  than on `SIGHUP`; a broken change keeps the rules in use. Decisions go to the authentication log (ADR 0058).
+- Reload: with the rest of the configuration on `SIGHUP` or `POST /reload` (ADR 0054), where a file that does not parse
+  fails the reload and changes nothing; and, like `auth.rules` (ADR 0051), when the file changes, checked every
+  `tacacs.rules.reload.interval`, where a broken change keeps the rules in use. Decisions go to the authentication log
+  (ADR 0058).
 - `radiusward admin tacacs-check`: the dry run, offline, with the user's groups given.
 
 ## T6 Accounting through the cluster

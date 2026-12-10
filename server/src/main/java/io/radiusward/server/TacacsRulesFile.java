@@ -15,8 +15,9 @@ import org.apache.logging.log4j.Logger;
 
 /**
  * The TACACS+ rules file ({@code tacacs.rules}), checked for changes at most every {@code tacacs.rules.reload.interval}
- * by the worker that asks: a change that parses is used from the next request on, one that does not keeps the rules in
- * use and is logged. A file that does not parse at start stops the RADIUS server.
+ * by the worker that asks, and read again with the rest of the configuration on {@code SIGHUP} or {@code POST /reload}
+ * (ADR 0054): a change that parses is used from the next request on, one that does not keeps the rules in use (and is
+ * logged, or fails the reload). A file that does not parse at start stops the RADIUS server.
  */
 final class TacacsRulesFile {
 
@@ -66,6 +67,23 @@ final class TacacsRulesFile {
         } catch (RuntimeException e) {
             LOG.warn("TACACS+ rules not reloaded, the previous ones stay: {}", e.getMessage());
         }
+    }
+
+    /**
+     * Reads the file now, for a reload of the configuration: the rules it holds, not yet used.
+     *
+     * @param knownDevice the NAS entries of the configuration being loaded
+     * @throws io.radiusward.common.config.ConfigException if it does not parse
+     */
+    TacacsRules read(Predicate<String> knownDevice) {
+        return TacacsRules.read(path, knownDevice);
+    }
+
+    /** Uses rules read by {@link #read}; a change to the file after it is read again as usual. */
+    synchronized void use(TacacsRules next) {
+        rules = next;
+        modified = modified();
+        LOG.info("TACACS+ rules reloaded: {} from {}", next.size(), path);
     }
 
     private long modified() {
