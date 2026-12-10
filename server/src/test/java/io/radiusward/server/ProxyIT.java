@@ -249,6 +249,55 @@ class ProxyIT {
                 .isNull();
     }
 
+    private long proxied(String home, String result) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                        "radiusward_server_proxy_requests_total\\{server=\"1\",home=\"" + home + "\",result=\"" + result
+                                + "\"\\} (\\d+)")
+                .matcher(radiusServer.metrics());
+        return m.find() ? Long.parseLong(m.group(1)) : -1;
+    }
+
+    @Test
+    void forgedAndMalformedAnswersFromAHomeServerAreIgnored() throws Exception {
+        // one home server, never declared dead nor probed meanwhile: every answer below reaches the proxy's check
+        int port =
+                start(Map.of("pool.partner.servers", "a", "proxy.dead.after", "60s", "proxy.status.interval", "60s"));
+        int n = 0;
+        for (FakeHomeServer.Mode mode : new FakeHomeServer.Mode[] {
+            FakeHomeServer.Mode.WRONG_SECRET,
+            FakeHomeServer.Mode.WRONG_CODE,
+            FakeHomeServer.Mode.WRONG_IDENTIFIER,
+            FakeHomeServer.Mode.TRUNCATED
+        }) {
+            a.mode = mode;
+            long before = proxied("a", "invalid");
+            byte[] request = pap("mallory@partner.example", "x", "aa-bb-cc-00-09-0" + n++);
+            assertThat(send(port, request, Duration.ofSeconds(1)))
+                    .as(mode + ": nothing reaches the NAS")
+                    .isNull();
+            assertThat(proxied("a", "invalid"))
+                    .as(mode + ": counted as invalid")
+                    .isGreaterThan(before);
+        }
+        assertThat(proxied("a", "accepted")).as("none taken for an answer").isZero();
+    }
+
+    @Test
+    void aFullProxyDropsTheRequestForTheNasToAskAgain() throws Exception {
+        int port = start(
+                Map.of("pool.partner.servers", "a", "proxy.pending", "1", "proxy.timeout", "2s", "proxy.retries", "0"));
+        a.mode = FakeHomeServer.Mode.SILENT;
+        send(port, pap("first@partner.example", "x", "aa-bb-cc-00-0a-01"), Duration.ofMillis(100));
+        byte[] second = pap("second@partner.example", "x", "aa-bb-cc-00-0a-02");
+        assertThat(send(port, second, Duration.ofMillis(500)))
+                .as("no slot: no answer, the NAS retransmits")
+                .isNull();
+        assertThat(radiusServer.metrics())
+                .contains("radiusward_server_access_requests_total{server=\"1\",result=\"proxied\"} 1")
+                .contains("radiusward_server_access_requests_total{server=\"1\",result=\"busy\"} 1");
+        assertThat(a.requests).as("only the first reached the home server").hasSize(1);
+    }
+
     @Test
     void failoverToTheNextHomeServerAndBack() throws Exception {
         int port = start(Map.of());
