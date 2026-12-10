@@ -32,8 +32,8 @@ java -jar distribution/target/radiusward.jar server --config config/local/server
 | Proxying | `Proxy`, `HomeServers`, `RealmDiscovery`: realms sent to home servers, with failover ([ADR 0037](../docs/adr/0037-proxying.md)) |
 | CoA and Disconnect | `DynamicAuthorization`, `CoaService`, `CoaApi`: RFC 5176 requests to the NAS, through an HTTP API ([ADR 0036](../docs/adr/0036-coa-and-session-identity.md)) |
 
-It never blocks and never allocates per packet (`ServerAllocationIT`, 100k accounting packets and 100k
-Access-Requests). A retransmit of a request pending for over 1 s (`server.retransmit.resubmit.after`) is resubmitted,
+It never blocks and never allocates per packet (`ServerAllocationIT`, 100k accounting packets over UDP
+and over TCP, and 100k Access-Requests). A retransmit of a request pending for over 1 s (`server.retransmit.resubmit.after`) is resubmitted,
 so commands lost with a failed leader are recovered.
 
 ### Classes

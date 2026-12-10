@@ -14,7 +14,6 @@ import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import javax.net.ssl.SSLEngine;
@@ -92,6 +91,7 @@ final class RadsecAgent implements Agent {
     private final EnumCounters<Counter> tcpCounts = new EnumCounters<>(Counter.class);
     private final MessageHandler replyHandler = this::onReply;
     private final MessageHandler coaHandler = this::onCoa;
+    private final java.util.function.Consumer<SelectionKey> keyHandler = this::onKey;
     private final StreamConnection.Handshakes handshakes = this::established;
     private final ByteBuffer reply = ByteBuffer.allocate(RadiusPacket.MAX_LENGTH);
 
@@ -209,37 +209,7 @@ final class RadsecAgent implements Agent {
     public int doWork() throws IOException {
         now = clock.nanoTime();
         int work = 0;
-        if (selector.selectNow() > 0) {
-            Iterator<SelectionKey> keys = selector.selectedKeys().iterator();
-            while (keys.hasNext()) {
-                SelectionKey key = keys.next();
-                keys.remove();
-                work++;
-                if (!key.isValid()) {
-                    continue;
-                }
-                if (key.isAcceptable() && key.attachment() instanceof Integer port) {
-                    acceptPlain((ServerSocketChannel) key.channel(), port);
-                } else if (key.isAcceptable()) {
-                    accept();
-                } else if (key.attachment() instanceof DtlsServer d) {
-                    d.receive(now);
-                } else if (key.attachment() instanceof StreamConnection c) {
-                    try {
-                        if (key.isReadable() && !c.read(now)) {
-                            close(c);
-                            continue;
-                        }
-                        watch(c);
-                        if (key.isValid() && key.isWritable()) {
-                            c.flush();
-                        }
-                    } catch (IOException e) {
-                        failed(c, e);
-                    }
-                }
-            }
-        }
+        work += selector.selectNow(keyHandler); // without the selected-key set's iterator: no allocation
         work += resumeHandshakes();
         work += resumePaused();
         if (auth) {
@@ -252,6 +222,38 @@ final class RadsecAgent implements Agent {
             nextHousekeeping = now + HOUSEKEEPING_INTERVAL_NS;
         }
         return work;
+    }
+
+    /** One ready key: a listener to accept from, the DTLS socket, or a connection to read and write. */
+    private void onKey(SelectionKey key) {
+        if (!key.isValid()) {
+            return;
+        }
+        try {
+            if (key.isAcceptable() && key.attachment() instanceof Integer port) {
+                acceptPlain((ServerSocketChannel) key.channel(), port);
+            } else if (key.isAcceptable()) {
+                accept();
+            } else if (key.attachment() instanceof DtlsServer d) {
+                d.receive(now);
+            }
+        } catch (IOException e) {
+            LOG.warn("RadSec listener: {}", e.toString());
+        }
+        if (key.attachment() instanceof StreamConnection c) {
+            try {
+                if (key.isReadable() && !c.read(now)) {
+                    close(c);
+                    return;
+                }
+                watch(c);
+                if (key.isValid() && key.isWritable()) {
+                    c.flush();
+                }
+            } catch (IOException e) {
+                failed(c, e);
+            }
+        }
     }
 
     private void failed(StreamConnection c, IOException e) {
