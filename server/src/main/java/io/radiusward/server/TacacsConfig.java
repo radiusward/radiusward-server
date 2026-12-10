@@ -63,7 +63,27 @@ public record TacacsConfig(
      *     certificate of {@code tacacs.tls.ca}
      * @param key the shared key of plain TACACS+ ({@code nas.<name>.tacacs.key}); {@code null}: TLS only
      */
-    public record Device(boolean tls, String identity, byte[] key) {}
+    public record Device(boolean tls, String identity, byte[] key) {
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Device d
+                    && tls == d.tls
+                    && java.util.Objects.equals(identity, d.identity)
+                    && java.util.Arrays.equals(key, d.key);
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hash(tls, identity, java.util.Arrays.hashCode(key));
+        }
+
+        /** Never the key itself. */
+        @Override
+        public String toString() {
+            return "Device[tls=" + tls + ", identity=" + identity + ", key=" + (key == null ? "none" : "set") + "]";
+        }
+    }
 
     public static TacacsConfig from(Config config, String listenHost) {
         if (!config.bool("tacacs.enabled", false)) {

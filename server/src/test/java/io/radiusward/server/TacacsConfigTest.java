@@ -76,6 +76,13 @@ class TacacsConfigTest {
         TacacsConfig.Device lab = c.devices().get("lab");
         assertThat(lab.tls()).isFalse();
         assertThat(lab.key()).isEqualTo("lab-key".getBytes(StandardCharsets.UTF_8));
+        assertThat(lab)
+                .as("by the key's content")
+                .isEqualTo(new TacacsConfig.Device(false, null, "lab-key".getBytes(StandardCharsets.UTF_8)))
+                .hasSameHashCodeAs(new TacacsConfig.Device(false, null, "lab-key".getBytes(StandardCharsets.UTF_8)))
+                .isNotEqualTo(new TacacsConfig.Device(false, null, "other".getBytes(StandardCharsets.UTF_8)));
+        assertThat(lab.toString()).doesNotContain("lab-key").contains("key=set");
+        assertThat(core.toString()).contains("identity=core.corp.test", "key=none");
     }
 
     @Test

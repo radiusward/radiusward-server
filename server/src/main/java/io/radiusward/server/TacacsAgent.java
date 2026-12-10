@@ -165,10 +165,15 @@ final class TacacsAgent implements Agent {
 
     private ServerSocketChannel listen(int port) throws IOException {
         ServerSocketChannel s = ServerSocketChannel.open();
-        s.bind(new InetSocketAddress(config.host(), port), 128);
-        s.configureBlocking(false);
-        s.register(selector, SelectionKey.OP_ACCEPT);
-        return s;
+        try {
+            s.bind(new InetSocketAddress(config.host(), port), 128);
+            s.configureBlocking(false);
+            s.register(selector, SelectionKey.OP_ACCEPT);
+            return s;
+        } catch (IOException e) {
+            s.close(); // not bound: nothing else would close it
+            throw e;
+        }
     }
 
     /** The TLS ({@code true}) or plain port actually bound; -1 without that listener. */
