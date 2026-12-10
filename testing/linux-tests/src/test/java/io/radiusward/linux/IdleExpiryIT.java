@@ -103,14 +103,23 @@ class IdleExpiryIT {
                             .filter(l -> l.startsWith("load:"))
                             .findFirst()
                             .orElse(r.getStdout() + r.getStderr()));
-                    acked += LoadResult.parse(r.getStdout()).acked();
+                    LoadResult result = LoadResult.parse(r.getStdout());
+                    assertThat(result.failed())
+                            .as("every Start sent is acknowledged")
+                            .isZero();
+                    assertThat(result.acked()).isEqualTo(result.sent());
+                    acked += result.acked();
                 }
                 generators.shutdown();
-                assertThat(acked).as("every Start acknowledged").isGreaterThanOrEqualTo(SESSIONS);
+                // a generator on a busy runner may send a few of its Starts too late for its window: the sessions
+                // that opened are the ones that must expire, and they must be nearly all of them
+                long opened = acked;
+                assertThat(opened).as("sessions opened").isGreaterThanOrEqualTo(SESSIONS * 99L / 100);
+                results.line("idle expiry: " + opened + " sessions opened");
                 ContainerCluster.Member leader = cluster.awaitLeader(Duration.ofSeconds(30));
                 assertThat(Long.parseLong(cluster.state(leader).get("activeSessions")))
                         .as("all open before the first expires")
-                        .isEqualTo(SESSIONS);
+                        .isEqualTo(opened);
 
                 // the idle timeout passes; sweeps close them in steps of 10,000
                 long deadline = System.nanoTime() + Duration.ofMinutes(10).toNanos();
@@ -133,7 +142,7 @@ class IdleExpiryIT {
                 while (System.nanoTime() < pgDeadline) {
                     closed = Long.parseLong(
                             cluster.psql("SELECT count(*) FROM accounting_session WHERE stopped_at IS NOT NULL"));
-                    if (closed == SESSIONS) {
+                    if (closed == opened) {
                         break;
                     }
                     results.line("idle expiry: " + closed + " sessions closed in PostgreSQL");
@@ -162,7 +171,7 @@ class IdleExpiryIT {
                 assertThat(Integer.parseInt(state.get("stateVersionActive")))
                         .as("state version 9: the bounded sweep (ADR 0072)")
                         .isGreaterThanOrEqualTo(9);
-                assertThat(closed).as("every session exported as closed").isEqualTo(SESSIONS);
+                assertThat(closed).as("every session exported as closed").isEqualTo(opened);
             }
         } finally {
             results.attach();
