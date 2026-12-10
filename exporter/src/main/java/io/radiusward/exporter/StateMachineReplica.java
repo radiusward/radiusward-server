@@ -31,6 +31,12 @@ public final class StateMachineReplica implements ClusterLogReader.Listener {
     /** What the cluster decided for one accounting event; called after the state machine applied it. */
     public interface OutcomeListener {
         void onCommand(long position, long timestamp, int outcome, LogApplier applier);
+
+        /**
+         * A TACACS+ accounting record (ADR 0070) once state version 10 is active: {@code result} an {@code Outcomes}
+         * value, the record in {@link LogApplier#tacacsRecord()}, its variable fields not read yet.
+         */
+        default void onTacacs(long position, long timestamp, int result, LogApplier applier) {}
     }
 
     private static final int SERVICE_ID = 0;
@@ -136,6 +142,9 @@ public final class StateMachineReplica implements ClusterLogReader.Listener {
         } else if (outcome == LogApplier.TACACS_ACCOUNTING
                 && applier.tacacsResult() != io.radiusward.cluster.service.AccountingStateMachine.TACACS_UNSUPPORTED) {
             applier.claimSweepTimer(); // as the service does after a TACACS+ record, once state version 10 is active
+            if (outcomes != null) {
+                outcomes.onTacacs(position, timestamp, applier.tacacsResult(), applier);
+            }
         }
     }
 

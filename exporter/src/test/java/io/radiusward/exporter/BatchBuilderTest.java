@@ -74,6 +74,99 @@ class BatchBuilderTest {
         return replica;
     }
 
+    /** A TACACS+ accounting record (ADR 0070), as the RADIUS server writes it into the log. */
+    private void tacacs(StateMachineReplica replica, long key, int flags, long now, String... args) {
+        io.radiusward.protocol.TacacsAccountingEncoder e = new io.radiusward.protocol.TacacsAccountingEncoder()
+                .wrapAndApplyHeader(buffer, 0, new MessageHeaderEncoder())
+                .correlationId(key)
+                .serverId(2)
+                .deviceId(1001)
+                .recordKeyHi(0x7ac)
+                .recordKeyLo(key)
+                .flags((short) flags)
+                .authenMethod((short) 6)
+                .privilegeLevel((short) 15)
+                .authenType((short) 1)
+                .authenService((short) 1);
+        byte[] user = "alice".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        e.putUser(user, 0, user.length);
+        byte[] port = "vty0".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        e.putPort(port, 0, port.length);
+        e.putRemoteAddress(new byte[0], 0, 0);
+        java.io.ByteArrayOutputStream raw = new java.io.ByteArrayOutputStream();
+        for (String a : args) {
+            byte[] b = a.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            raw.write(b.length);
+            raw.writeBytes(b);
+        }
+        byte[] bytes = raw.toByteArray();
+        e.putArguments(bytes, 0, bytes.length);
+        position += 128;
+        replica.onSessionMessage(position, now, buffer, 0, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
+    }
+
+    @Test
+    void committedTacacsRecordsAreExportedInEveryModeAndDuplicatesAreNot() {
+        for (boolean events : new boolean[] {true, false}) {
+            BatchBuilder builder = new BatchBuilder("pg", events);
+            StateMachineReplica replica = replica(builder, 0);
+            for (int m = 0; m < 3; m++) {
+                replica.machine().reportMemberVersion(m, 10, 3, false); // TACACS+ accounting active
+            }
+            tacacs(replica, 1, io.radiusward.export.TacacsRecord.START, 1_000, "task_id=7", "service=shell");
+            tacacs(replica, 1, io.radiusward.export.TacacsRecord.START, 2_000, "task_id=7", "service=shell");
+            tacacs(replica, 2, io.radiusward.export.TacacsRecord.STOP, 3_000, "task_id=7", "elapsed_time=60");
+            assertThat(builder.rows()).as("the duplicate is not exported").isEqualTo(2);
+
+            Batch batch = builder.take(1);
+            assertThat(batch.events()).isEmpty();
+            assertThat(batch.tacacs()).hasSize(2);
+            io.radiusward.export.TacacsRecord start = batch.tacacs().get(0);
+            assertThat(start.eventId()).isEqualTo(new UUID(0x7ac, 1));
+            assertThat(start.logPosition()).isEqualTo(position - 256);
+            assertThat(start.commitTime()).isEqualTo(1_000);
+            assertThat(start.deviceId()).isEqualTo(1001);
+            assertThat(start.serverId()).isEqualTo(2);
+            assertThat(start.user()).isEqualTo("alice");
+            assertThat(start.port()).isEqualTo("vty0");
+            assertThat(start.remoteAddress()).isEmpty();
+            assertThat(start.privilegeLevel()).isEqualTo(15);
+            assertThat(start.arguments()).containsExactly("task_id=7", "service=shell");
+            assertThat(start.type()).isEqualTo("start");
+            assertThat(batch.tacacs().get(1).argument("elapsed_time")).isEqualTo("60");
+            assertThat(batch.lastEventTime()).isEqualTo(3_000);
+            assertThat(builder.rows()).isZero();
+        }
+    }
+
+    @Test
+    void tacacsRecordsBeforeVersion10OrTheStartAreNotExported() {
+        BatchBuilder builder = new BatchBuilder("pg", true);
+        StateMachineReplica replica = replica(builder, 0);
+        tacacs(replica, 1, io.radiusward.export.TacacsRecord.START, 1_000, "task_id=1");
+        assertThat(builder.rows()).as("not committed before version 10").isZero();
+
+        BatchBuilder later = new BatchBuilder("pg", true);
+        StateMachineReplica again = replica(later, position + 128);
+        for (int m = 0; m < 3; m++) {
+            again.machine().reportMemberVersion(m, 10, 3, false);
+        }
+        tacacs(again, 2, io.radiusward.export.TacacsRecord.START, 2_000, "task_id=2");
+        assertThat(later.rows()).as("at or below the start position").isZero();
+        tacacs(again, 3, io.radiusward.export.TacacsRecord.START, 3_000, "task_id=3");
+        assertThat(later.rows()).isEqualTo(1);
+    }
+
+    @Test
+    void argumentsAreSplitAsWritten() {
+        assertThat(BatchBuilder.arguments(new byte[] {3, 'a', '=', 'b', 2, 'c', '*'}))
+                .containsExactly("a=b", "c*");
+        assertThat(BatchBuilder.arguments(new byte[] {9, 'x'}))
+                .as("a cut-off one")
+                .containsExactly("x");
+        assertThat(BatchBuilder.arguments(new byte[0])).isEmpty();
+    }
+
     @Test
     void appliedEventsAndLatestSessionPerKey() {
         BatchBuilder builder = new BatchBuilder("pg", true);

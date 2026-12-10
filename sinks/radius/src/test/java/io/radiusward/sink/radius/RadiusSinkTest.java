@@ -122,6 +122,40 @@ class RadiusSinkTest {
         assertThat(new String(alice, StandardCharsets.ISO_8859_1)).contains("alice@partner.example");
     }
 
+    /** TACACS+ accounting records (ADR 0070) are no RADIUS accounting: nothing of them goes to a home server. */
+    @Test
+    void tacacsRecordsAreNotForwarded() throws Exception {
+        UdpResponder home = new UdpResponder(SECRET);
+        closing.add(home);
+        RadiusSink sink = sink(Map.of("servers", home.address()));
+        io.radiusward.export.TacacsRecord record = new io.radiusward.export.TacacsRecord(
+                new java.util.UUID(0x7ac, 1),
+                5,
+                System.currentTimeMillis(),
+                1001,
+                1,
+                io.radiusward.export.TacacsRecord.STOP,
+                "alice@partner.example",
+                "vty0",
+                "",
+                15,
+                6,
+                1,
+                1,
+                List.of("task_id=7"));
+        sink.write(new Batch(
+                "home",
+                1,
+                0,
+                10,
+                0,
+                List.of(event("alice@partner.example", "s-7", System.currentTimeMillis())),
+                List.of(),
+                List.of(record)));
+        assertThat(home.packets).as("the RADIUS event only").hasSize(1);
+        assertThat(sink.forwardedCount()).isEqualTo(1);
+    }
+
     @Test
     void stripsTheRealmAndFailsOverToTheNextServer() throws Exception {
         UdpResponder silent = new UdpResponder(SECRET);

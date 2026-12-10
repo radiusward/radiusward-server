@@ -114,6 +114,37 @@ class FileSinkTest extends AccountingSinkContract {
         again.close();
     }
 
+    /** TACACS+ accounting records (ADR 0070): a line each, in every storage mode. */
+    @Test
+    void tacacsRecordsAreLinesInEveryMode() throws Exception {
+        io.radiusward.export.TacacsRecord record = new io.radiusward.export.TacacsRecord(
+                new java.util.UUID(9, 9),
+                300,
+                1_767_225_600_000L,
+                1001,
+                1,
+                io.radiusward.export.TacacsRecord.STOP,
+                "alice",
+                "vty0",
+                "192.0.2.9",
+                15,
+                6,
+                1,
+                1,
+                java.util.List.of("task_id=7", "cmd=show version <cr>"));
+        FileSink sink = new FileSink();
+        sink.open(context("sessions"));
+        sink.write(new io.radiusward.export.Batch(
+                "audit", 1, 200, 300, 1, java.util.List.of(), java.util.List.of(), java.util.List.of(record)));
+        sink.close();
+        assertThat(lines()).hasSize(1);
+        assertThat(lines().get(0))
+                .startsWith("{\"type\":\"tacacs\",\"event_id\":\"00000000-0000-0009-0000-000000000009\"")
+                .contains("\"record\":\"stop\"")
+                .contains("\"task_id\":\"7\"")
+                .endsWith("\"arguments\":[\"task_id=7\",\"cmd=show version <cr>\"]}");
+    }
+
     @Test
     void anUnconfirmedTailIsCutOffOnOpen() throws Exception {
         FileSink sink = new FileSink();

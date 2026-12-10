@@ -296,7 +296,11 @@ final class SinkRunner implements Runnable {
     private void writePending() throws Exception {
         long started = System.nanoTime();
         sink.write(pending);
-        status.batchWritten(pending.events().size() + pending.sessions().size(), System.nanoTime() - started);
+        status.batchWritten(
+                pending.events().size()
+                        + pending.sessions().size()
+                        + pending.tacacs().size(),
+                System.nanoTime() - started);
         durablePosition = pending.toPosition();
         if (pending.lastEventTime() > 0) {
             lastEventTime = pending.lastEventTime();

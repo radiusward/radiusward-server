@@ -9,10 +9,10 @@ import java.util.Locale;
 import java.util.UUID;
 
 /**
- * The JSON record of an exported event or session, the same for every sink that writes JSON (the file sink's lines,
- * the Kafka sink's record values): {@code {"type":"event",…}} and {@code {"type":"session",…}}, with the typed common
- * values and, for events, the canonical attribute JSON ({@link Attributes#JSON_FORMAT}). One object per call, without
- * a line break.
+ * The JSON record of an exported event, session or TACACS+ accounting record, the same for every sink that writes JSON
+ * (the file sink's lines, the Kafka sink's record values): {@code {"type":"event",…}}, {@code {"type":"session",…}}
+ * and {@code {"type":"tacacs",…}}, with the typed common values and, for events, the canonical attribute JSON
+ * ({@link Attributes#JSON_FORMAT}). One object per call, without a line break.
  */
 public final class ExportJson {
 
@@ -117,6 +117,52 @@ public final class ExportJson {
             common(out, attributes.common(s.rawAttributes()));
         }
         out.put('}');
+    }
+
+    /** The record of a TACACS+ accounting record (ADR 0070). */
+    public static String tacacs(TacacsRecord r) {
+        JsonBytes out = new JsonBytes();
+        tacacs(out, r);
+        return out.toString();
+    }
+
+    /**
+     * Appends the record of a TACACS+ accounting record as UTF-8 bytes: its identity and position, the record type
+     * ({@code start}, {@code stop}, {@code watchdog}, {@code update}) with the device's flags, who and where, the
+     * {@code task_id} for finding a session's records, and every argument in order as the device sent it.
+     */
+    public static void tacacs(JsonBytes out, TacacsRecord r) {
+        out.ascii("{\"type\":\"tacacs\",\"event_id\":\"");
+        uuid(out, r.eventId());
+        out.put('"');
+        field(out, "log_position", r.logPosition());
+        field(out, "committed_at", Instant.ofEpochMilli(r.commitTime()).toString());
+        field(out, "device_id", r.deviceId());
+        field(out, "server_id", r.serverId());
+        field(out, "record", r.type());
+        field(out, "flags", r.flags());
+        field(out, "user", emptyAsNull(r.user()));
+        field(out, "port", emptyAsNull(r.port()));
+        field(out, "remote_address", emptyAsNull(r.remoteAddress()));
+        field(out, "privilege_level", r.privilegeLevel());
+        field(out, "authen_method", r.authenMethod());
+        field(out, "authen_type", r.authenType());
+        field(out, "authen_service", r.authenService());
+        field(out, "task_id", r.argument("task_id"));
+        name(out, "arguments");
+        out.put('[');
+        for (int i = 0; i < r.arguments().size(); i++) {
+            if (i > 0) {
+                out.put(',');
+            }
+            out.quoted(r.arguments().get(i));
+        }
+        out.put(']');
+        out.put('}');
+    }
+
+    private static String emptyAsNull(String s) {
+        return s == null || s.isEmpty() ? null : s;
     }
 
     private static void common(JsonBytes out, Attributes.Common c) {

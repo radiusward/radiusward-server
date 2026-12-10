@@ -487,18 +487,19 @@ Cluster members; every member gets the same keys ([export.md](operations/export.
 | `sink.<name>.max.lag.bytes` | `0` (off) | lag limit by log bytes |
 | `sink.<name>.on.max.lag` | `block` if required, else `detach` | `block`: stop acknowledging new accounting; `detach`: release the log, alert |
 | `sink.<name>.batch.rows` / `batch.linger` | `5000` / `200ms` | batch size and wait |
-| `sink.<name>.mode` | `sessions` | `sessions` (one row per session) or `sessions+events` (plus history) |
+| `sink.<name>.mode` | `sessions` | `sessions` (one row per session) or `sessions+events` (plus history); TACACS+ accounting records are exported in both (ADR 0070) |
 
 PostgreSQL (`type=postgres`): `url` (required), `user`, `password`, `attributes` (`json` \| `raw` \| `none`,
 default `json`), `schema.manage` (`auto` \| `validate` \| `none`), `events.retention` (default `90d`, `0` keeps
-all), `sessions.retention` (closed sessions, default `0`: keep), `radacct.view` (`false`),
+all), `sessions.retention` (closed sessions, default `0`: keep), `tacacs.retention` (TACACS+ records, default `90d`,
+`0` keeps all), `radacct.view` (`false`),
 `connect.timeout.seconds` (`5`), `socket.timeout.seconds` (`120`). Plug-in settings are read from the files
 (environment variables override keys that are present there).
 
 File (`type=file`): `dir` (required), `mode`, `max.file.size` (`256m`).
 
 Kafka (`type=kafka`, [the sink's page](sinks/kafka.md)): `bootstrap.servers` (required), `mode`, `topic.sessions`
-(`radiusward.sessions`), `topic.events` (`radiusward.events`), `topic.checkpoints` (`radiusward.checkpoints`, compacted, one
+(`radiusward.sessions`), `topic.events` (`radiusward.events`), `topic.tacacs` (`radiusward.tacacs`), `topic.checkpoints` (`radiusward.checkpoints`, compacted, one
 partition), `transactional.id` (`radiusward-<sink>`), `transactions` (`true`; `false` keeps no position of its own),
 `create.topics` (`false`) with `partitions` and `replication.factor` (the brokers' defaults), `kafka.*` (any Kafka
 client setting except those the sink manages, e.g. `kafka.security.protocol`, `kafka.compression.type`;

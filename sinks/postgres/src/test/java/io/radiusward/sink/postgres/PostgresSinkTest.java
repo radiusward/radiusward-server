@@ -192,6 +192,90 @@ class PostgresSinkTest extends AccountingSinkContract {
                 .isNull(); // only typed attributes
     }
 
+    private static io.radiusward.export.TacacsRecord tacacs(long key, long position, long committed, String... args) {
+        return new io.radiusward.export.TacacsRecord(
+                new java.util.UUID(0x7ac, key),
+                position,
+                committed,
+                1001,
+                1,
+                io.radiusward.export.TacacsRecord.STOP,
+                "alice",
+                "vty0",
+                "192.0.2.9",
+                15,
+                6,
+                1,
+                1,
+                List.of(args));
+    }
+
+    /** TACACS+ accounting records (ADR 0070): inserted if absent by their record key, in every storage mode. */
+    @Test
+    void tacacsRecordsAreKeptOnceInEveryMode() throws Exception {
+        io.radiusward.export.TacacsRecord show =
+                tacacs(1, 100, T, "task_id=7", "service=shell", "cmd=show version <cr>", "timezone*UTC");
+        try (PostgresSink sink = open(Map.of("mode", "sessions"))) {
+            Batch b = new Batch("pg", 1, 0, 100, T, List.of(), List.of(), List.of(show));
+            sink.write(b);
+            sink.write(b);
+            Batch resent = new Batch(
+                    "pg", 1, 100, 300, T, List.of(), List.of(), List.of(tacacs(1, 250, T + 60_000, "task_id=7")));
+            sink.write(resent); // the same record committed again later, past the cluster's window
+        }
+        assertThat(count("SELECT count(*) FROM tacacs_accounting")).isEqualTo(1);
+        assertThat(value("SELECT record || ' ' || user_name || ' ' || task_id || ' ' || service || ' ' || cmd"
+                        + " FROM tacacs_accounting"))
+                .isEqualTo("stop alice 7 shell show version <cr>");
+        assertThat(value("SELECT array_to_string(arguments, '|') FROM tacacs_accounting"))
+                .isEqualTo("task_id=7|service=shell|cmd=show version <cr>|timezone*UTC");
+        assertThat(value("SELECT log_position || ' ' || device_id || ' ' || privilege_level FROM tacacs_accounting"))
+                .as("the first one kept")
+                .isEqualTo("100 1001 15");
+    }
+
+    @Test
+    void aTacacsRecordTheDatabaseRefusesGoesToQuarantine() throws Exception {
+        try (PostgresSink sink = open(Map.of())) {
+            sink.write(new Batch(
+                    "pg",
+                    1,
+                    0,
+                    100,
+                    T,
+                    List.of(),
+                    List.of(),
+                    List.of(tacacs(2, 50, T, "task_id=8"), tacacs(3, 90, T, "cmd=bad\u0000byte"))));
+            assertThat(sink.storedPosition()).isEqualTo(100);
+        }
+        assertThat(count("SELECT count(*) FROM tacacs_accounting"))
+                .as("the good one")
+                .isEqualTo(1);
+        assertThat(value("SELECT payload FROM quarantine")).isEqualTo("tacacs " + new java.util.UUID(0x7ac, 3));
+    }
+
+    @Test
+    void expiredTacacsRecordsAreRemoved() throws Exception {
+        long old = System.currentTimeMillis() - java.time.Duration.ofDays(120).toMillis();
+        try (PostgresSink sink = open(Map.of())) {
+            sink.write(new Batch(
+                    "pg",
+                    1,
+                    0,
+                    100,
+                    old,
+                    List.of(),
+                    List.of(),
+                    List.of(tacacs(4, 50, old, "task_id=1"), tacacs(5, 90, System.currentTimeMillis(), "task_id=2"))));
+        }
+        try (PostgresSink again = open(Map.of())) { // housekeeping runs after the first write of a session
+            again.write(new Batch("pg", 1, 100, 200, T, List.of(), List.of()));
+        }
+        assertThat(value("SELECT string_agg(task_id, ',') FROM tacacs_accounting"))
+                .as("90 days by default")
+                .isEqualTo("2");
+    }
+
     @Test
     void sessionsOnlyMoveForwardAndClosuresKeepWhatTheyDoNotKnow() throws Exception {
         try (PostgresSink sink = open(Map.of())) {
