@@ -3,7 +3,7 @@
 Design: [ADR 0070](../adr/0070-tacacs-plus.md). Protocol: [RFC 8907](https://www.rfc-editor.org/rfc/rfc8907); over TLS 1.3:
 [RFC 9887](https://www.rfc-editor.org/rfc/rfc9887).
 
-Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 (the codec) done, T3 next. Decisions: all three services (D1), a users-file-style rules file
+Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 (the codec) and T3 (the agent) done, T4 next. Decisions: all three services (D1), a users-file-style rules file
 (D2), TLS 1.3 from the start with plain TACACS+ opt-in per device (D3), before the generic JDBC sink (D4), accounting
 as events (D5), devices in the NAS registry (D6).
 
@@ -16,7 +16,7 @@ Each package is its own branch and pull request, with its tests and docs, merged
 | P3 | several selector threads in the RadSec agent, if P1's numbers call for it | not now (below) |
 | T1 | ADR 0070 and this plan | ✅ |
 | T2 | the TACACS+ codec ([`tacacs-codec`](../../tacacs-codec/README.md)) | ✅ |
-| T3 | the TACACS+ agent: TLS 1.3, plain opt-in, devices, connections | |
+| T3 | the TACACS+ agent: TLS 1.3, plain opt-in, devices, connections | ✅ |
 | T4 | authentication, and the TACACS+ client for tests | |
 | T5 | command authorization: the rules file and its evaluation | |
 | T6 | accounting through the cluster | |
@@ -81,11 +81,28 @@ TACACS+ round (reveal, decode, reply, hide) in about 670 ns, nearly all of it MD
   requests by service and result, drops).
 - Tests: the agent against a raw TLS and plain test client, connection limits, timeouts, malformed packets.
 
+Done: `TacacsAgent` with `TacacsConnection` and `TacacsConfig` in the RADIUS server. As built:
+- Keys: `nas.<name>.tacacs = true` lets a device connect over TLS, `nas.<name>.tacacs.identity` names its certificate
+  (alone, without an address, as for RadSec), `nas.<name>.tacacs.key` lets it use plain TACACS+; each listener opens
+  only when a device uses it. The server's certificate, CAs, revocation and reload are `tacacs.tls.*`, TLS 1.3 only.
+- Every packet is checked whole: header, the obfuscation flag against the transport (set over TLS, never over plain
+  TCP), the body revealed with the device's key and checked against its layout; a malformed one closes the connection.
+  Until T4–T6 every request is answered with its service's ERROR status, which ends its session.
+- The table of sessions per connection moved to T4: no session lives past its first packet before authentication
+  asks for a password, so T3 checks that every packet starts a session (sequence number 1) and answers anything else
+  with ERROR.
+- Single-connection mode, connections limited in total and per device, handshake and idle timeouts, metrics
+  `radiusward_server_tacacs_*`. `ServerAllocationIT` covers the plain TACACS+ path: no allocation per request.
+- Ports 300 and 49 are privileged: granting `CAP_NET_BIND_SERVICE` in the image, the chart and the systemd unit is
+  part of T10.
+
 ## T4 Authentication
 
 - PAP, CHAP, MS-CHAPv1 and MS-CHAPv2, from the identity stores and credential verifiers RADIUS uses (Active Directory
   over Netlogon included), with the MS-CHAP code of `radiusward-eap`.
 - The interactive ASCII login: GETUSER and GETPASS prompts, CONTINUE rounds, abort, kept per session on its connection.
+- The table of sessions per connection (moved from T3): sequence numbers tracked per session, a limit per connection,
+  a session timeout, requests in flight to the workers answered on the connection and generation they came from.
 - `enable` (the privilege-raising login) against its own credential.
 - The check items that apply (expiry, login times), the reject delay of ADR 0057, entries in the authentication log
   (ADR 0058).

@@ -93,6 +93,11 @@ final class PeerSlots<P> {
         return open.get();
     }
 
+    /** The established peers of a NAS index on the transports sharing the array. */
+    int peersOf(int nas) {
+        return connectedNas.get(nas);
+    }
+
     /** Whether a NAS index has an established peer on any transport. */
     boolean connected(int nas) {
         return nas >= 0 && nas < connectedNas.length() && connectedNas.get(nas) > 0;

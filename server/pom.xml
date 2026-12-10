@@ -99,6 +99,10 @@
         </dependency>
         <dependency>
             <groupId>io.radiusward</groupId>
+            <artifactId>radiusward-tacacs-codec</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.radiusward</groupId>
             <artifactId>radiusward-dictionaries</artifactId>
         </dependency>
         <dependency>

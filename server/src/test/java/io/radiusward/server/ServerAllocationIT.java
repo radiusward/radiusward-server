@@ -21,6 +21,7 @@ import java.lang.management.ManagementFactory;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
+import java.nio.channels.SocketChannel;
 import java.time.Duration;
 import org.agrona.concurrent.MessageHandler;
 import org.agrona.concurrent.UnsafeBuffer;
@@ -258,6 +259,97 @@ class ServerAllocationIT {
                 responses = client.read(response);
             }
             if (responses <= 0) {
+                throw new AssertionError("no reply for request " + i);
+            }
+        }
+    }
+
+    /**
+     * TACACS+ (ADR 0070) over plain TCP on one single-connection-mode connection: each authorization request read,
+     * revealed with the device's key, checked, answered and the reply obfuscated, all without allocating.
+     */
+    @Test
+    void tacacsPathDoesNotAllocate() throws Exception {
+        long[] clock = {1_000_000_000L};
+        byte[] key = "tac_plus_key".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        TacacsAgent agent = new TacacsAgent(
+                new TacacsConfig(
+                        true,
+                        "127.0.0.1",
+                        -1,
+                        0,
+                        null,
+                        4,
+                        4,
+                        64 << 10,
+                        true,
+                        Duration.ofSeconds(10),
+                        1,
+                        Duration.ZERO,
+                        java.util.Map.of("local", new TacacsConfig.Device(false, null, key))),
+                UdpAgentTest.registry(NasClient.MessageAuthenticatorPolicy.OPTIONAL),
+                () -> clock[0]);
+        agent.onStart();
+        try (SocketChannel device = SocketChannel.open(new InetSocketAddress("127.0.0.1", agent.localPort(false)))) {
+            device.configureBlocking(false);
+            ByteBuffer request = tacacsRequest(key);
+            ByteBuffer reply = ByteBuffer.allocateDirect(4096);
+            tacacsRounds(agent, device, request, reply, PACKETS); // warm-up
+            long before = THREADS.getCurrentThreadAllocatedBytes();
+            tacacsRounds(agent, device, request, reply, PACKETS);
+            long allocated = THREADS.getCurrentThreadAllocatedBytes() - before;
+
+            assertThat(agent.get(false, TacacsAgent.Counter.REPLIES)).isEqualTo(2L * PACKETS);
+            assertThat(allocated)
+                    .as("bytes allocated for %d requests (%.3f per request)", PACKETS, (double) allocated / PACKETS)
+                    .isLessThan(64 * 1024);
+        } finally {
+            agent.onClose();
+        }
+    }
+
+    /** A command authorization in single-connection mode, obfuscated with {@code key}, in a direct buffer. */
+    private static ByteBuffer tacacsRequest(byte[] key) {
+        UnsafeBuffer b = new UnsafeBuffer(new byte[512]);
+        byte[][] args = {
+            "service=shell".getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+            "cmd=show".getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+            "cmd-arg=running-config".getBytes(java.nio.charset.StandardCharsets.US_ASCII)
+        };
+        int length = new io.radiusward.tacacs.codec.TacacsEncoder()
+                .header(0, 1, io.radiusward.tacacs.codec.Tacacs.FLAG_SINGLE_CONNECT, 0x5EED)
+                .authorRequest(
+                        b,
+                        0,
+                        6,
+                        15,
+                        1,
+                        1,
+                        "alice".getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                        null,
+                        null,
+                        args,
+                        3);
+        new io.radiusward.tacacs.codec.Obfuscation().apply(b, 12, length - 12, 0x5EED, 0xC0, 1, key);
+        ByteBuffer request = ByteBuffer.allocateDirect(length);
+        b.getBytes(0, request, length);
+        return request;
+    }
+
+    private static void tacacsRounds(
+            TacacsAgent agent, SocketChannel device, ByteBuffer request, ByteBuffer reply, int count) throws Exception {
+        for (int i = 0; i < count; i++) {
+            request.clear();
+            while (request.hasRemaining()) {
+                device.write(request);
+            }
+            int read = 0;
+            for (int spin = 0; read == 0 && spin < 1_000_000; spin++) {
+                agent.doWork();
+                reply.clear();
+                read = device.read(reply);
+            }
+            if (read <= 0) {
                 throw new AssertionError("no reply for request " + i);
             }
         }

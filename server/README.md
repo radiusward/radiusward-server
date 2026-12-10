@@ -28,6 +28,7 @@ java -jar distribution/target/radiusward.jar server --config config/local/server
 | Authentication | `AuthAgent`, `AccessWorker`, `AuthStores`: Access-Requests decided on worker threads from identity stores and credential verifiers ([ADR 0020](../docs/adr/0020-authentication-path.md)) |
 | EAP | `EapAuthenticator`: MD5, TLS, PEAP, TTLS, TEAP, pwd, SIM, AKA and AKA′ ([ADR 0026](../docs/adr/0026-eap-framework.md)) |
 | RadSec, DTLS, TCP | `RadsecAgent`, `DtlsServer`: RADIUS over TLS, DTLS 1.2 and plain TCP ([ADR 0034](../docs/adr/0034-radsec.md)) |
+| TACACS+ | `TacacsAgent`: TACACS+ over TLS 1.3 and plain TCP for device administration, being built ([ADR 0070](../docs/adr/0070-tacacs-plus.md)) |
 | Proxying | `Proxy`, `HomeServers`, `RealmDiscovery`: realms sent to home servers, with failover ([ADR 0037](../docs/adr/0037-proxying.md)) |
 | CoA and Disconnect | `DynamicAuthorization`, `CoaService`, `CoaApi`: RFC 5176 requests to the NAS, through an HTTP API ([ADR 0036](../docs/adr/0036-coa-and-session-identity.md)) |
 
@@ -69,7 +70,9 @@ so commands lost with a failed leader are recovered.
 | `EapPwd` | EAP-pwd with group 19 ([ADR 0042](../docs/adr/0042-eap-pwd.md)) |
 | `EapSim`, `EapAka`, `SimIdentities`, `SimSubscriber`, `SimConfig` | EAP-SIM, EAP-AKA and EAP-AKA′ with MILENAGE, sequence numbers from the cluster, pseudonyms and fast re-authentication ([ADR 0061](../docs/adr/0061-eap-sim-aka.md)) |
 | **RadSec, DTLS, TCP** | |
-| `RadsecAgent`, `StreamConnection`, `DtlsServer`, `PeerSlots`, `EngineLoop`, `RadsecPeers`, `RadsecLink`, `RadsecConfig` | RadSec: TLS over TCP with `SSLEngine`, NAS by address and certificate, packets to the auth and accounting agents and replies back through rings by connection and generation, the slots and generations of either transport in `PeerSlots`, the `SSLEngine` loops of these and of the TLS and DTLS home server clients once in `EngineLoop` ([ADR 0034](../docs/adr/0034-radsec.md)); RADIUS over DTLS 1.2 on the same agent ([ADR 0038](../docs/adr/0038-dtls.md)); RADIUS over plain TCP ([ADR 0045](../docs/adr/0045-radius-over-tcp.md)) |
+| `RadsecAgent`, `StreamConnection`, `StreamPeer`, `DtlsServer`, `PeerSlots`, `EngineLoop`, `RadsecPeers`, `RadsecLink`, `RadsecConfig` | RadSec: TLS over TCP with `SSLEngine`, NAS by address and certificate, packets to the auth and accounting agents and replies back through rings by connection and generation, the socket, TLS records, handshake tasks and output of a stream connection, RADIUS or TACACS+, in `StreamPeer`, the slots and generations of either transport in `PeerSlots`, the `SSLEngine` loops of these and of the TLS and DTLS home server clients once in `EngineLoop` ([ADR 0034](../docs/adr/0034-radsec.md)); RADIUS over DTLS 1.2 on the same agent ([ADR 0038](../docs/adr/0038-dtls.md)); RADIUS over plain TCP ([ADR 0045](../docs/adr/0045-radius-over-tcp.md)) |
+| **TACACS+** | |
+| `TacacsAgent`, `TacacsConnection`, `TacacsConfig` | TACACS+ ([ADR 0070](../docs/adr/0070-tacacs-plus.md)): TLS 1.3 and plain listeners on one thread, devices bound by certificate or address and key through `RadsecPeers.bind`, each packet checked whole with `radiusward-tacacs-codec`, single-connection mode, limits in total and per device; the services are decided in the plan's next steps |
 | **Proxying** | |
 | `Proxy`, `ProxyCodec`, `ProxyConfig`, `SaltedValues`, `HomeServers`, `HomeState` | proxying realms to home servers on the auth thread: the rewritten request and answer with re-encryption and Proxy-State, home server pools, health and failover ([ADR 0037](../docs/adr/0037-proxying.md)) |
 | `HomeConnection`, `TlsClient`, `HomeTcpClient`, `HomeDtlsClient`, `ProxyRewrite`, `InnerProxy` | home servers over TLS, TCP and DTLS beside UDP, per-realm pre-/post-proxy rewriting, inner credentials to a home server ([ADR 0044](../docs/adr/0044-inner-tunnel-proxying.md), [0055](../docs/adr/0055-proxy-transports-and-rewriting.md)) |
@@ -110,6 +113,7 @@ nas.local.message-authenticator=optional
 | `nas.<name>.*`, `nas.dynamic.*` | [NAS clients](../docs/configuration.md#nas-clients-server), [NAS entries from a database](../docs/configuration.md#nas-entries-from-a-database-server) |
 | `auth.*`, `trace.*`, `reload.api.token` | [Identity stores](../docs/configuration.md#identity-stores) |
 | `radsec.*` | [RadSec](../docs/configuration.md#radsec-server) |
+| `tacacs.*` | [TACACS+](../docs/configuration.md#tacacs-server) |
 | `proxy.enabled`, `realm.<id>.*`, `pool.<id>.*`, `home.<id>.*` | [Proxying](../docs/configuration.md#proxying-server) |
 | `coa.*` | [CoA and Disconnect](../docs/configuration.md#coa-and-disconnect-server) |
 

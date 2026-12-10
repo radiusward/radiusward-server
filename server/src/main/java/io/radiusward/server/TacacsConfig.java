@@ -1,0 +1,163 @@
+/*
+ * Copyright 2026 The radiusward Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package io.radiusward.server;
+
+import io.radiusward.common.config.Config;
+import io.radiusward.common.config.ConfigException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+
+/**
+ * TACACS+ (RFC 8907, ADR 0070): {@code tacacs.*} for the listeners and {@code nas.<name>.tacacs*} for the devices that
+ * may use it. Over TLS 1.3 (RFC 9887) for a device with {@code nas.<name>.tacacs = true}, its client certificate
+ * required; plain TACACS+, obfuscated with a shared key, only for a device with {@code nas.<name>.tacacs.key} (D3).
+ *
+ * @param enabled {@code tacacs.enabled}
+ * @param host the listen address ({@code server.listen.host})
+ * @param tlsPort {@code tacacs.tls.port}, 300 (0 = any free port, for tests); -1 when no device uses TLS
+ * @param plainPort {@code tacacs.plain.port}, 49 (0 = any free port); -1 when no device has a key
+ * @param credentials the server's certificate and key, the CAs of client certificates, revocation, reload; {@code null}
+ *     without TLS
+ * @param connections connections held at once ({@code tacacs.connections}); more are closed right after accepting
+ * @param connectionsPerDevice connections one device may hold at once ({@code tacacs.connections.per.device})
+ * @param maxBody the longest packet body accepted ({@code tacacs.max.body}); a longer one closes the connection
+ * @param singleConnect whether a device may carry several sessions on one connection ({@code tacacs.single.connect},
+ *     RFC 8907 §4.3); without it the server closes each connection after its session
+ * @param handshakeTimeout a TLS connection that has not completed its handshake by then is closed
+ * @param handshakeThreads threads running the TLS handshake tasks, certificate checks and OCSP, off the agent's thread
+ * @param idleTimeout a connection without traffic for this long is closed ({@code tacacs.idle.timeout}); zero = never
+ * @param devices the NAS entries that may use TACACS+, by name
+ */
+public record TacacsConfig(
+        boolean enabled,
+        String host,
+        int tlsPort,
+        int plainPort,
+        TlsCredentials credentials,
+        int connections,
+        int connectionsPerDevice,
+        int maxBody,
+        boolean singleConnect,
+        Duration handshakeTimeout,
+        int handshakeThreads,
+        Duration idleTimeout,
+        Map<String, Device> devices) {
+
+    /** TLS 1.3 only (RFC 9887 §3.1): TACACS+ over TLS has no older peers to serve. */
+    static final List<String> VERSIONS = List.of("TLSv1.3");
+
+    public static final TacacsConfig DISABLED =
+            new TacacsConfig(false, "0.0.0.0", -1, -1, null, 0, 0, 0, false, Duration.ZERO, 1, Duration.ZERO, Map.of());
+
+    /**
+     * A device's TACACS+ settings.
+     *
+     * @param tls {@code nas.<name>.tacacs = true}: may connect over TLS
+     * @param identity a name its client certificate must carry ({@code nas.<name>.tacacs.identity}); {@code null}: any
+     *     certificate of {@code tacacs.tls.ca}
+     * @param key the shared key of plain TACACS+ ({@code nas.<name>.tacacs.key}); {@code null}: TLS only
+     */
+    public record Device(boolean tls, String identity, byte[] key) {
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Device d
+                    && tls == d.tls
+                    && java.util.Objects.equals(identity, d.identity)
+                    && java.util.Arrays.equals(key, d.key);
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hash(tls, identity, java.util.Arrays.hashCode(key));
+        }
+
+        /** Never the key itself. */
+        @Override
+        public String toString() {
+            return "Device[tls=" + tls + ", identity=" + identity + ", key=" + (key == null ? "none" : "set") + "]";
+        }
+    }
+
+    public static TacacsConfig from(Config config, String listenHost) {
+        if (!config.bool("tacacs.enabled", false)) {
+            return DISABLED;
+        }
+        Map<String, Device> devices = devices(config);
+        if (devices.isEmpty()) {
+            throw new ConfigException("tacacs.enabled: no NAS entry allows it; set nas.<name>.tacacs = true (TLS) or"
+                    + " nas.<name>.tacacs.key (plain TACACS+)");
+        }
+        boolean tls = devices.values().stream().anyMatch(Device::tls);
+        boolean plain = devices.values().stream().anyMatch(d -> d.key() != null);
+        if (tls && config.string("tacacs.tls.ca", "").isBlank()) {
+            throw new ConfigException(
+                    "tacacs.tls.ca: required, devices over TLS authenticate with certificates (RFC 9887)");
+        }
+        return new TacacsConfig(
+                true,
+                listenHost,
+                tls ? config.port("tacacs.tls.port", 300) : -1,
+                plain ? config.port("tacacs.plain.port", 49) : -1,
+                tls ? credentials(config) : null,
+                config.atLeast("tacacs.connections", 256, 1),
+                config.atLeast("tacacs.connections.per.device", 16, 1),
+                maxBody(config),
+                config.bool("tacacs.single.connect", true),
+                config.positive("tacacs.handshake.timeout", Duration.ofSeconds(10)),
+                config.atLeast("tacacs.handshake.threads", 2, 1),
+                config.duration("tacacs.idle.timeout", Duration.ofMinutes(10)),
+                devices);
+    }
+
+    /** {@code tacacs.max.body}: 64k by default, from 1k (a body of every kind fits) to 16m. */
+    private static int maxBody(Config config) {
+        long bytes = config.bytes("tacacs.max.body", 64L << 10);
+        if (bytes < 1024 || bytes > 16L << 20) {
+            throw new ConfigException("tacacs.max.body: between 1k and 16m, got " + config.string("tacacs.max.body"));
+        }
+        return (int) bytes;
+    }
+
+    /** The NAS entries with {@code nas.<name>.tacacs = true} or a {@code nas.<name>.tacacs.key}. */
+    static Map<String, Device> devices(Config config) {
+        Map<String, Device> devices = new TreeMap<>();
+        for (String name : config.names("nas")) {
+            String prefix = "nas." + name + ".tacacs";
+            boolean tls = config.bool(prefix, false);
+            String key = config.string(prefix + ".key", "");
+            if (!tls && key.isEmpty()) {
+                continue;
+            }
+            String identity = config.string(prefix + ".identity", "").trim();
+            if (!tls && !identity.isEmpty()) {
+                throw new ConfigException(prefix + ".identity: names a TLS client certificate; set " + prefix
+                        + " = true for the device to connect over TLS");
+            }
+            devices.put(
+                    name,
+                    new Device(
+                            tls,
+                            identity.isEmpty() ? null : identity,
+                            key.isEmpty() ? null : key.getBytes(StandardCharsets.UTF_8)));
+        }
+        return Map.copyOf(devices);
+    }
+
+    /** The server's certificate and key and the CAs of client certificates, read from their files now. */
+    private static TlsCredentials credentials(Config config) {
+        return TlsCredentials.from(
+                config,
+                "tacacs.tls.",
+                Path.of(config.string("tacacs.tls.certificate")),
+                Path.of(config.string("tacacs.tls.key")),
+                config.string("tacacs.tls.ca"),
+                config.duration("tacacs.tls.session.timeout", Duration.ofHours(1)));
+    }
+}
