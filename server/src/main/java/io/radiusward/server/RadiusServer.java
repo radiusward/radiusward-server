@@ -342,6 +342,9 @@ public final class RadiusServer implements AutoCloseable {
         for (AccessWorker worker : workers) {
             worker.authLog(log);
         }
+        if (tacacsAgent != null && tacacsAgent.authorizations() != null) {
+            tacacsAgent.authorizations().authLog(log); // TACACS+ authorization decisions too
+        }
     }
 
     /** Holds Access-Rejects decided here back for {@code delay} before they are sent (ADR 0057). */

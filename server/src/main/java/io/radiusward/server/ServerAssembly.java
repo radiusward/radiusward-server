@@ -157,7 +157,30 @@ final class ServerAssembly {
                             .toArray(NasClient[]::new));
                     authAgent.tacacs(tacacsLink);
                 }
-                tacacsAgent = new TacacsAgent(tacacs, registry, System::nanoTime, tacacsLink);
+                TacacsAuthorizations authorizations = null;
+                if (tacacs.authorization().enabled()) { // command authorization on workers of its own (ADR 0070)
+                    authorizations =
+                            new TacacsAuthorizations(tacacs.authorization().pending(), tacacs.maxBody());
+                    TacacsRulesFile rules = new TacacsRulesFile(
+                            tacacs.authorization().rules(),
+                            tacacs.authorization().reload(),
+                            name -> registry.clients().stream()
+                                    .anyMatch(n -> n.name().equals(name)),
+                            System::currentTimeMillis);
+                    TacacsAuthorizer.Groups groups = handler instanceof StoreAccessHandler stores
+                            ? TacacsAuthorizer.of(stores)
+                            : TacacsAuthorizer.Groups.NONE;
+                    String[] devices = tacacs.deviceNames().toArray(String[]::new);
+                    for (int w = 0; w < tacacs.authorization().workers(); w++) {
+                        // workers may wait on a directory: a parking idle strategy, never a busy spin
+                        runnerList.add(new AgentRunner(
+                                new org.agrona.concurrent.BackoffIdleStrategy(10, 20, 1_000, 1_000_000),
+                                ServerAssembly::error,
+                                null,
+                                new TacacsAuthorizer(w, authorizations, rules, groups, devices)));
+                    }
+                }
+                tacacsAgent = new TacacsAgent(tacacs, registry, System::nanoTime, tacacsLink, authorizations);
                 socketAgents.add(tacacsAgent);
             }
             ClusterQueries queries = null;

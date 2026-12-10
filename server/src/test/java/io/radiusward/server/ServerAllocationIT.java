@@ -294,6 +294,11 @@ class ServerAllocationIT {
 
     /** A plain TACACS+ agent for the device {@code local} at 127.0.0.1 with {@code key}. */
     private static TacacsAgent tacacsAgent(long[] clock, byte[] key, TacacsLink link) {
+        return tacacsAgent(clock, key, link, null);
+    }
+
+    private static TacacsAgent tacacsAgent(
+            long[] clock, byte[] key, TacacsLink link, TacacsAuthorizations authorizations) {
         return new TacacsAgent(
                 new TacacsConfig(
                         true,
@@ -311,10 +316,86 @@ class ServerAllocationIT {
                         8,
                         Duration.ofMinutes(2),
                         Duration.ofSeconds(10),
+                        TacacsConfig.Authorization.NONE,
                         java.util.Map.of("local", new TacacsConfig.Device(false, null, key))),
                 UdpAgentTest.registry(NasClient.MessageAuthenticatorPolicy.OPTIONAL),
                 () -> clock[0],
-                link);
+                link,
+                authorizations);
+    }
+
+    /**
+     * TACACS+ command authorization (ADR 0070, T5), the agent's part: the request revealed and checked, copied into a
+     * slot for the workers, their PASS_ADD taken back, obfuscated and sent; the test thread answers for the workers
+     * (which decide on threads of their own and may allocate, as the RADIUS rules do). Nothing allocated per request.
+     */
+    @Test
+    void tacacsAuthorizationDoesNotAllocate() throws Exception {
+        long[] clock = {1_000_000_000L};
+        byte[] key = "tac_plus_key".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        TacacsAuthorizations slots = new TacacsAuthorizations(4, 64 << 10);
+        TacacsAgent agent = tacacsAgent(clock, key, null, slots);
+        UnsafeBuffer canned = new UnsafeBuffer(new byte[256]);
+        int cannedLength = new io.radiusward.tacacs.codec.TacacsEncoder()
+                .header(0, 2, io.radiusward.tacacs.codec.Tacacs.FLAG_SINGLE_CONNECT, 0x5EED)
+                .authorResponse(
+                        canned,
+                        0,
+                        io.radiusward.tacacs.codec.Tacacs.AUTHOR_STATUS_PASS_ADD,
+                        new byte[][] {"priv-lvl=15".getBytes(java.nio.charset.StandardCharsets.US_ASCII)},
+                        1,
+                        null,
+                        null);
+        agent.onStart();
+        try (SocketChannel device = SocketChannel.open(new InetSocketAddress("127.0.0.1", agent.localPort(false)))) {
+            device.configureBlocking(false);
+            ByteBuffer request = tacacsRequest(key);
+            ByteBuffer reply = ByteBuffer.allocateDirect(4096);
+            authorizationRounds(agent, slots, canned, cannedLength, device, request, reply); // warm-up
+            long before = THREADS.getCurrentThreadAllocatedBytes();
+            authorizationRounds(agent, slots, canned, cannedLength, device, request, reply);
+            long allocated = THREADS.getCurrentThreadAllocatedBytes() - before;
+
+            assertThat(agent.get(false, TacacsAgent.Counter.AUTHORIZED)).isEqualTo(2L * PACKETS);
+            assertThat(allocated)
+                    .as("bytes allocated for %d requests (%.3f per request)", PACKETS, (double) allocated / PACKETS)
+                    .isLessThan(64 * 1024);
+        } finally {
+            agent.onClose();
+        }
+    }
+
+    private static void authorizationRounds(
+            TacacsAgent agent,
+            TacacsAuthorizations slots,
+            UnsafeBuffer canned,
+            int cannedLength,
+            SocketChannel device,
+            ByteBuffer request,
+            ByteBuffer reply)
+            throws Exception {
+        for (int i = 0; i < PACKETS; i++) {
+            request.clear();
+            while (request.hasRemaining()) {
+                device.write(request);
+            }
+            int read = 0;
+            for (int spin = 0; read == 0 && spin < 1_000_000; spin++) {
+                agent.doWork();
+                Integer id = slots.work.poll(); // the worker: its decision, already written
+                if (id != null) {
+                    slots.replyViews[id].putBytes(0, canned, 0, cannedLength);
+                    slots.replyLength[id] = cannedLength;
+                    slots.done.offer(id);
+                }
+                agent.doWork();
+                reply.clear();
+                read = device.read(reply);
+            }
+            if (read <= 0) {
+                throw new AssertionError("no reply for request " + i);
+            }
+        }
     }
 
     /**

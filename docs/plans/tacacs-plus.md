@@ -3,7 +3,7 @@
 Design: [ADR 0070](../adr/0070-tacacs-plus.md). Protocol: [RFC 8907](https://www.rfc-editor.org/rfc/rfc8907); over TLS 1.3:
 [RFC 9887](https://www.rfc-editor.org/rfc/rfc9887).
 
-Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 (the codec), T3 (the agent) and T4 (authentication) done, T5 next. Decisions: all three services (D1), a users-file-style rules file
+Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 (the codec), T3 (the agent), T4 (authentication) and T5 (command authorization) done, T6 next. Decisions: all three services (D1), a users-file-style rules file
 (D2), TLS 1.3 from the start with plain TACACS+ opt-in per device (D3), before the generic JDBC sink (D4), accounting
 as events (D5), devices in the NAS registry (D6).
 
@@ -18,7 +18,7 @@ Each package is its own branch and pull request, with its tests and docs, merged
 | T2 | the TACACS+ codec ([`tacacs-codec`](../../tacacs-codec/README.md)) | ✅ |
 | T3 | the TACACS+ agent: TLS 1.3, plain opt-in, devices, connections | ✅ |
 | T4 | authentication, and the TACACS+ client for tests | ✅ |
-| T5 | command authorization: the rules file and its evaluation | |
+| T5 | command authorization: the rules file and its evaluation | ✅ |
 | T6 | accounting through the cluster | |
 | T7 | export of TACACS+ records to the sinks | |
 | T8 | embedded radiusward and the JUnit extension | |
@@ -138,6 +138,22 @@ Done. As built:
 - Reload on `SIGHUP`, like the other configuration; a dry run (`radiusward admin tacacs-check`) that says which rule
   decides a given user, device and command.
 - Tests: the rule format, the evaluation, property tests over generated rules.
+
+Done. As built:
+- `tacacs.rules`: `devices <name> <NAS entries>` (with `*`), `commands <name>` and indented `permit`/`deny` patterns
+  (regular expressions over the whole command line, `cmd` and its `cmd-arg`s, a trailing `<cr>` left out), and rules:
+  users (names, `group:<name>`, `*`) then `devices=`, `commands=` (a set, `all`, `none` by default), `priv-lvl=`,
+  `timeout=`, `idletime=`, or `deny`. First match wins, none denies; a mistake is reported with its line.
+- A shell's start gets PASS_ADD with the rule's `priv-lvl`, `timeout` and `idletime`; a command PASS_ADD or FAIL by
+  the command set; services other than `shell` are denied.
+- Decided on workers of their own (`tacacs.authorization.workers`, `.pending`), since the user's groups come from the
+  identity stores (SQL, LDAP and AD groups; the first store that knows the user) and a directory may take its time;
+  the agent copies the request into a slot and sends the worker's RESPONSE, allocating nothing (`ServerAllocationIT`).
+  A store that cannot answer, or a decision later than `tacacs.auth.timeout`, gets ERROR. Groups' check items do not
+  apply (they are conditions on RADIUS requests); the users file has no groups, so its users are named in rules.
+- Reload: the file is checked for changes every `tacacs.rules.reload.interval`, like `auth.rules` (ADR 0051), rather
+  than on `SIGHUP`; a broken change keeps the rules in use. Decisions go to the authentication log (ADR 0058).
+- `radiusward admin tacacs-check`: the dry run, offline, with the user's groups given.
 
 ## T6 Accounting through the cluster
 

@@ -16,14 +16,17 @@ class TacacsSessionsTest {
     void sessionsStartWaitAndEnd() {
         TacacsSessions sessions = new TacacsSessions(2);
         assertThat(sessions.capacity()).isEqualTo(2);
-        int a = sessions.start(100, 1, 15, true, 5);
-        int b = sessions.start(200, 0, 1, false, 6);
-        assertThat(sessions.start(300, 0, 1, false, 7)).as("full").isEqualTo(-1);
+        int a = sessions.start(100, io.radiusward.tacacs.codec.Tacacs.TYPE_AUTHENTICATION, 1, 15, true, 5);
+        int b = sessions.start(200, io.radiusward.tacacs.codec.Tacacs.TYPE_AUTHENTICATION, 0, 1, false, 6);
+        assertThat(sessions.start(300, io.radiusward.tacacs.codec.Tacacs.TYPE_AUTHENTICATION, 0, 1, false, 7))
+                .as("full")
+                .isEqualTo(-1);
         assertThat(sessions.open()).isEqualTo(2);
         assertThat(sessions.find(100)).isEqualTo(a);
         assertThat(sessions.find(200)).isEqualTo(b);
         assertThat(sessions.find(300)).isEqualTo(-1);
         assertThat(sessions.minorVersion(a)).isEqualTo(1);
+        assertThat(sessions.type(a)).isEqualTo(io.radiusward.tacacs.codec.Tacacs.TYPE_AUTHENTICATION);
         assertThat(sessions.privilegeLevel(a)).isEqualTo(15);
         assertThat(sessions.enable(a)).isTrue();
         assertThat(sessions.enable(b)).isFalse();
@@ -41,7 +44,8 @@ class TacacsSessionsTest {
         assertThat(sessions.find(100)).isEqualTo(-1);
         assertThat(sessions.state(a)).isEqualTo(TacacsSessions.FREE);
         assertThat(sessions.generation(a)).as("the slot's next session").isEqualTo(generation + 1);
-        assertThat(sessions.start(300, 0, 1, false, 8)).isEqualTo(a);
+        assertThat(sessions.start(300, io.radiusward.tacacs.codec.Tacacs.TYPE_AUTHENTICATION, 0, 1, false, 8))
+                .isEqualTo(a);
         assertThat(sessions.userLength[a])
                 .as("nothing left of the last session")
                 .isZero();
@@ -51,7 +55,7 @@ class TacacsSessionsTest {
     void generationsWrapAtEightBits() {
         TacacsSessions sessions = new TacacsSessions(1);
         for (int i = 0; i < 256; i++) {
-            sessions.end(sessions.start(i, 0, 0, false, 0));
+            sessions.end(sessions.start(i, io.radiusward.tacacs.codec.Tacacs.TYPE_AUTHENTICATION, 0, 0, false, 0));
         }
         assertThat(sessions.generation(0)).isZero();
     }
@@ -59,7 +63,7 @@ class TacacsSessionsTest {
     @Test
     void fieldsAreCopiedFromTheStart() {
         TacacsSessions sessions = new TacacsSessions(1);
-        int s = sessions.start(1, 0, 1, false, 0);
+        int s = sessions.start(1, io.radiusward.tacacs.codec.Tacacs.TYPE_AUTHENTICATION, 0, 1, false, 0);
         UnsafeBuffer start = new UnsafeBuffer("..alice..".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
         sessions.userLength[s] = TacacsSessions.copy(start, 2, 5, sessions.user[s]);
         assertThat(new String(sessions.user[s], 0, sessions.userLength[s], java.nio.charset.StandardCharsets.US_ASCII))

@@ -43,6 +43,7 @@ public final class AdminMain {
 
     static final int EXIT_OK = 0;
     static final int EXIT_FAILED = 1;
+    static final int EXIT_DENIED = 3;
     static final int EXIT_USAGE = 64;
 
     private AdminMain() {}
@@ -73,6 +74,7 @@ public final class AdminMain {
                     }
                 }
                 case "export-schema" -> {}
+                case "tacacs-check" -> need(o, "rules", "user", "device");
                 case "disconnect", "coa" -> {
                     need(o, "server");
                     if (command.equals("coa")) {
@@ -92,6 +94,7 @@ public final class AdminMain {
         try {
             return switch (command) {
                 case "export-schema" -> exportSchema(o, out, err);
+                case "tacacs-check" -> tacacsCheck(o, out);
                 case "verify-export" -> verifyExport(o, out);
                 case "disconnect", "coa" -> coa(command, o, out);
                 default -> withCluster(command, o, out);
@@ -100,6 +103,31 @@ public final class AdminMain {
             err.println("admin: " + e.getMessage());
             return EXIT_FAILED;
         }
+    }
+
+    /**
+     * A dry run of the TACACS+ authorization rules (ADR 0070): which rule decides a user (with the groups given, as
+     * the identity stores would report them), a device and a command, or a shell's start without {@code --command}.
+     * The rules are read as the RADIUS server reads them, except that device names are not checked against NAS
+     * entries. Exit 0 when permitted, 3 when denied.
+     */
+    static int tacacsCheck(Map<String, String> o, PrintStream out) {
+        io.radiusward.server.TacacsRules rules =
+                io.radiusward.server.TacacsRules.read(java.nio.file.Path.of(o.get("rules")), device -> true);
+        java.util.List<String> groups = o.containsKey("groups")
+                ? Arrays.stream(o.get("groups").split(","))
+                        .map(String::trim)
+                        .filter(g -> !g.isEmpty())
+                        .toList()
+                : java.util.List.of();
+        String[] words = o.getOrDefault("command", "").trim().split("\\s+");
+        String cmd = words[0];
+        java.util.List<String> args = Arrays.asList(words).subList(1, words.length);
+        io.radiusward.server.TacacsRules.Decision d =
+                rules.decide(o.get("user"), groups, o.get("device"), o.getOrDefault("service", "shell"), cmd, args);
+        out.println((d.permitted() ? "PERMIT" : "DENY") + " " + d.reason()
+                + (d.arguments().isEmpty() ? "" : " " + String.join(" ", d.arguments())));
+        return d.permitted() ? EXIT_OK : EXIT_DENIED;
     }
 
     /**
@@ -371,6 +399,9 @@ public final class AdminMain {
                                             | --nas <entry> --session <Acct-Session-Id>   (Disconnect-Request, RFC 5176)
                        admin coa            --server ... [--token t] --user <name> --attributes 'Session-Timeout = 600'
                        disconnect/coa: the server's coa.api.token, or RADIUSWARD_COA_API_TOKEN
-                exit: 0 ok, 1 something missing or no answer, 64 usage""";
+                       admin tacacs-check   --rules <tacacs.rules> --user <name> [--groups g1,g2] --device <NAS entry>
+                                            [--command 'show running-config'] [--service shell]
+                                            (which rule decides; no --command: a shell's start)
+                exit: 0 ok (tacacs-check: permitted), 1 something missing or no answer, 3 denied, 64 usage""";
     }
 }

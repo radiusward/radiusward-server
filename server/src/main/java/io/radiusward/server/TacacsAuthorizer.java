@@ -1,0 +1,176 @@
+/*
+ * Copyright 2026 The radiusward Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package io.radiusward.server;
+
+import io.radiusward.auth.StoreUnavailableException;
+import io.radiusward.auth.UserRecord;
+import io.radiusward.tacacs.codec.Arguments;
+import io.radiusward.tacacs.codec.AuthorRequest;
+import io.radiusward.tacacs.codec.Tacacs;
+import io.radiusward.tacacs.codec.TacacsEncoder;
+import io.radiusward.tacacs.codec.TacacsPacket;
+import io.radiusward.tacacs.codec.TacacsStatus;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import org.agrona.DirectBuffer;
+import org.agrona.concurrent.Agent;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+/**
+ * Decides TACACS+ authorization requests taken from {@link TacacsAuthorizations#work} (ADR 0070): the user's groups
+ * from the identity stores, the {@link TacacsRules}' decision, and the RESPONSE written into the slot, in clear (the
+ * agent obfuscates it for plain TACACS+). Several workers share the queue; a store that cannot answer gets the device
+ * an ERROR, so it goes on to its next method. On a worker thread: it may wait for a directory, and it allocates (the
+ * user's name, groups and command as strings), like the RADIUS rules and stores do.
+ */
+final class TacacsAuthorizer implements Agent {
+
+    private static final Logger LOG = LogManager.getLogger(TacacsAuthorizer.class);
+    private static final byte[] NOT_AUTHORIZED = "not authorized".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] UNAVAILABLE = "identity stores unavailable".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] SERVICE = "service".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] CMD = "cmd".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] CMD_ARG = "cmd-arg".getBytes(StandardCharsets.US_ASCII);
+
+    /** A user's groups as the identity stores asked for a device's requests know them. */
+    @FunctionalInterface
+    interface Groups {
+        List<String> of(String device, String user) throws StoreUnavailableException;
+
+        Groups NONE = (device, user) -> List.of();
+    }
+
+    /** The groups of the first store, in the device's order, that knows the user (ADR 0021); none: no groups. */
+    static Groups of(StoreAccessHandler handler) {
+        return (device, user) -> {
+            AuthStores stores = handler.stores();
+            for (String name : stores.storesFor(device)) {
+                Optional<UserRecord> found = stores.stores().get(name).lookup(user);
+                if (found.isPresent()) {
+                    return found.get().groups().stream()
+                            .map(UserRecord.Group::name)
+                            .toList();
+                }
+            }
+            return List.of();
+        };
+    }
+
+    private final int index;
+    private final TacacsAuthorizations slots;
+    private final TacacsRulesFile rules;
+    private final Groups groups;
+    private final String[] devices;
+    private final TacacsPacket header = new TacacsPacket();
+    private final AuthorRequest request = new AuthorRequest();
+    private final TacacsEncoder encoder = new TacacsEncoder();
+    private long errors;
+
+    /** @param devices the devices' NAS entry names by index */
+    TacacsAuthorizer(int index, TacacsAuthorizations slots, TacacsRulesFile rules, Groups groups, String[] devices) {
+        this.index = index;
+        this.slots = slots;
+        this.rules = rules;
+        this.groups = groups;
+        this.devices = devices;
+    }
+
+    @Override
+    public int doWork() {
+        Integer id = slots.work.poll();
+        if (id == null) {
+            return 0;
+        }
+        int slot = id;
+        int length;
+        try {
+            length = decide(slot);
+        } catch (RuntimeException e) { // a rule or a store failing in a way it should not
+            if (errors++ % 1000 == 0) { // never a log line per request
+                LOG.warn("TACACS+ authorization failed ({} times on worker {}): {}", errors, index, e.toString());
+            }
+            length = error(slot, UNAVAILABLE);
+        }
+        slots.replyLength[slot] = length;
+        while (!slots.done.offer(id)) {
+            Thread.onSpinWait(); // the done queue has a place for every slot: only momentarily contended
+        }
+        return 1;
+    }
+
+    private int decide(int slot) {
+        int offset = slots.requestOffset(slot);
+        if (header.wrapRequest(slots.requests, offset, slots.requestLength[slot], Integer.MAX_VALUE) != TacacsStatus.OK
+                || request.wrap(slots.requests, header.bodyOffset(), header.bodyLength()) != TacacsStatus.OK) {
+            return error(slot, UNAVAILABLE); // checked by the agent already
+        }
+        DirectBuffer b = slots.requests;
+        String user = text(b, request.userOffset(), request.userLength());
+        String device = devices[slots.device[slot]];
+        String service = null;
+        String cmd = null;
+        List<String> cmdArgs = new ArrayList<>();
+        Arguments args = request.arguments();
+        for (int i = 0; i < args.count(); i++) {
+            String value = text(b, args.valueOffset(i), args.valueLength(i));
+            if (args.nameIs(i, SERVICE)) {
+                service = value;
+            } else if (args.nameIs(i, CMD)) {
+                cmd = value;
+            } else if (args.nameIs(i, CMD_ARG)) {
+                cmdArgs.add(value);
+            }
+        }
+        List<String> userGroups;
+        try {
+            userGroups = groups.of(device, user);
+        } catch (StoreUnavailableException e) {
+            return error(slot, UNAVAILABLE);
+        }
+        TacacsRules.Decision d = rules.current().decide(user, userGroups, device, service, cmd, cmdArgs);
+        AuthLog log = slots.authLog();
+        if (log != null) {
+            String what = cmd == null || cmd.isEmpty() ? "shell" : TacacsRules.commandLine(cmd, cmdArgs);
+            log.record(new AuthLog.Entry(
+                    java.time.Instant.now(),
+                    device,
+                    user,
+                    text(b, request.remoteAddressOffset(), request.remoteAddressLength()),
+                    d.permitted(),
+                    "TACACS+ authorization of " + what + ": " + d.reason()));
+        }
+        byte[][] grants = new byte[d.arguments().size()][];
+        for (int i = 0; i < grants.length; i++) {
+            grants[i] = d.arguments().get(i).getBytes(StandardCharsets.US_ASCII);
+        }
+        encoder.header(header.minorVersion(), header.sequenceNumber() + 1, slots.flags[slot], header.sessionId());
+        return encoder.authorResponse(
+                slots.replyViews[slot],
+                0,
+                d.permitted() ? Tacacs.AUTHOR_STATUS_PASS_ADD : Tacacs.AUTHOR_STATUS_FAIL,
+                grants,
+                grants.length,
+                d.permitted() ? null : NOT_AUTHORIZED,
+                null);
+    }
+
+    /** An ERROR RESPONSE: the device goes on to its next authorization method (RFC 8907 §4.4). */
+    private int error(int slot, byte[] message) {
+        encoder.header(header.minorVersion(), header.sequenceNumber() + 1, slots.flags[slot], header.sessionId());
+        return encoder.authorResponse(slots.replyViews[slot], 0, Tacacs.AUTHOR_STATUS_ERROR, null, 0, message, null);
+    }
+
+    private static String text(DirectBuffer b, int offset, int length) {
+        return b.getStringWithoutLengthUtf8(offset, length);
+    }
+
+    @Override
+    public String roleName() {
+        return "tacacs-authorizer-" + index;
+    }
+}
