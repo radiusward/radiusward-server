@@ -225,7 +225,15 @@ MS-CHAPv1 with it, or TACACS+ over TLS, which authenticates the server by its ce
 **Command authorization** (RFC 8907 §6) is decided by the rules file `tacacs.rules`, on workers of its own: who may
 start a shell on which devices with which privilege, and which commands they may run there. Without the file,
 authorization requests are answered with ERROR, so a device goes on to its next method (its local users, say).
-Accounting comes with the plan's next step and is answered with ERROR until then.
+**Accounting** (RFC 8907 §7) goes through the cluster like RADIUS accounting: each record is a `TacacsAccounting`
+command in the replicated log, and SUCCESS goes out only after the commit. A record the device sends again, in a new
+session or to another RADIUS server, is recognised as a duplicate (by a hash of the device, the record type and the
+whole record) and acknowledged without being kept twice; a later WATCHDOG of the same task is a record of its own.
+Without a majority the record waits: after `tacacs.auth.timeout` it gets ERROR, so the device sends it again or to
+its next server, and a resend after a commit is a duplicate. Records need state version 10 active in the cluster
+(ADR 0005, after every member runs a release with it); until then they get ERROR and are not kept. Like RADIUS
+accounting, a record gets ERROR while a required sink is over its `max.lag` (`export.sink.<name>.*`): nothing is
+acknowledged that the sink cannot keep up with. Exporting them to the sinks comes with the plan's next step.
 
 ```text
 # device groups: NAS entry names, * as a wildcard
@@ -279,7 +287,8 @@ alice,bob         devices=lab-r1       priv-lvl=15  commands=all        idletime
 | `tacacs.idle.timeout` | `10m` | close a connection without traffic for this long (`0s`: never) |
 | `tacacs.sessions.per.connection` | `8` | authentication sessions open at once on one connection, from 1 to 255; a START beyond is answered with ERROR |
 | `tacacs.session.timeout` | `2m` | an interactive login whose user has not typed the name or password asked for by then ends |
-| `tacacs.auth.timeout` | `10s` | a login or authorization request the workers have not decided by then is answered with ERROR (an identity store not answering) |
+| `tacacs.auth.timeout` | `10s` | a login or authorization request the workers have not decided, or an accounting record the cluster has not committed, by then is answered with ERROR |
+| `tacacs.accounting.pending` | `256` | accounting records waiting for the cluster's commit at once, from 1 to 65536; beyond, ERROR. A record's command may take 8 KiB; a longer one gets ERROR |
 | `tacacs.rules` | none | the authorization rules file (above); none: authorization requests are answered with ERROR |
 | `tacacs.rules.reload.interval` | `5s` | how often the rules file is checked for changes; `0s`: never |
 | `tacacs.authorization.workers` | `2` | threads that decide authorization requests (they may wait for a directory), from 1 to 64 |

@@ -181,7 +181,16 @@ final class ServerAssembly {
                                 new TacacsAuthorizer(w, authorizations, rules, groups, devices)));
                     }
                 }
-                tacacsAgent = new TacacsAgent(tacacs, registry, System::nanoTime, tacacsLink, authorizations);
+                TacacsClusterLink tacacsCluster = new TacacsClusterLink(); // accounting through the cluster (ADR 0070)
+                client.tacacs(tacacsCluster);
+                tacacsAgent = new TacacsAgent(
+                        tacacs,
+                        registry,
+                        System::nanoTime,
+                        tacacsLink,
+                        authorizations,
+                        tacacsCluster,
+                        config.serverId());
                 socketAgents.add(tacacsAgent);
             }
             ClusterQueries queries = null;

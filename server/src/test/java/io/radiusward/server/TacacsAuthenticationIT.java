@@ -92,7 +92,9 @@ class TacacsAuthenticationIT {
                 Map.entry("nas.local.address", "127.0.0.1"),
                 Map.entry("nas.local.secret", "radius-secret"),
                 Map.entry("nas.local.tacacs", "true"),
-                Map.entry("nas.local.tacacs.key", KEY)));
+                Map.entry("nas.local.tacacs.key", KEY),
+                // no cluster here: an accounting record gets ERROR once this has passed
+                Map.entry("tacacs.auth.timeout", "2s")));
         settings.putAll(extra);
         Config config = Config.of(settings);
         AuthConfig auth = new AuthConfig(true, 0, 2, 256, 4096, Duration.ofSeconds(10));

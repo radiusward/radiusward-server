@@ -68,6 +68,7 @@ class TacacsConfigTest {
         assertThat(c.handshakeTimeout()).isEqualTo(Duration.ofSeconds(10));
         assertThat(c.handshakeThreads()).isEqualTo(2);
         assertThat(c.idleTimeout()).isEqualTo(Duration.ofMinutes(10));
+        assertThat(c.accountingPending()).isEqualTo(256);
         assertThat(c.devices()).containsOnlyKeys("core", "lab");
         TacacsConfig.Device core = c.devices().get("core");
         assertThat(core.tls()).isTrue();

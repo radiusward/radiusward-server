@@ -96,6 +96,34 @@ class ClusterClientAgentTest {
         assertThat(toAccounting()).extracting(m -> m[0]).containsExactly((long) UdpAgent.NEW_LEADER_MSG);
     }
 
+    /** TACACS+ accounting results and leader changes (ADR 0070) go to the TACACS+ agent, not the accounting agent. */
+    @Test
+    void tacacsResultsAndNewLeadersReachTheTacacsAgent() {
+        TacacsClusterLink tacacs = new TacacsClusterLink();
+        agent.tacacs(tacacs);
+        io.radiusward.protocol.TacacsAccountingResultEncoder result =
+                new io.radiusward.protocol.TacacsAccountingResultEncoder()
+                        .wrapAndApplyHeader(message, 0, new MessageHeaderEncoder())
+                        .correlationId(Long.MIN_VALUE | 77)
+                        .outcome(io.radiusward.protocol.TacacsAccountingOutcome.DUPLICATE)
+                        .eventId(9);
+        egress(MessageHeaderEncoder.ENCODED_LENGTH + result.encodedLength());
+        agent.onNewLeader(1, 2, 3, "");
+
+        List<long[]> seen = new ArrayList<>();
+        tacacs.fromCluster.read((type, buffer, index, length) -> seen.add(
+                new long[] {type, length > 1 ? buffer.getLong(index + MessageHeaderEncoder.ENCODED_LENGTH) : 0}));
+        assertThat(seen)
+                .extracting(m -> m[0], m -> m[1])
+                .containsExactly(
+                        org.assertj.core.groups.Tuple.tuple((long) TacacsClusterLink.RESULT_MSG, Long.MIN_VALUE | 77),
+                        org.assertj.core.groups.Tuple.tuple((long) TacacsClusterLink.NEW_LEADER_MSG, 0L));
+        assertThat(toAccounting())
+                .as("the RADIUS accounting agent hears of the leader, not of the result")
+                .extracting(m -> m[0])
+                .containsExactly((long) UdpAgent.NEW_LEADER_MSG);
+    }
+
     @Test
     void aFullRingIsCountedAndNothingElseHappens() {
         while (fromCluster.write(UdpAgent.NEW_LEADER_MSG, message, 0, 1)) {

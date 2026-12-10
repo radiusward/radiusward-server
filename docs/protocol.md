@@ -2,7 +2,7 @@
 
 SBE messages between RADIUS servers, the cluster and tools, plus the snapshot format. Schema:
 [`protocol/src/main/resources/sbe/radiusward-schema.xml`](../protocol/src/main/resources/sbe/radiusward-schema.xml)
-(schema id 7101, version 8, little endian); Java codecs are generated at build time into
+(schema id 7101, version 9, little endian); Java codecs are generated at build time into
 `io.radiusward.protocol`.
 
 ## Messages
@@ -21,6 +21,7 @@ SBE messages between RADIUS servers, the cluster and tools, plus the snapshot fo
 | 16 / 17 | `AuthReservation` / `AuthReservationResult` | RADIUS server → cluster → RADIUS server | v6: simultaneous use (ADR 0023) |
 | 18 / 19 | `UserSessionsQuery` / `UserSessionsReport` | admin, RADIUS server → cluster | v7: a user's active sessions with their identifying attributes (ADR 0036) |
 | 29 / 30 | `SqnNext` / `SqnResult` | RADIUS server → cluster → RADIUS server | v8: the next EAP-AKA sequence number of a SIM subscriber (ADR 0061) |
+| 32 / 33 | `TacacsAccounting` / `TacacsAccountingResult` | RADIUS server → cluster → RADIUS server | v9: a TACACS+ accounting record, answered after the commit (ADR 0070) |
 | 27 / 28 | `SessionPageQuery` / `SessionPageReport` | RADIUS server → cluster | v7: a page of active sessions with a user (the store sweep) |
 | 20–23 | `SnapshotHeader`, `SessionChunk`, `ExactKeyChunk`, `SnapshotFooter` | snapshot | state machine snapshot |
 | 24 / 25 | `SinkChunk`, `MemberPositionChunk` | snapshot | v2: sinks, member positions |
@@ -62,6 +63,19 @@ compute keys the dedup state has never seen.
   `MEMBERS_NOT_READY`, `activeVersion`, `lowestSupportedVersion`).
 - `StateReport` appends `activeVersion`, `lowestSupportedVersion`; `SnapshotHeader` appends `activeVersion`,
   `clusterSize`; `MemberPositionChunk` appends `supportedVersion`, `hold`.
+
+### TACACS+ accounting (v9, ADR 0070)
+
+- `TacacsAccounting` (`correlationId`, `serverId`, `deviceId`, `recordKeyHi`/`recordKeyLo`, `flags` START 0x02 \|
+  STOP 0x04 \| WATCHDOG 0x08, `authenMethod`, `privilegeLevel`, `authenType`, `authenService`, then `user`, `port`,
+  `remoteAddress` and `arguments`, each argument a length byte then `name=value` or `name*value`) →
+  `TacacsAccountingResult` (`correlationId`, `outcome` `APPLIED` \| `DUPLICATE` \| `UNSUPPORTED` \| `EXPORT_LAG`,
+  `eventId`), sent
+  after the commit (state version 10). The record key is the RADIUS server's hash of the device, the record type and
+  the whole record, so a record a device sends again (in a new session, or to another RADIUS server) is a `DUPLICATE`;
+  the cluster keeps it in the exact-key window like the RADIUS events without a session. Before state version 10 is
+  active the result is `UNSUPPORTED` and nothing changes; while a required sink is over its lag it is `EXPORT_LAG`, as
+  `AccountingRejected` is for RADIUS; the device gets ERROR either way.
 
 ### Simultaneous use (v6, ADR 0023)
 

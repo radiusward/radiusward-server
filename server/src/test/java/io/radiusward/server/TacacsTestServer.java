@@ -38,7 +38,8 @@ public final class TacacsTestServer {
                 Map.entry("nas.local.address", "127.0.0.1"),
                 Map.entry("nas.local.secret", "radius-secret"),
                 Map.entry("nas.local.tacacs", "true"),
-                Map.entry("nas.local.tacacs.key", key)));
+                Map.entry("nas.local.tacacs.key", key),
+                Map.entry("tacacs.auth.timeout", "1s"))); // no cluster: accounting answered with ERROR after it
         AuthConfig auth = new AuthConfig(true, 0, 2, 256, 4096, Duration.ofSeconds(10));
         return RadiusServer.builder(
                         UdpAgentTest.config(
