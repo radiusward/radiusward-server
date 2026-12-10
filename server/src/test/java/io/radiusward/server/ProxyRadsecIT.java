@@ -13,6 +13,7 @@ import io.qameta.allure.Link;
 import io.radiusward.client.PacketBuilder;
 import io.radiusward.common.config.Config;
 import io.radiusward.radius.codec.RadiusCode;
+import io.radiusward.testing.Await;
 import io.radiusward.testing.TestPki;
 import java.io.File;
 import java.io.IOException;
@@ -70,6 +71,11 @@ class ProxyRadsecIT {
     }
 
     private int start(String expectedName) throws Exception {
+        return start(expectedName, Map.of());
+    }
+
+    /** @param homeExtra more settings of the home server */
+    private int start(String expectedName, Map<String, String> homeExtra) throws Exception {
         TestPki pki = new TestPki(dir, "home");
         TestPki.Issued client = pki.client("proxy.corp.test");
         Path clientPem = TestPki.write(
@@ -82,7 +88,7 @@ class ProxyRadsecIT {
                 alice@partner.example  Cleartext-Password := "home-pw"
                                        Reply-Message = "decided at home"
                 """);
-        Config homeSettings = Config.of(Map.ofEntries(
+        Map<String, String> homeMap = new HashMap<>(Map.ofEntries(
                 Map.entry("auth.stores", "local"),
                 Map.entry("auth.store.local.type", "file"),
                 Map.entry("auth.store.local.path", users.toString()),
@@ -94,6 +100,8 @@ class ProxyRadsecIT {
                 Map.entry("radsec.ca", pki.caPem.toString()),
                 Map.entry("nas.local.radsec", "true"),
                 Map.entry("nas.local.radsec.identity", "proxy.corp.test")));
+        homeMap.putAll(homeExtra);
+        Config homeSettings = Config.of(homeMap);
         AuthConfig auth = new AuthConfig(true, 0, 2, 256, 4096, Duration.ofSeconds(10));
         home = RadiusServer.builder(
                         config("home", 2), AuthAgentTest.registry(NasClient.MessageAuthenticatorPolicy.REQUIRED))
@@ -144,6 +152,25 @@ class ProxyRadsecIT {
         assertThat(proxy.metrics())
                 .contains("radiusward_server_proxy_requests_total{server=\"1\",home=\"b\",result=\"accepted\"} 1")
                 .contains("radiusward_server_proxy_requests_total{server=\"1\",home=\"b\",result=\"rejected\"} 1");
+    }
+
+    @Test
+    void aNewConnectionToTheHomeServerResumesTheTlsSession() throws Exception {
+        int port = start("radius.home.test", Map.of("radsec.idle.timeout", "1s"));
+        byte[] first = nas.pap("alice@partner.example", "home-pw", "aa-bb-cc-00-02-01");
+        ProxyIT.assertForTheNas(nas.send(port, first, Duration.ofSeconds(5)), first, RadiusCode.ACCESS_ACCEPT);
+        Await.until(
+                Duration.ofSeconds(10),
+                "the home server closes the idle connection",
+                () -> home.radsecAgent().openConnections() == 0);
+        byte[] second = nas.pap("alice@partner.example", "home-pw", "aa-bb-cc-00-02-02");
+        ProxyIT.assertForTheNas(nas.send(port, second, Duration.ofSeconds(5)), second, RadiusCode.ACCESS_ACCEPT);
+        assertThat(home.radsecAgent().get(RadsecAgent.Counter.CONNECTIONS_ACCEPTED))
+                .as("the proxy connected again")
+                .isEqualTo(2);
+        assertThat(home.radsecAgent().get(RadsecAgent.Counter.HANDSHAKES_RESUMED))
+                .as("and offered its earlier TLS session, which the home server resumed")
+                .isEqualTo(1);
     }
 
     @Test

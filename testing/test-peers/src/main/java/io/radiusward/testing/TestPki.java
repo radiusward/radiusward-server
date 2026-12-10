@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.Date;
+import java.util.List;
 import java.util.Set;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -57,10 +58,19 @@ import org.bouncycastle.cert.ocsp.jcajce.JcaBasicOCSPRespBuilder;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.bouncycastle.operator.jcajce.JcaDigestCalculatorProviderBuilder;
 
-/** Test certificates (Bouncy Castle, test scope only): a CA, a server and client certificates, as PEM files. */
+/**
+ * Test certificates (Bouncy Castle, test scope only): a CA, a server and client certificates, as PEM files. Also, for
+ * what real PKIs do: RSA keys, an intermediate CA, and certificates outside their validity.
+ */
 public final class TestPki {
 
     public record Issued(KeyPair keys, X509Certificate certificate) {}
+
+    /** The key of a certificate: EC P-256 (the default) or RSA 2048, as most enterprise PKIs and Windows use. */
+    public enum KeyType {
+        EC,
+        RSA
+    }
 
     private static final java.util.concurrent.atomic.AtomicLong SERIALS = new java.util.concurrent.atomic.AtomicLong();
 
@@ -87,6 +97,61 @@ public final class TestPki {
 
     public Issued client(String commonName) throws Exception {
         return issue("CN=" + commonName, ca, false, KeyPurposeId.id_kp_clientAuth);
+    }
+
+    private Issued intermediate;
+
+    /** An intermediate CA under this CA, made on first use: what it issues chains to {@link #ca} only through it. */
+    public synchronized Issued intermediate() throws Exception {
+        if (intermediate == null) {
+            intermediate = issue("CN=" + subjectName(ca) + " Intermediate", ca, true, null);
+        }
+        return intermediate;
+    }
+
+    /**
+     * A client or server certificate issued by {@code issuer} (this CA, {@link #intermediate()}, ...), with its own key
+     * type and validity: one that has expired, or is not valid yet, is refused by a peer that checks it.
+     */
+    public Issued issue(
+            String commonName, Issued issuer, KeyType keyType, boolean server, Instant notBefore, Instant notAfter)
+            throws Exception {
+        return issue(
+                "CN=" + commonName,
+                issuer,
+                false,
+                server ? KeyPurposeId.id_kp_serverAuth : KeyPurposeId.id_kp_clientAuth,
+                keyType,
+                notBefore,
+                notAfter);
+    }
+
+    /** A client certificate of this CA with an RSA or EC key, valid now. */
+    public Issued client(String commonName, KeyType keyType) throws Exception {
+        Instant now = Instant.now();
+        return issue(commonName, ca, keyType, false, now.minus(1, ChronoUnit.HOURS), now.plus(1, ChronoUnit.DAYS));
+    }
+
+    /** A certificate chain, leaf first, as one PEM file: what a server or client presents with an intermediate CA. */
+    public static Path writeChain(Path file, Issued... chain) throws Exception {
+        StringBuilder pem = new StringBuilder();
+        for (Issued c : chain) {
+            pem.append("-----BEGIN CERTIFICATE-----\n")
+                    .append(Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII))
+                            .encodeToString(c.certificate().getEncoded()))
+                    .append("\n-----END CERTIFICATE-----\n");
+        }
+        return java.nio.file.Files.writeString(file, pem);
+    }
+
+    /** A certificate's private key as an unencrypted PKCS#8 PEM file. */
+    public static Path writeKey(Path file, Issued issued) throws Exception {
+        return write(file, "PRIVATE KEY", issued.keys().getPrivate().getEncoded());
+    }
+
+    private static String subjectName(Issued issued) {
+        String dn = issued.certificate().getSubjectX500Principal().getName();
+        return dn.startsWith("CN=") ? dn.substring(3) : dn;
     }
 
     /** A client certificate with subject alternative names. */
@@ -174,6 +239,18 @@ public final class TestPki {
     public final java.util.concurrent.atomic.AtomicInteger ocspRequests =
             new java.util.concurrent.atomic.AtomicInteger();
 
+    /**
+     * A TLS or DTLS client context presenting a chain, leaf first, then its intermediate CAs, and trusting
+     * {@code serverCa}.
+     */
+    public static SSLContext chainContext(List<Issued> chain, Issued serverCa, String protocol) throws Exception {
+        KeyStore keys = KeyStore.getInstance("PKCS12");
+        keys.load(null, null);
+        X509Certificate[] certificates = chain.stream().map(Issued::certificate).toArray(X509Certificate[]::new);
+        keys.setKeyEntry("client", chain.get(0).keys().getPrivate(), new char[0], certificates);
+        return context(keys, serverCa, protocol);
+    }
+
     /** A TLS client context: its certificate (or none) and trust in {@code serverCa}. */
     public static SSLContext clientContext(Issued client, Issued serverCa) throws Exception {
         return clientContext(client, serverCa, "TLS");
@@ -187,6 +264,10 @@ public final class TestPki {
             keys.setKeyEntry(
                     "client", client.keys().getPrivate(), new char[0], new X509Certificate[] {client.certificate()});
         }
+        return context(keys, serverCa, protocol);
+    }
+
+    private static SSLContext context(KeyStore keys, Issued serverCa, String protocol) throws Exception {
         KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         kmf.init(keys, new char[0]);
         KeyStore trust = KeyStore.getInstance("PKCS12");
@@ -202,9 +283,38 @@ public final class TestPki {
     private static Issued issue(
             String subject, Issued issuer, boolean isCa, KeyPurposeId purpose, GeneralName... alternativeNames)
             throws Exception {
-        KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
-        g.initialize(new ECGenParameterSpec("secp256r1"));
-        KeyPair keys = g.generateKeyPair();
+        Instant now = Instant.now();
+        return issue(
+                subject,
+                issuer,
+                isCa,
+                purpose,
+                KeyType.EC,
+                now.minus(1, ChronoUnit.HOURS),
+                now.plus(1, ChronoUnit.DAYS),
+                alternativeNames);
+    }
+
+    private static Issued issue(
+            String subject,
+            Issued issuer,
+            boolean isCa,
+            KeyPurposeId purpose,
+            KeyType keyType,
+            Instant notBefore,
+            Instant notAfter,
+            GeneralName... alternativeNames)
+            throws Exception {
+        KeyPair keys;
+        if (keyType == KeyType.RSA) {
+            KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+            g.initialize(2048);
+            keys = g.generateKeyPair();
+        } else {
+            KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
+            g.initialize(new ECGenParameterSpec("secp256r1"));
+            keys = g.generateKeyPair();
+        }
         Instant now = Instant.now();
         X500Name name = new X500Name(subject);
         X500Name issuerName = issuer == null
@@ -213,8 +323,8 @@ public final class TestPki {
         JcaX509v3CertificateBuilder b = new JcaX509v3CertificateBuilder(
                 issuerName,
                 BigInteger.valueOf(now.toEpochMilli()).shiftLeft(16).add(BigInteger.valueOf(SERIALS.incrementAndGet())),
-                Date.from(now.minus(1, ChronoUnit.HOURS)),
-                Date.from(now.plus(1, ChronoUnit.DAYS)),
+                Date.from(notBefore),
+                Date.from(notAfter),
                 name,
                 keys.getPublic());
         b.addExtension(Extension.basicConstraints, true, new BasicConstraints(isCa));
@@ -233,8 +343,11 @@ public final class TestPki {
         KeyPair signer = issuer == null ? keys : issuer.keys();
         X509Certificate certificate = java.util.Objects.requireNonNull(
                 new JcaX509CertificateConverter()
-                        .getCertificate(
-                                b.build(new JcaContentSignerBuilder("SHA256withECDSA").build(signer.getPrivate()))),
+                        .getCertificate(b.build(new JcaContentSignerBuilder(
+                                        signer.getPrivate().getAlgorithm().equals("RSA")
+                                                ? "SHA256withRSA"
+                                                : "SHA256withECDSA")
+                                .build(signer.getPrivate()))),
                 subject + ": no certificate");
         return new Issued(keys, certificate);
     }
