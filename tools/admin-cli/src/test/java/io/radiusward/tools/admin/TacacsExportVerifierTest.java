@@ -138,6 +138,19 @@ class TacacsExportVerifierTest {
     }
 
     @Test
+    void aRadiusAckLogIsRefused() throws Exception {
+        Path radius = Files.write(
+                dir.resolve("acks.csv"),
+                List.of("session_id,status,session_time,acked,attempts,latency_ms", "s-1,1,0,1,1,1"));
+        assertThatThrownBy(() -> TacacsExportVerifier.verify(radius, DEVICE, store(STORED), "x"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("not an ack log of radclient tacacs load");
+        assertThat(TacacsExportVerifier.ACK_LOG_HEADER)
+                .as("the header radclient writes")
+                .isEqualTo(Files.readAllLines(acks(dir)).getFirst());
+    }
+
+    @Test
     void aStoreWithoutTacacsReadBackSaysSo() throws Exception {
         ExportedSessions sessionsOnly = new ExportedSessions() {
             @Override

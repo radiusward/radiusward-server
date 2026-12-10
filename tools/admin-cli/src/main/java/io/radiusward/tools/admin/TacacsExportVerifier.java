@@ -29,6 +29,9 @@ import java.util.TreeSet;
  */
 public final class TacacsExportVerifier {
 
+    /** The first line of {@code radclient tacacs load --ack-log} ({@code TacacsLoad.ACK_LOG_HEADER}). */
+    static final String ACK_LOG_HEADER = "task_id,index,record,acked,attempt,latency_ms";
+
     private TacacsExportVerifier() {}
 
     /** What the load sent of one task: by record type, the records sent and the ones acknowledged (by index). */
@@ -50,8 +53,13 @@ public final class TacacsExportVerifier {
     static Map<String, Task> tasks(Path ackLog) throws IOException {
         Map<String, Task> tasks = new LinkedHashMap<>();
         try (BufferedReader reader = Files.newBufferedReader(ackLog, StandardCharsets.UTF_8)) {
-            if (reader.readLine() == null) { // the header
-                return tasks;
+            String header = reader.readLine();
+            if (header == null) {
+                return tasks; // an empty log: nothing was sent
+            }
+            if (!header.equals(ACK_LOG_HEADER)) {
+                throw new IllegalArgumentException(ackLog + ": not an ack log of radclient tacacs load (its header is "
+                        + ACK_LOG_HEADER + "); RADIUS ack logs go to --ack-log");
             }
             for (String line = reader.readLine(); line != null; line = reader.readLine()) {
                 if (line.isBlank()) {
