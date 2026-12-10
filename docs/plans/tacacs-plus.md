@@ -3,7 +3,7 @@
 Design: [ADR 0070](../adr/0070-tacacs-plus.md). Protocol: [RFC 8907](https://www.rfc-editor.org/rfc/rfc8907); over TLS 1.3:
 [RFC 9887](https://www.rfc-editor.org/rfc/rfc9887).
 
-Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 next. Decisions: all three services (D1), a users-file-style rules file
+Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 (the codec) done, T3 next. Decisions: all three services (D1), a users-file-style rules file
 (D2), TLS 1.3 from the start with plain TACACS+ opt-in per device (D3), before the generic JDBC sink (D4), accounting
 as events (D5), devices in the NAS registry (D6).
 
@@ -15,7 +15,7 @@ Each package is its own branch and pull request, with its tests and docs, merged
 | P2 | TLS handshake tasks (certificate checks, OCSP) off the RadSec agent's selector thread | ✅ |
 | P3 | several selector threads in the RadSec agent, if P1's numbers call for it | not now (below) |
 | T1 | ADR 0070 and this plan | ✅ |
-| T2 | the TACACS+ codec | |
+| T2 | the TACACS+ codec ([`tacacs-codec`](../../tacacs-codec/README.md)) | ✅ |
 | T3 | the TACACS+ agent: TLS 1.3, plain opt-in, devices, connections | |
 | T4 | authentication, and the TACACS+ client for tests | |
 | T5 | command authorization: the rules file and its evaluation | |
@@ -58,6 +58,12 @@ before T3, so the TACACS+ agent starts from a measured, non-blocking base.
 - Encoders for the server's replies.
 - Tests: every packet type against RFC 8907's layouts, the pad against known vectors, a jqwik fuzz test, a JMH
   benchmark, and `HotPathAllocationIT` extended to the decoder.
+
+Done: the module `tacacs-codec`. The pad is checked against a vector computed independently and against a plain
+reading of §4.5 at every block boundary; the allocation test (`TacacsAllocationIT`, the codec's own, beside the RADIUS
+codec's `HotPathAllocationIT`) reveals, decodes, encodes and hides a million rounds of all three services. On an Apple
+M4 Pro core, JDK 25 (`TacacsCodecBenchmark`): a command authorization decoded with its arguments in about 17 ns; a whole plain
+TACACS+ round (reveal, decode, reply, hide) in about 670 ns, nearly all of it MD5.
 
 ## T3 The agent
 
