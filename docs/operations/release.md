@@ -83,7 +83,9 @@ credentials: `DOCKER_CONFIG=$(mktemp -d) docker pull ghcr.io/radiusward/radiuswa
 2. Update `docs/plans/roadmap.md` if needed; the release notes are generated from the commits. Keep what the release
    writes, so every later version is tested against it: its snapshot (`SnapshotFixtureTest` with
    `-Dsnapshot.release=X.Y.Z`) and, if it adds SQL migrations, their checksums (`ReleasedMigrationsTest` with
-   `-Dmigrations.update=true`); commands in [CONTRIBUTING.md](../../CONTRIBUTING.md#commands).
+   `-Dmigrations.update=true`); commands in [CONTRIBUTING.md](../../CONTRIBUTING.md#commands). After the tag, move
+   `UpgradeFromReleaseIT.PREVIOUS` (the Linux tests) to the new release's image, so the next one is tested as an
+   upgrade from it.
    After the release (not before: the tag must exist), move the version in `README.md` (the latest release, the image,
    the chart, the BOM) and `deploy/aws/terraform/README.md` (`?ref=`), and in the website's release setting and
    commands, whose quickstart is run again against the new image.
