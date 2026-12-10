@@ -33,6 +33,27 @@ class UpgradeFromReleaseIT {
     static final String PREVIOUS =
             System.getProperty("radiusward.previous.image", "ghcr.io/radiusward/radiusward-server:0.4.0");
 
+    /**
+     * Under load the members never show the same count at one instant: a member upgraded is caught up once it has
+     * applied as much as the leader had when it came back, before the next member goes.
+     */
+    private static void caughtUp(
+            ContainerCluster cluster, ContainerCluster.Member upgraded, ContainerCluster.Member leader) {
+        long target = Long.parseLong(cluster.state(leader).get("applied"));
+        long deadline = System.nanoTime() + Duration.ofMinutes(2).toNanos();
+        long applied = -1;
+        while (System.nanoTime() < deadline) {
+            java.util.Map<String, String> state = cluster.state(upgraded); // null while it starts
+            String a = state == null ? null : state.get("applied");
+            applied = a == null ? -1 : Long.parseLong(a);
+            if (applied >= target) {
+                return;
+            }
+            ContainerCluster.sleep(1_000);
+        }
+        throw new AssertionError(upgraded.name() + " did not catch up: applied " + applied + " of " + target);
+    }
+
     @Test
     void aRollingUpgradeFromThePreviousReleaseLosesNothing() {
         try (ContainerCluster cluster = new ContainerCluster(
@@ -65,13 +86,11 @@ class UpgradeFromReleaseIT {
             ContainerCluster.Member leader = cluster.awaitLeader(Duration.ofSeconds(30));
             for (ContainerCluster.Member n : List.copyOf(cluster.nodes())) {
                 if (!n.name().equals(leader.name())) {
-                    cluster.upgrade(n);
-                    cluster.awaitConverged(Duration.ofMinutes(2));
+                    caughtUp(cluster, cluster.upgrade(n), leader);
                 }
             }
-            cluster.upgrade(leader);
-            cluster.awaitLeader(Duration.ofSeconds(60));
-            cluster.awaitConverged(Duration.ofMinutes(2));
+            ContainerCluster.Member upgradedLeader = cluster.upgrade(leader);
+            caughtUp(cluster, upgradedLeader, cluster.awaitLeader(Duration.ofSeconds(60)));
             for (ContainerCluster.Member s : List.copyOf(cluster.radiusServers())) {
                 cluster.upgrade(s);
                 ContainerCluster.sleep(10_000); // the NAS's retransmissions move to it again
@@ -80,6 +99,7 @@ class UpgradeFromReleaseIT {
             assertThat(duringResult.failed())
                     .as("every request answered through the upgrade, by one server or the other")
                     .isZero();
+            cluster.awaitConverged(Duration.ofMinutes(2)); // the load is over: every member at the same state
 
             // nothing acknowledged is lost, from the state or from PostgreSQL
             assertThat(cluster.verifyAcks("/tmp/before.csv").getExitCode())
