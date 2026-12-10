@@ -36,7 +36,9 @@ import java.util.TreeMap;
  *     ({@code tacacs.sessions.per.connection}); a START beyond is answered with ERROR
  * @param sessionTimeout an interactive login whose user has not typed the name or password asked for by then ends
  *     ({@code tacacs.session.timeout})
- * @param authTimeout a login the workers have not decided by then is answered with ERROR ({@code tacacs.auth.timeout})
+ * @param authTimeout a login or authorization request the workers have not decided by then is answered with ERROR
+ *     ({@code tacacs.auth.timeout})
+ * @param authorization command authorization: the rules file and its workers
  * @param devices the NAS entries that may use TACACS+, by name
  */
 public record TacacsConfig(
@@ -55,6 +57,7 @@ public record TacacsConfig(
         int sessionsPerConnection,
         Duration sessionTimeout,
         Duration authTimeout,
+        Authorization authorization,
         Map<String, Device> devices) {
 
     /** TLS 1.3 only (RFC 9887 §3.1): TACACS+ over TLS has no older peers to serve. */
@@ -76,7 +79,41 @@ public record TacacsConfig(
             1,
             Duration.ZERO,
             Duration.ZERO,
+            Authorization.NONE,
             Map.of());
+
+    /**
+     * Command authorization (RFC 8907 §6): decided by {@link TacacsRules} on workers of its own, since a user's groups
+     * may come from a directory that takes its time.
+     *
+     * @param rules the rules file ({@code tacacs.rules}); {@code null}: authorization requests are answered with ERROR,
+     *     so a device goes on to its next method
+     * @param reload how often the file is checked for changes ({@code tacacs.rules.reload.interval}); a change that does
+     *     not parse keeps the rules in use; zero: never
+     * @param workers threads deciding requests ({@code tacacs.authorization.workers})
+     * @param pending requests waiting for or with the workers at once ({@code tacacs.authorization.pending}); beyond,
+     *     ERROR
+     */
+    public record Authorization(java.nio.file.Path rules, Duration reload, int workers, int pending) {
+
+        public static final Authorization NONE = new Authorization(null, Duration.ZERO, 0, 0);
+
+        static Authorization from(Config config) {
+            String rules = config.string("tacacs.rules", "").trim();
+            if (rules.isEmpty()) {
+                return NONE;
+            }
+            return new Authorization(
+                    java.nio.file.Path.of(rules),
+                    config.duration("tacacs.rules.reload.interval", Duration.ofSeconds(5)),
+                    config.integer("tacacs.authorization.workers", 2, 1, 64),
+                    config.integer("tacacs.authorization.pending", 64, 1, 4096));
+        }
+
+        public boolean enabled() {
+            return rules != null;
+        }
+    }
 
     /**
      * A device's TACACS+ settings.
@@ -139,6 +176,7 @@ public record TacacsConfig(
                 config.integer("tacacs.sessions.per.connection", 8, 1, 255),
                 config.positive("tacacs.session.timeout", Duration.ofMinutes(2)),
                 config.positive("tacacs.auth.timeout", Duration.ofSeconds(10)),
+                Authorization.from(config),
                 devices);
     }
 

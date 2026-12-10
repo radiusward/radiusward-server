@@ -105,6 +105,12 @@ final class TacacsAgent implements Agent {
         SESSION_TIMEOUTS,
         /** An answer for a session or connection that has gone. */
         REPLIES_STALE,
+        /** An authorization request permitted (PASS_ADD). */
+        AUTHORIZED,
+        /** An authorization request denied by the rules (FAIL). */
+        DENIED,
+        /** An authorization the workers could not decide (a store unavailable): ERROR. */
+        AUTHORIZATION_ERRORS,
         REPLIES,
         TIMED_OUT,
         CONNECTIONS_CLOSED
@@ -148,6 +154,7 @@ final class TacacsAgent implements Agent {
     private final AuthenStart start = new AuthenStart();
     private final AuthenContinue authenContinue = new AuthenContinue();
     private final TacacsLink link; // null: authentication not enabled on this RADIUS server
+    private final TacacsAuthorizations authorizations; // null: no rules file, authorization answered with ERROR
     private final TacacsAccessRequests accessRequests =
             new TacacsAccessRequests(new java.security.SecureRandom().nextLong());
     private final UnsafeBuffer request = new UnsafeBuffer(new byte[RadiusPacket.MAX_LENGTH]);
@@ -168,12 +175,25 @@ final class TacacsAgent implements Agent {
     private long nextHousekeeping;
 
     TacacsAgent(TacacsConfig config, NasRegistry registry, UdpAgent.NanoClock clock) {
-        this(config, registry, clock, null);
+        this(config, registry, clock, null, null);
     }
 
-    /** @param link to the auth agent, whose workers decide logins; {@code null} without authentication */
     TacacsAgent(TacacsConfig config, NasRegistry registry, UdpAgent.NanoClock clock, TacacsLink link) {
+        this(config, registry, clock, link, null);
+    }
+
+    /**
+     * @param link to the auth agent, whose workers decide logins; {@code null} without authentication
+     * @param authorizations to the workers that decide authorization requests; {@code null} without rules
+     */
+    TacacsAgent(
+            TacacsConfig config,
+            NasRegistry registry,
+            UdpAgent.NanoClock clock,
+            TacacsLink link,
+            TacacsAuthorizations authorizations) {
         this.link = link;
+        this.authorizations = authorizations;
         this.config = config;
         this.registry = registry;
         this.clock = clock;
@@ -244,6 +264,9 @@ final class TacacsAgent implements Agent {
         work += resumeHandshakes();
         if (link != null) {
             work += link.fromAuth.read(answers, 64);
+        }
+        if (authorizations != null) {
+            work += decided();
         }
         if (now - nextHousekeeping >= 0) {
             housekeeping();
@@ -470,6 +493,8 @@ final class TacacsAgent implements Agent {
             error(c, type);
         } else if (type == Tacacs.TYPE_AUTHENTICATION && link != null) {
             login(c, buffer);
+        } else if (type == Tacacs.TYPE_AUTHORIZATION && authorizations != null) {
+            authorize(c, buffer, offset, length);
         } else {
             error(c, type); // authorization and accounting: the plan's next steps
         }
@@ -496,7 +521,7 @@ final class TacacsAgent implements Agent {
             closeUnlessSingle(c);
             return;
         }
-        int s = c.sessions.start(sessionId, minor, start.privilegeLevel(), enable, now);
+        int s = c.sessions.start(sessionId, Tacacs.TYPE_AUTHENTICATION, minor, start.privilegeLevel(), enable, now);
         if (s < 0) {
             c.counters.increment(Counter.SESSIONS_REFUSED);
             authen(c, sessionId, minor, 2, Tacacs.AUTHEN_STATUS_ERROR, 0, NO_SESSION);
@@ -532,9 +557,9 @@ final class TacacsAgent implements Agent {
     private void proceed(TacacsConnection c, UnsafeBuffer buffer, int s, int type, int seq) throws IOException {
         TacacsSessions table = c.sessions;
         int state = table.state(s);
-        if (type != Tacacs.TYPE_AUTHENTICATION || state == TacacsSessions.IN_FLIGHT || seq != table.sequence(s) + 1) {
+        if (type != table.type(s) || state == TacacsSessions.IN_FLIGHT || seq != table.sequence(s) + 1) {
             c.counters.increment(Counter.BAD_SEQUENCE);
-            finish(c, s, seq + 1, Tacacs.AUTHEN_STATUS_ERROR, NONE);
+            sessionError(c, s, seq + 1, NONE);
             return;
         }
         if (authenContinue.wrap(buffer, header.bodyOffset(), header.bodyLength()) != TacacsStatus.OK) {
@@ -619,17 +644,11 @@ final class TacacsAgent implements Agent {
     /** The workers' decision on a login: Access-Accept is PASS, anything else FAIL, with its Reply-Message. */
     private void onAnswer(int msgTypeId, org.agrona.DirectBuffer buffer, int index, int length) {
         long route = buffer.getLong(index);
-        TacacsConnection c = connections.get(TacacsLink.connection(route));
-        int s = TacacsLink.session(route);
-        if (c == null
-                || c.generation != TacacsLink.connectionGeneration(route)
-                || s >= c.sessions.capacity()
-                || c.sessions.state(s) != TacacsSessions.IN_FLIGHT
-                || c.sessions.generation(s) != TacacsLink.sessionGeneration(route)) {
-            (c != null ? c.counters : plainCounts)
-                    .increment(Counter.REPLIES_STALE); // answered by the timeout, or closed
+        TacacsConnection c = waiting(route);
+        if (c == null) {
             return;
         }
+        int s = TacacsLink.session(route);
         boolean accepted = (buffer.getByte(index + 8) & 0xFF) == RadiusCode.ACCESS_ACCEPT;
         c.counters.increment(accepted ? Counter.PASSED : Counter.FAILED);
         int messageOffset = 0;
@@ -695,19 +714,125 @@ final class TacacsAgent implements Agent {
 
     /** Obfuscates a reply written to {@link #replyView} over plain TACACS+, and writes it to the connection. */
     private void send(TacacsConnection c, int length, int seq) throws IOException {
+        send(c, replyView, reply, length);
+    }
+
+    /** A reply written in clear to {@code view} (over {@code bytes}): obfuscated by its own header, then sent. */
+    private void send(TacacsConnection c, UnsafeBuffer view, ByteBuffer bytes, int length) throws IOException {
         if (!c.tls()) {
             obfuscation.apply(
-                    replyView,
+                    view,
                     Tacacs.HEADER_LENGTH,
                     length - Tacacs.HEADER_LENGTH,
-                    replyView.getInt(4, java.nio.ByteOrder.BIG_ENDIAN),
-                    replyView.getByte(0) & 0xFF,
-                    seq,
+                    view.getInt(4, java.nio.ByteOrder.BIG_ENDIAN),
+                    view.getByte(0) & 0xFF,
+                    view.getByte(2) & 0xFF,
                     devices[c.device].key());
         }
-        reply.clear().limit(length);
-        c.send(reply);
+        bytes.clear().limit(length);
+        c.send(bytes);
         c.counters.increment(Counter.REPLIES);
+    }
+
+    /**
+     * The connection whose session a route names, if that session still waits for the workers; otherwise {@code null},
+     * counted as stale (answered by the timeout, or closed).
+     */
+    private TacacsConnection waiting(long route) {
+        TacacsConnection c = connections.get(TacacsLink.connection(route));
+        int s = TacacsLink.session(route);
+        if (c == null
+                || c.generation != TacacsLink.connectionGeneration(route)
+                || s >= c.sessions.capacity()
+                || c.sessions.state(s) != TacacsSessions.IN_FLIGHT
+                || c.sessions.generation(s) != TacacsLink.sessionGeneration(route)) {
+            (c != null ? c.counters : plainCounts).increment(Counter.REPLIES_STALE);
+            return null;
+        }
+        return c;
+    }
+
+    // ---- authorization (RFC 8907 §6) ----------------------------------------------------------------------------
+
+    /** An authorization REQUEST to the workers, as it arrived; answered when they have decided ({@link #decided}). */
+    private void authorize(TacacsConnection c, UnsafeBuffer buffer, int offset, int length) throws IOException {
+        int s = c.sessions.start(
+                header.sessionId(),
+                Tacacs.TYPE_AUTHORIZATION,
+                header.minorVersion(),
+                author.privilegeLevel(),
+                false,
+                now);
+        if (s < 0) {
+            c.counters.increment(Counter.SESSIONS_REFUSED);
+            error(c, Tacacs.TYPE_AUTHORIZATION);
+            return;
+        }
+        int slot = length <= authorizations.requestSize ? authorizations.allocate() : -1;
+        if (slot >= 0) {
+            authorizations.requests.putBytes(authorizations.requestOffset(slot), buffer, offset, length);
+            authorizations.requestLength[slot] = length;
+            authorizations.route[slot] = TacacsLink.route(c.index, c.generation, s, c.sessions.generation(s));
+            authorizations.device[slot] = c.device;
+            authorizations.flags[slot] = flags(c);
+            if (!authorizations.work.offer(authorizations.ids[slot])) {
+                authorizations.release(slot);
+                slot = -1;
+            }
+        }
+        if (slot < 0) {
+            c.counters.increment(Counter.AUTH_BUSY);
+            end(c, s);
+            error(c, Tacacs.TYPE_AUTHORIZATION);
+            return;
+        }
+        c.sessions.waitFor(s, TacacsSessions.IN_FLIGHT, header.sequenceNumber(), now);
+    }
+
+    /** The workers' decisions, sent to the sessions that still wait for them. */
+    private int decided() {
+        int work = 0;
+        for (Integer id = authorizations.done.poll(); id != null; id = authorizations.done.poll()) {
+            work++;
+            int slot = id;
+            long route = authorizations.route[slot];
+            TacacsConnection c = waiting(route);
+            int length = authorizations.replyLength[slot];
+            if (c != null) {
+                UnsafeBuffer view = authorizations.replyViews[slot];
+                int status = view.getByte(Tacacs.HEADER_LENGTH) & 0xFF;
+                c.counters.increment(
+                        status == Tacacs.AUTHOR_STATUS_PASS_ADD
+                                ? Counter.AUTHORIZED
+                                : status == Tacacs.AUTHOR_STATUS_FAIL ? Counter.DENIED : Counter.AUTHORIZATION_ERRORS);
+                try {
+                    send(c, view, authorizations.replies[slot], length);
+                    end(c, TacacsLink.session(route));
+                    c.flush();
+                    closeIfDone(c);
+                } catch (IOException e) {
+                    failed(c, e);
+                }
+            }
+            authorizations.release(slot);
+        }
+        return work;
+    }
+
+    /** The session's last answer, an ERROR of its own service, which ends it. */
+    private void sessionError(TacacsConnection c, int s, int seq, byte[] message) throws IOException {
+        if (c.sessions.type(s) != Tacacs.TYPE_AUTHORIZATION) {
+            finish(c, s, seq, Tacacs.AUTHEN_STATUS_ERROR, message);
+            return;
+        }
+        encoder.header(c.sessions.minorVersion(s), seq, flags(c), c.sessions.id(s));
+        send(c, encoder.authorResponse(replyView, 0, Tacacs.AUTHOR_STATUS_ERROR, null, 0, message, null), seq);
+        end(c, s);
+    }
+
+    /** The workers' authorization requests and slots; {@code null} without rules. */
+    TacacsAuthorizations authorizations() {
+        return authorizations;
     }
 
     /** Answers the packet {@link #header} holds with its service's ERROR status, which ends the session. */
@@ -754,7 +879,7 @@ final class TacacsAgent implements Agent {
                 long waited = now - c.sessions.since(s);
                 if (state == TacacsSessions.IN_FLIGHT && waited > auth) {
                     c.counters.increment(Counter.AUTH_TIMEOUTS);
-                    finish(c, s, c.sessions.sequence(s) + 1, Tacacs.AUTHEN_STATUS_ERROR, NO_ANSWER);
+                    sessionError(c, s, c.sessions.sequence(s) + 1, NO_ANSWER);
                 } else if (state != TacacsSessions.FREE && state != TacacsSessions.IN_FLIGHT && waited > session) {
                     c.counters.increment(Counter.SESSION_TIMEOUTS);
                     end(c, s);

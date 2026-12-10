@@ -73,6 +73,7 @@ so commands lost with a failed leader are recovered.
 | `RadsecAgent`, `StreamConnection`, `StreamPeer`, `DtlsServer`, `PeerSlots`, `EngineLoop`, `RadsecPeers`, `RadsecLink`, `RadsecConfig` | RadSec: TLS over TCP with `SSLEngine`, NAS by address and certificate, packets to the auth and accounting agents and replies back through rings by connection and generation, the socket, TLS records, handshake tasks and output of a stream connection, RADIUS or TACACS+, in `StreamPeer`, the slots and generations of either transport in `PeerSlots`, the `SSLEngine` loops of these and of the TLS and DTLS home server clients once in `EngineLoop` ([ADR 0034](../docs/adr/0034-radsec.md)); RADIUS over DTLS 1.2 on the same agent ([ADR 0038](../docs/adr/0038-dtls.md)); RADIUS over plain TCP ([ADR 0045](../docs/adr/0045-radius-over-tcp.md)) |
 | **TACACS+** | |
 | `TacacsAgent`, `TacacsConnection`, `TacacsConfig` | TACACS+ ([ADR 0070](../docs/adr/0070-tacacs-plus.md)): TLS 1.3 and plain listeners on one thread, devices bound by certificate or address and key through `RadsecPeers.bind`, each packet checked whole with `radiusward-tacacs-codec`, single-connection mode, limits in total and per device |
+| `TacacsRules`, `TacacsRulesFile`, `TacacsAuthorizations`, `TacacsAuthorizer` | TACACS+ command authorization: the rules file (device groups, command sets, rules; first match, deny by default) read again when it changes, and the slots through which the agent hands requests to workers of their own that look up the user's groups in the identity stores and decide |
 | `TacacsSessions`, `TacacsAccessRequests`, `TacacsLink` | TACACS+ authentication: the sessions of a connection (prompts, sequence numbers, timeouts), each login written as a signed Access-Request (PAP, CHAP, MS-CHAPv1/v2, ASCII, `enable` as `$enab<level>$`) and decided by the `AuthAgent`'s workers through a ring, its answer routed back by connection, session and their generations |
 | **Proxying** | |
 | `Proxy`, `ProxyCodec`, `ProxyConfig`, `SaltedValues`, `HomeServers`, `HomeState` | proxying realms to home servers on the auth thread: the rewritten request and answer with re-encryption and Proxy-State, home server pools, health and failover ([ADR 0037](../docs/adr/0037-proxying.md)) |
@@ -118,7 +119,7 @@ nas.local.message-authenticator=optional
 | `proxy.enabled`, `realm.<id>.*`, `pool.<id>.*`, `home.<id>.*` | [Proxying](../docs/configuration.md#proxying-server) |
 | `coa.*` | [CoA and Disconnect](../docs/configuration.md#coa-and-disconnect-server) |
 
-NAS entries, identity stores, counters, pools, TOTP, CUI, the reject delay, rules and trace conditions reload on
+NAS entries, identity stores, counters, pools, TOTP, CUI, the reject delay, rules, the TACACS+ rules and trace conditions reload on
 SIGHUP or `POST /reload` ([ADR 0054](../docs/adr/0054-config-reload.md)); everything else needs a restart.
 
 ## Requirements

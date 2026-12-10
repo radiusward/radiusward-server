@@ -342,6 +342,9 @@ public final class RadiusServer implements AutoCloseable {
         for (AccessWorker worker : workers) {
             worker.authLog(log);
         }
+        if (tacacsAgent != null && tacacsAgent.authorizations() != null) {
+            tacacsAgent.authorizations().authLog(log); // TACACS+ authorization decisions too
+        }
     }
 
     /** Holds Access-Rejects decided here back for {@code delay} before they are sent (ADR 0057). */
@@ -371,7 +374,7 @@ public final class RadiusServer implements AutoCloseable {
 
     /**
      * Applies a reloaded configuration (ADR 0054): NAS entries, identity stores and their per-NAS settings, usage
-     * counters, IP pools, TOTP, rules and trace conditions. Everything is built first; a configuration that does not
+     * counters, IP pools, TOTP, rules, the TACACS+ rules file (read again from where it is) and trace conditions. Everything is built first; a configuration that does not
      * load changes nothing. Listeners, RadSec/DTLS/TCP clients, the cluster, proxying and CoA keep their settings
      * until a restart.
      *
@@ -381,6 +384,13 @@ public final class RadiusServer implements AutoCloseable {
     public synchronized String reload(io.radiusward.common.config.Config raw) {
         NasRegistry fresh = NasRegistry.configured(raw);
         java.time.Duration delay = rejectDelay(raw);
+        TacacsRulesFile tacacsRules = tacacsAgent != null && tacacsAgent.authorizations() != null
+                ? tacacsAgent.authorizations().rules()
+                : null;
+        TacacsRules nextTacacs = tacacsRules == null
+                ? null
+                : tacacsRules.read(
+                        name -> fresh.clients().stream().anyMatch(n -> n.name().equals(name)));
         if (fresh.clients().isEmpty() && registry.dynamic() == null) {
             throw new io.radiusward.common.config.ConfigException(
                     "no NAS configured: add nas.<name>.address and nas.<name>.secret");
@@ -408,8 +418,12 @@ public final class RadiusServer implements AutoCloseable {
         if (tracer != null) {
             tracer.reconfigure(raw);
         }
+        if (tacacsRules != null) {
+            tacacsRules.use(nextTacacs);
+        }
         String summary = "NAS entries: " + fresh.clients().size() + " (were " + before + ")"
-                + (stores != null ? ", stores: " + String.join(", ", nextStores.order()) : "");
+                + (stores != null ? ", stores: " + String.join(", ", nextStores.order()) : "")
+                + (nextTacacs != null ? ", TACACS+ rules: " + nextTacacs.size() : "");
         LOG.info("configuration reloaded: {}", summary);
         return summary;
     }

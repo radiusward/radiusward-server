@@ -7,8 +7,8 @@ package io.radiusward.server;
 import org.agrona.DirectBuffer;
 
 /**
- * The authentication sessions of one TACACS+ connection (RFC 8907 §4.3, §5): those waiting for the user to type a name
- * or password, and those whose Access-Request the workers are deciding. A fixed table, one slot per session, allocated
+ * The sessions of one TACACS+ connection (RFC 8907 §4.3, §5, §6): logins waiting for the user to type a name or
+ * password, and logins and authorization requests the workers are deciding. A fixed table, one slot per session, allocated
  * with the connection: the session id, where it stands, the last sequence number, and the user, port
  * and remote address of its START, kept for an interactive login's later rounds. Each slot has a generation, so a
  * late reply for a session that has gone is not taken for the next one in its slot. Used on the agent's thread only.
@@ -27,6 +27,7 @@ final class TacacsSessions {
     private static final int FIELD = 255;
 
     private final int[] id;
+    private final int[] type;
     private final int[] state;
     private final int[] sequence;
     private final int[] generation;
@@ -44,6 +45,7 @@ final class TacacsSessions {
 
     TacacsSessions(int capacity) {
         id = new int[capacity];
+        type = new int[capacity];
         state = new int[capacity];
         sequence = new int[capacity];
         generation = new int[capacity];
@@ -81,12 +83,14 @@ final class TacacsSessions {
     /**
      * A new session in a free slot, with the fields of its START; -1 when every slot is taken.
      *
+     * @param service the packet type of the session: authentication or authorization (RFC 8907 §4.1)
      * @param enable an {@code enable} request (TAC_PLUS_AUTHEN_SVC_ENABLE): its credential is the privilege level's
      */
-    int start(int sessionId, int minor, int privilege, boolean enable, long now) {
+    int start(int sessionId, int service, int minor, int privilege, boolean enable, long now) {
         for (int s = 0; s < id.length; s++) {
             if (state[s] == FREE) {
                 id[s] = sessionId;
+                type[s] = service;
                 state[s] = IN_FLIGHT; // set by the caller to what it waits for
                 minorVersion[s] = minor;
                 privilegeLevel[s] = privilege;
@@ -130,6 +134,11 @@ final class TacacsSessions {
 
     int id(int s) {
         return id[s];
+    }
+
+    /** The session's packet type: {@code Tacacs.TYPE_AUTHENTICATION} or {@code TYPE_AUTHORIZATION}. */
+    int type(int s) {
+        return type[s];
     }
 
     int state(int s) {

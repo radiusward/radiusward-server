@@ -12,7 +12,7 @@ port to listen on may be 0: any free one; a server to reach, from 1). A choice, 
 accepted in any case. A value out of its range stops the start with the key, the range and the value named.
 Examples: [config/local](../config/local).
 
-RADIUS servers reload NAS entries, identity stores, counters, pools, TOTP, CUI, the reject delay, rules and trace conditions on SIGHUP or
+RADIUS servers reload NAS entries, identity stores, counters, pools, TOTP, CUI, the reject delay, rules, the TACACS+ rules and trace conditions on SIGHUP or
 `POST /reload` ([ADR 0054](adr/0054-config-reload.md)); everything else needs a restart.
 
 ## Common
@@ -217,8 +217,46 @@ login) or CHAP-Password and CHAP-Challenge (CHAP, needs the store's `chap` opt-i
 remote address, and Service-Type Login-User, or Administrative-User for `enable`. A user whose realm is proxied is
 proxied like an Access-Request. `enable` to a privilege level is checked against the user `$enab<level>$` of the
 stores (`$enab15$` for level 15), the convention of TACACS+ servers. Change-password and SENDAUTH are answered with
-FAIL (RFC 8907 §5.4.2). Authorization and accounting come with the plan's next steps; until then they are answered
-with ERROR, and so is authentication without `server.auth.enabled`.
+FAIL (RFC 8907 §5.4.2). Authentication without `server.auth.enabled` is answered with ERROR.
+
+**Command authorization** (RFC 8907 §6) is decided by the rules file `tacacs.rules`, on workers of its own: who may
+start a shell on which devices with which privilege, and which commands they may run there. Without the file,
+authorization requests are answered with ERROR, so a device goes on to its next method (its local users, say).
+Accounting comes with the plan's next step and is answered with ERROR until then.
+
+```text
+# device groups: NAS entry names, * as a wildcard
+devices core     core-sw-1 core-sw-2
+devices access   access-*
+
+# command sets: patterns (Java regular expressions) over the whole command line, the first that matches decides
+commands show-only
+    permit  show .*
+    permit  ping .*
+    deny    .*
+
+# rules: users (names, group:<name> or *, comma-separated), then what they get; the first rule whose users and
+# devices match decides, and none matching denies
+contractor-1      deny
+group:NetOps      devices=core,access  priv-lvl=15  commands=all
+group:Helpdesk    devices=access       priv-lvl=1   commands=show-only  timeout=60
+alice,bob         devices=lab-r1       priv-lvl=15  commands=all        idletime=15
+```
+
+- A shell's start (`service=shell` with an empty `cmd`) is permitted with the rule's `priv-lvl` (0 to 15),
+  `timeout` and `idletime` (minutes); a command, with its `cmd-arg`s joined by spaces and a trailing `<cr>` left
+  out, is permitted when the rule's command set permits it: `commands=all` permits every command, `none` (the
+  default) none. `devices` defaults to every device. Other services than `shell` are denied.
+- Groups are the user's groups in the identity stores the device's requests use (SQL `radusergroup`, LDAP and Active
+  Directory groups), from the first store that knows the user; their check items do not apply here (they are
+  conditions on RADIUS requests). The users file has no groups: name its users in the rule instead. User names match
+  exactly, group names ignoring case.
+- A store that cannot answer, or no decision within `tacacs.auth.timeout`, gets ERROR. Each decision goes to the
+  authentication log (ADR 0058) as `TACACS+ authorization of <command line or shell>: <why>`.
+- The file is read again on SIGHUP or `POST /reload` with the rest of the configuration, and when it changes (checked
+  every `tacacs.rules.reload.interval`). A file that does not parse stops the RADIUS server at start and fails a
+  reload; a change found by the check that does not parse keeps the rules in use and is logged. `radiusward admin
+  tacacs-check` says which rule decides a user, device and command.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -238,7 +276,11 @@ with ERROR, and so is authentication without `server.auth.enabled`.
 | `tacacs.idle.timeout` | `10m` | close a connection without traffic for this long (`0s`: never) |
 | `tacacs.sessions.per.connection` | `8` | authentication sessions open at once on one connection, from 1 to 255; a START beyond is answered with ERROR |
 | `tacacs.session.timeout` | `2m` | an interactive login whose user has not typed the name or password asked for by then ends |
-| `tacacs.auth.timeout` | `10s` | a login the workers have not decided by then is answered with ERROR (an identity store not answering) |
+| `tacacs.auth.timeout` | `10s` | a login or authorization request the workers have not decided by then is answered with ERROR (an identity store not answering) |
+| `tacacs.rules` | none | the authorization rules file (above); none: authorization requests are answered with ERROR |
+| `tacacs.rules.reload.interval` | `5s` | how often the rules file is checked for changes; `0s`: never |
+| `tacacs.authorization.workers` | `2` | threads that decide authorization requests (they may wait for a directory), from 1 to 64 |
+| `tacacs.authorization.pending` | `64` | authorization requests waiting for or with those threads at once, from 1 to 4096; beyond, ERROR |
 | `nas.<name>.tacacs` | `false` | this NAS entry may connect over TLS |
 | `nas.<name>.tacacs.identity` | — | a name its client certificate must carry (common name, DNS, e-mail or UPN); unset: any certificate of `tacacs.tls.ca` |
 | `nas.<name>.tacacs.key` | — | the shared key of plain TACACS+; set, the entry may connect over plain TACACS+ from its address |
