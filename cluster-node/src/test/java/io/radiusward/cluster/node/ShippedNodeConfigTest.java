@@ -49,8 +49,12 @@ class ShippedNodeConfigTest {
     @Test
     void theComposeBackupReadsItsSettings() throws Exception {
         Path etc = ShippedConfig.copy("deploy/compose/config", dir.resolve("etc"));
-        ClusterBackupNode.Settings.from(
+        ClusterBackupNode.Settings backup = ClusterBackupNode.Settings.from(
                 Config.load(List.of(etc.resolve("backup.properties")), ShippedConfig.composeEnv(etc, "compose.yaml")));
+        assertThat(backup.members()).as("the three members").hasSize(3);
+        assertThat(backup.port()).isEqualTo(9900);
+        assertThat(backup.source()).isEqualTo(io.aeron.cluster.ClusterBackup.SourceType.FOLLOWER);
+        assertThat(backup.interval()).isEqualTo(java.time.Duration.ofMinutes(5));
     }
 
     @Test
