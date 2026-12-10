@@ -264,6 +264,12 @@ class ExporterIT {
                         () -> caughtUp(exporting)
                                 && exporting.stateJson().contains("\"exporting\":true")
                                 && FaultySink.written.get() > written);
+                assertThat(exporting.stateJson())
+                        .as("member 2 exports with a new archive client")
+                        .contains("\"exporting\":true");
+                assertThat(FaultySink.written.get())
+                        .as("the records sent after the reconnect reached the sink")
+                        .isGreaterThan(written);
             } finally {
                 nas.close();
             }
