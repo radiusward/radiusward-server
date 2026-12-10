@@ -155,7 +155,10 @@ final class UdpAgent implements Agent {
     @Override
     public int doWork() throws IOException {
         now = clock.nanoTime();
-        int work = socket.receive(RECEIVE_BATCH, datagramHandler);
+        // the cluster's word first: a new leader is taken in before new requests are read, so a request that arrives
+        // with it (the first connect, or a thread not scheduled meanwhile) is submitted once, not resubmitted as well
+        int work = fromCluster.read(notificationHandler, 256);
+        work += socket.receive(RECEIVE_BATCH, datagramHandler);
         if (radsec != null) {
             // a stream's request waits in the ring while the pending table is full (the cluster is behind): the RadSec
             // agent then stops reading that connection and TCP holds the NAS back instead of a drop
@@ -164,7 +167,6 @@ final class UdpAgent implements Agent {
                 work += radsec.toAccounting.read(radsecHandler, room);
             }
         }
-        work += fromCluster.read(notificationHandler, 256);
         work += sendDelayed();
         if (now - nextHousekeeping >= 0) {
             housekeeping();

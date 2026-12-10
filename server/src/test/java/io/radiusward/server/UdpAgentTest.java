@@ -446,6 +446,22 @@ class UdpAgentTest {
         assertThat(verifiesAgainst(receive(), b)).isTrue();
     }
 
+    /**
+     * A request that arrives together with the word of a new leader (the cluster client's first connect, or a thread
+     * that was not scheduled meanwhile) goes to the cluster once: the new leader is taken in before the request is
+     * read, so it is not also resubmitted as a pending one.
+     */
+    @Test
+    void aRequestArrivingWithANewLeaderIsSubmittedOnce() throws Exception {
+        start();
+        fromCluster.write(UdpAgent.NEW_LEADER_MSG, new UnsafeBuffer(new byte[1]), 0, 1);
+        client.write(ByteBuffer.wrap(request(30, false, "nl-c", 1)));
+        Thread.sleep(50); // both waiting when the agent next runs
+        agent.doWork();
+        assertThat(commands()).as("submitted, not resubmitted as well").hasSize(1);
+        assertThat(stats.get(ServerStats.Counter.RESUBMITTED_ON_NEW_LEADER)).isZero();
+    }
+
     @Test
     void pendingRequestsTimeOutAndLateCommitsAreIgnored() throws Exception {
         start();
