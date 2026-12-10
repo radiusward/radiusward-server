@@ -29,4 +29,11 @@ class OptionsTest {
                 .isInstanceOf(UsageException.class)
                 .hasMessage("invalid server 127.0.0.1:x");
     }
+
+    @Test
+    void aPathIsReadOnlyWhenGiven() {
+        Options o = Options.parse(new String[] {"tacacs", "login", "--tls-ca", "ca.pem"});
+        assertThat(o.path("tls-ca")).isEqualTo(java.nio.file.Path.of("ca.pem"));
+        assertThat(o.path("tls-cert")).isNull();
+    }
 }

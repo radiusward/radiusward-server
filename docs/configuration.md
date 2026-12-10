@@ -205,8 +205,20 @@ nas.ap-cloud.dtls.identity = controller.ap-cloud.example
 TACACS+ for device administration ([ADR 0070](adr/0070-tacacs-plus.md), being built: [plan](plans/tacacs-plus.md)).
 A device is a NAS entry that allows it: over TLS 1.3 (RFC 9887) with a client certificate, or over plain TACACS+
 (RFC 8907) with a shared key, which only obfuscates the body and is meant for a protected management network. Each
-listener opens only when some device uses it. Until authentication, authorization and accounting are decided (the
-plan's next steps), every request is answered with its service's ERROR status.
+listener opens only when some device uses it.
+
+**Authentication** (with `server.auth.enabled`) is decided like an Access-Request: the TACACS+ agent writes each login
+as one, signed with the device's RADIUS secret, and the workers decide it with the identity stores, credential
+verifiers, check items (expiry, login times), reject delay (`auth.reject.delay`) and authentication log RADIUS uses;
+it counts in `radiusward_server_access_requests_total`. Access-Accept is PASS, anything else FAIL, with the first
+Reply-Message as the server message. The request carries User-Name, User-Password (PAP and the interactive ASCII
+login) or CHAP-Password and CHAP-Challenge (CHAP, needs the store's `chap` opt-in) or the MS-CHAP attributes
+(MS-CHAPv1 and v2, need `mschap` or an `NT-Password`), NAS-Port-Id and Calling-Station-Id from the device's port and
+remote address, and Service-Type Login-User, or Administrative-User for `enable`. A user whose realm is proxied is
+proxied like an Access-Request. `enable` to a privilege level is checked against the user `$enab<level>$` of the
+stores (`$enab15$` for level 15), the convention of TACACS+ servers. Change-password and SENDAUTH are answered with
+FAIL (RFC 8907 §5.4.2). Authorization and accounting come with the plan's next steps; until then they are answered
+with ERROR, and so is authentication without `server.auth.enabled`.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -224,6 +236,9 @@ plan's next steps), every request is answered with its service's ERROR status.
 | `tacacs.handshake.timeout` | `10s` | a TLS connection that has not finished its handshake by then is closed |
 | `tacacs.handshake.threads` | `2` | threads that run the TLS handshakes' certificate checks and OCSP queries, off the TACACS+ thread |
 | `tacacs.idle.timeout` | `10m` | close a connection without traffic for this long (`0s`: never) |
+| `tacacs.sessions.per.connection` | `8` | authentication sessions open at once on one connection, from 1 to 255; a START beyond is answered with ERROR |
+| `tacacs.session.timeout` | `2m` | an interactive login whose user has not typed the name or password asked for by then ends |
+| `tacacs.auth.timeout` | `10s` | a login the workers have not decided by then is answered with ERROR (an identity store not answering) |
 | `nas.<name>.tacacs` | `false` | this NAS entry may connect over TLS |
 | `nas.<name>.tacacs.identity` | — | a name its client certificate must carry (common name, DNS, e-mail or UPN); unset: any certificate of `tacacs.tls.ca` |
 | `nas.<name>.tacacs.key` | — | the shared key of plain TACACS+; set, the entry may connect over plain TACACS+ from its address |
@@ -233,6 +248,7 @@ Ports 300 and 49 are below 1024: on Linux the RADIUS server needs `CAP_NET_BIND_
 that a load balancer or a NAT rule maps them to.
 
 ```properties
+server.auth.enabled    = true                         # logins decided by the identity stores
 tacacs.enabled         = true
 tacacs.tls.certificate = /etc/radiusward/tls/tacacs.pem
 tacacs.tls.key         = /etc/radiusward/tls/tacacs.key
@@ -244,6 +260,12 @@ nas.core-sw-1.tacacs.identity = core-sw-1.mgmt.example
 nas.lab-router.address    = 10.99.0.5
 nas.lab-router.secret     = ${env:LAB_SECRET}
 nas.lab-router.tacacs.key = ${env:LAB_TACACS_KEY}
+```
+
+```text
+# users file: a login, and the enable password of level 15
+alice     Cleartext-Password := "arctangent"
+$enab15$  Cleartext-Password := "enable-secret"
 ```
 
 ## CoA and Disconnect (server)

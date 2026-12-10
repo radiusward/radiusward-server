@@ -3,7 +3,7 @@
 Design: [ADR 0070](../adr/0070-tacacs-plus.md). Protocol: [RFC 8907](https://www.rfc-editor.org/rfc/rfc8907); over TLS 1.3:
 [RFC 9887](https://www.rfc-editor.org/rfc/rfc9887).
 
-Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 (the codec) and T3 (the agent) done, T4 next. Decisions: all three services (D1), a users-file-style rules file
+Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 (the codec), T3 (the agent) and T4 (authentication) done, T5 next. Decisions: all three services (D1), a users-file-style rules file
 (D2), TLS 1.3 from the start with plain TACACS+ opt-in per device (D3), before the generic JDBC sink (D4), accounting
 as events (D5), devices in the NAS registry (D6).
 
@@ -17,7 +17,7 @@ Each package is its own branch and pull request, with its tests and docs, merged
 | T1 | ADR 0070 and this plan | ✅ |
 | T2 | the TACACS+ codec ([`tacacs-codec`](../../tacacs-codec/README.md)) | ✅ |
 | T3 | the TACACS+ agent: TLS 1.3, plain opt-in, devices, connections | ✅ |
-| T4 | authentication, and the TACACS+ client for tests | |
+| T4 | authentication, and the TACACS+ client for tests | ✅ |
 | T5 | command authorization: the rules file and its evaluation | |
 | T6 | accounting through the cluster | |
 | T7 | export of TACACS+ records to the sinks | |
@@ -108,6 +108,25 @@ Done: `TacacsAgent` with `TacacsConnection` and `TacacsConfig` in the RADIUS ser
   (ADR 0058).
 - `TacacsClient` in `radiusward-client`: every method, TLS and plain; `radclient tacacs login|author|acct`.
 - Tests: each method against the stores, wrong passwords and delays, the ASCII flow step by step.
+
+Done. As built:
+- A login is decided like an Access-Request: `TacacsAccessRequests` writes it as one (User-Name with User-Password,
+  CHAP-Password and CHAP-Challenge, or the MS-CHAP attributes from RFC 8907 §5.4.2's data; NAS-Port-Id,
+  Calling-Station-Id; Service-Type), signed with the device's RADIUS secret, and `TacacsLink` carries it to the
+  `AuthAgent`, which decides it like one from RadSec. So every store and verifier, the check items, the reject delay,
+  the authentication log, tracing and proxying apply unchanged; Access-Accept is PASS, anything else FAIL.
+- `enable` is checked against the user `$enab<level>$`, the convention of TACACS+ servers, so no new store format.
+- Change-password and SENDAUTH are answered with FAIL (RFC 8907 §5.4.2); an abort ends the session unanswered (the
+  RFC leaves it open); a session reaching sequence number 255 ends (§4.1).
+- Out of scope, decided 2026-12-10: SENDAUTH, which RFC 8907 §10.5.3 says servers should not implement (it hands
+  stored credentials to devices); and change-password, since identity stores only look users up and passwords are
+  changed where they are kept (the directory, the database). Adding it would mean a write operation per store
+  (LDAP/Active Directory first, with the user's old password) and an ADR of its own.
+- `TacacsSessions`: the table moved from T3, with `tacacs.sessions.per.connection`, `tacacs.session.timeout` (a user
+  who stops typing) and `tacacs.auth.timeout` (the workers not answering: ERROR); a route names the connection, the
+  session and their generations, so a late answer is never taken for the next session.
+- `TacacsClient` in `radiusward-client` and `radclient tacacs login|author|acct`; `ServerAllocationIT` covers a whole
+  PAP login through the agent without allocating.
 
 ## T5 Command authorization
 

@@ -21,6 +21,10 @@
             <artifactId>radiusward-codec</artifactId>
         </dependency>
         <dependency>
+            <groupId>io.radiusward</groupId>
+            <artifactId>radiusward-tacacs-codec</artifactId>
+        </dependency>
+        <dependency>
             <!-- EAP primitives shared with the server: packets, MS-CHAP, PEAP crypto-binding, TTLS AVPs -->
             <groupId>io.radiusward</groupId>
             <artifactId>radiusward-eap</artifactId>

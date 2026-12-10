@@ -48,6 +48,9 @@ final class TacacsConnection extends StreamPeer {
 
     int single = SINGLE_UNKNOWN;
 
+    /** Its authentication sessions: waiting for the user, or with the workers. */
+    final TacacsSessions sessions;
+
     /** Its session is over and single-connection mode was not agreed: closed once its reply is written. */
     boolean closing;
 
@@ -63,6 +66,7 @@ final class TacacsConnection extends StreamPeer {
             SSLEngine engine,
             long now,
             int maxBody,
+            int sessions,
             EnumCounters<TacacsAgent.Counter> counters,
             Handshakes handshakes,
             Packets packets,
@@ -72,6 +76,7 @@ final class TacacsConnection extends StreamPeer {
         this.index = index;
         this.generation = generation;
         this.maxPacket = Tacacs.HEADER_LENGTH + maxBody;
+        this.sessions = new TacacsSessions(sessions);
         this.counters = counters;
         this.handshakes = handshakes;
         this.packets = packets;

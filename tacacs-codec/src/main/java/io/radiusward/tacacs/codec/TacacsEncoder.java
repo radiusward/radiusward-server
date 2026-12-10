@@ -5,6 +5,7 @@
 package io.radiusward.tacacs.codec;
 
 import java.nio.ByteOrder;
+import org.agrona.DirectBuffer;
 import org.agrona.MutableDirectBuffer;
 
 /**
@@ -78,6 +79,30 @@ public final class TacacsEncoder {
         out.putShort(b + 4, (short) data.length, ByteOrder.BIG_ENDIAN);
         int at = put(out, put(out, b + 6, serverMessage), data);
         return finish(out, offset, Tacacs.TYPE_AUTHENTICATION, at);
+    }
+
+    /**
+     * An authentication REPLY (§5.2) without data whose server message is a part of a buffer, such as a RADIUS
+     * Reply-Message: nothing to copy into an array first.
+     */
+    public int authenReply(
+            MutableDirectBuffer out,
+            int offset,
+            int status,
+            int replyFlags,
+            DirectBuffer serverMessage,
+            int messageOffset,
+            int messageLength) {
+        if (messageLength < 0 || messageLength > 0xFFFF) {
+            return -1;
+        }
+        int b = offset + Tacacs.HEADER_LENGTH;
+        out.putByte(b, (byte) status);
+        out.putByte(b + 1, (byte) replyFlags);
+        out.putShort(b + 2, (short) messageLength, ByteOrder.BIG_ENDIAN);
+        out.putShort(b + 4, (short) 0, ByteOrder.BIG_ENDIAN);
+        out.putBytes(b + 6, serverMessage, messageOffset, messageLength);
+        return finish(out, offset, Tacacs.TYPE_AUTHENTICATION, b + 6 + messageLength);
     }
 
     /** An authentication CONTINUE (§5.3). */

@@ -32,6 +32,11 @@ import java.util.TreeMap;
  * @param handshakeTimeout a TLS connection that has not completed its handshake by then is closed
  * @param handshakeThreads threads running the TLS handshake tasks, certificate checks and OCSP, off the agent's thread
  * @param idleTimeout a connection without traffic for this long is closed ({@code tacacs.idle.timeout}); zero = never
+ * @param sessionsPerConnection authentication sessions one connection may have open at once
+ *     ({@code tacacs.sessions.per.connection}); a START beyond is answered with ERROR
+ * @param sessionTimeout an interactive login whose user has not typed the name or password asked for by then ends
+ *     ({@code tacacs.session.timeout})
+ * @param authTimeout a login the workers have not decided by then is answered with ERROR ({@code tacacs.auth.timeout})
  * @param devices the NAS entries that may use TACACS+, by name
  */
 public record TacacsConfig(
@@ -47,13 +52,31 @@ public record TacacsConfig(
         Duration handshakeTimeout,
         int handshakeThreads,
         Duration idleTimeout,
+        int sessionsPerConnection,
+        Duration sessionTimeout,
+        Duration authTimeout,
         Map<String, Device> devices) {
 
     /** TLS 1.3 only (RFC 9887 §3.1): TACACS+ over TLS has no older peers to serve. */
     static final List<String> VERSIONS = List.of("TLSv1.3");
 
-    public static final TacacsConfig DISABLED =
-            new TacacsConfig(false, "0.0.0.0", -1, -1, null, 0, 0, 0, false, Duration.ZERO, 1, Duration.ZERO, Map.of());
+    public static final TacacsConfig DISABLED = new TacacsConfig(
+            false,
+            "0.0.0.0",
+            -1,
+            -1,
+            null,
+            0,
+            0,
+            0,
+            false,
+            Duration.ZERO,
+            1,
+            Duration.ZERO,
+            1,
+            Duration.ZERO,
+            Duration.ZERO,
+            Map.of());
 
     /**
      * A device's TACACS+ settings.
@@ -106,14 +129,22 @@ public record TacacsConfig(
                 tls ? config.port("tacacs.tls.port", 300) : -1,
                 plain ? config.port("tacacs.plain.port", 49) : -1,
                 tls ? credentials(config) : null,
-                config.atLeast("tacacs.connections", 256, 1),
+                config.integer("tacacs.connections", 256, 1, TacacsLink.MAX_CONNECTIONS),
                 config.atLeast("tacacs.connections.per.device", 16, 1),
                 maxBody(config),
                 config.bool("tacacs.single.connect", true),
                 config.positive("tacacs.handshake.timeout", Duration.ofSeconds(10)),
                 config.atLeast("tacacs.handshake.threads", 2, 1),
                 config.duration("tacacs.idle.timeout", Duration.ofMinutes(10)),
+                config.integer("tacacs.sessions.per.connection", 8, 1, 255),
+                config.positive("tacacs.session.timeout", Duration.ofMinutes(2)),
+                config.positive("tacacs.auth.timeout", Duration.ofSeconds(10)),
                 devices);
+    }
+
+    /** The devices' names in the order of their indexes, the same for the agent and the {@link TacacsLink}. */
+    java.util.List<String> deviceNames() {
+        return devices.keySet().stream().sorted().toList();
     }
 
     /** {@code tacacs.max.body}: 64k by default, from 1k (a body of every kind fits) to 16m. */

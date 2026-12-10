@@ -72,7 +72,14 @@ final class Options {
     }
 
     String value(String key, String fallback) {
-        return has(key) ? value(key) : fallback;
+        String value = value(key);
+        return value == null ? fallback : value;
+    }
+
+    /** A file named by an option; {@code null} when the option is not given. */
+    java.nio.file.Path path(String key) {
+        String value = value(key);
+        return value == null ? null : java.nio.file.Path.of(value);
     }
 
     List<String> values(String key) {

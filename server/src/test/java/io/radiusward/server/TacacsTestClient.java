@@ -74,6 +74,30 @@ final class TacacsTestClient implements AutoCloseable {
                         ascii("password")));
     }
 
+    /** Any authentication START, sequence 1. */
+    byte[] authenStart(
+            int session,
+            int flags,
+            int minor,
+            int action,
+            int privilege,
+            int type,
+            int service,
+            String user,
+            byte[] data) {
+        return build(
+                new TacacsEncoder().header(minor, 1, transportFlags() | flags, session),
+                (e, b) -> e.authenStart(
+                        b, 0, action, privilege, type, service, ascii(user), ascii("tty0"), ascii("192.0.2.9"), data));
+    }
+
+    /** An authentication CONTINUE with what the user typed, or an abort. */
+    byte[] authenContinue(int session, int flags, int minor, int seq, String message, boolean abort) {
+        return build(
+                new TacacsEncoder().header(minor, seq, transportFlags() | flags, session),
+                (e, b) -> e.authenContinue(b, 0, ascii(message), null, abort));
+    }
+
     /** An authorization REQUEST with {@code args}, sequence 1. */
     byte[] authorRequest(int session, int flags, String... args) {
         return build(

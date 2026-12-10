@@ -60,6 +60,8 @@ final class AuthAgent implements Agent, Proxy.Replies {
     private final RadsecLink radsec;
     private Proxy proxy;
     private final MessageHandler radsecHandler = this::onRadsec;
+    private final MessageHandler tacacsHandler = this::onTacacs;
+    private TacacsLink tacacs;
 
     private long now;
 
@@ -148,6 +150,11 @@ final class AuthAgent implements Agent, Proxy.Replies {
         return proxy;
     }
 
+    /** TACACS+ logins, decided as Access-Requests (ADR 0070); set before the agent starts. */
+    void tacacs(TacacsLink link) {
+        this.tacacs = link;
+    }
+
     @Override
     public void onStart() {
         try {
@@ -179,6 +186,12 @@ final class AuthAgent implements Agent, Proxy.Replies {
                 work += radsec.toAuth.read(radsecHandler, room);
             }
         }
+        if (tacacs != null) {
+            int room = Math.min(RECEIVE_BATCH, slots.capacity - slots.inUse()); // waits in the ring, as RadSec's
+            if (room > 0) {
+                work += tacacs.toAuth.read(tacacsHandler, room);
+            }
+        }
         if (proxy != null) {
             work += proxy.poll(now);
         }
@@ -200,6 +213,12 @@ final class AuthAgent implements Agent, Proxy.Replies {
     private void onRadsec(int msgTypeId, DirectBuffer buffer, int index, int length) {
         int packetLength = socket.copyRadsec(buffer, index, length);
         onPacket(null, radsec.clients[buffer.getInt(index + 8)], buffer.getLong(index), packetLength);
+    }
+
+    /** A TACACS+ login as an Access-Request (ADR 0070): decided like one from RadSec, answered on its route. */
+    private void onTacacs(int msgTypeId, DirectBuffer buffer, int index, int length) {
+        int packetLength = socket.copyRadsec(buffer, index, length);
+        onPacket(null, tacacs.clients[buffer.getInt(index + 8)], buffer.getLong(index), packetLength);
     }
 
     /**
@@ -319,8 +338,15 @@ final class AuthAgent implements Agent, Proxy.Replies {
         return false;
     }
 
-    /** From this socket, or back to the RadSec connection the request came from. */
+    /** From this socket, or back to the RadSec connection or TACACS+ session the request came from. */
     private void send(ByteBuffer buffer, UnsafeBuffer view, int length, InetSocketAddress to, long route) {
+        if (TacacsLink.tacacs(route)) {
+            stats.increment(
+                    tacacs != null && RadsecLink.reply(tacacs.fromAuth, route, view, 0, length)
+                            ? AuthStats.Counter.RESPONSES_SENT
+                            : AuthStats.Counter.SEND_FAILED);
+            return;
+        }
         stats.increment(
                 RadsecLink.sendReply(
                                 radsec == null ? null : radsec.fromAuth,

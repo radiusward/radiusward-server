@@ -5,7 +5,12 @@
 package io.radiusward.server;
 
 import io.radiusward.common.management.PrometheusWriter;
+import io.radiusward.radius.codec.DecodeStatus;
+import io.radiusward.radius.codec.RadiusCode;
+import io.radiusward.radius.codec.RadiusPacket;
+import io.radiusward.radius.codec.attributes.Ietf;
 import io.radiusward.tacacs.codec.AcctRequest;
+import io.radiusward.tacacs.codec.AuthenContinue;
 import io.radiusward.tacacs.codec.AuthenStart;
 import io.radiusward.tacacs.codec.AuthorRequest;
 import io.radiusward.tacacs.codec.Obfuscation;
@@ -28,6 +33,7 @@ import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 import javax.net.ssl.SSLEngine;
 import org.agrona.concurrent.Agent;
+import org.agrona.concurrent.MessageHandler;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -77,8 +83,28 @@ final class TacacsAgent implements Agent {
         OBFUSCATION_MISMATCH,
         /** A packet out of sequence for its session: answered with ERROR. */
         BAD_SEQUENCE,
-        /** An authentication START with the wrong minor version for its type (RFC 8907 §5.4.2). */
+        /** An authentication START with the wrong minor version for its type (RFC 8907 §5.4.2): ERROR. */
         BAD_VERSION,
+        /** A login handed to the workers as an Access-Request. */
+        LOGINS,
+        PASSED,
+        FAILED,
+        /** A GETUSER or GETPASS prompt of an interactive login. */
+        PROMPTS,
+        /** A login the device gave up (CONTINUE with the abort flag). */
+        ABORTED,
+        /** An action, type or {@code enable} level not supported: FAIL (RFC 8907 §5.4.2). */
+        NOT_SUPPORTED,
+        /** Every session slot of the connection taken ({@code tacacs.sessions.per.connection}): ERROR. */
+        SESSIONS_REFUSED,
+        /** The workers' ring full: ERROR. */
+        AUTH_BUSY,
+        /** No answer from the workers within {@code tacacs.auth.timeout}: ERROR. */
+        AUTH_TIMEOUTS,
+        /** The user did not type the name or password within {@code tacacs.session.timeout}: the session ended. */
+        SESSION_TIMEOUTS,
+        /** An answer for a session or connection that has gone. */
+        REPLIES_STALE,
         REPLIES,
         TIMED_OUT,
         CONNECTIONS_CLOSED
@@ -86,6 +112,17 @@ final class TacacsAgent implements Agent {
 
     private static final byte[] NO_AUTHENTICATION =
             "TACACS+ authentication is not available".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] USERNAME = "Username: ".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] PASSWORD = "Password: ".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] NOT_SUPPORTED = "not supported".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] NO_USER = "no user name".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] TOO_LONG = "user name or password too long".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] BAD_DATA = "malformed CHAP or MS-CHAP data".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] BUSY = "authentication busy".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] NO_ANSWER = "no answer from the identity stores".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] NO_SESSION = "too many sessions on this connection".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] NONE = new byte[0];
+
     private static final byte[] NO_AUTHORIZATION =
             "TACACS+ authorization is not available".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] NO_ACCOUNTING =
@@ -109,6 +146,13 @@ final class TacacsAgent implements Agent {
 
     private final TacacsPacket header = new TacacsPacket();
     private final AuthenStart start = new AuthenStart();
+    private final AuthenContinue authenContinue = new AuthenContinue();
+    private final TacacsLink link; // null: authentication not enabled on this RADIUS server
+    private final TacacsAccessRequests accessRequests =
+            new TacacsAccessRequests(new java.security.SecureRandom().nextLong());
+    private final UnsafeBuffer request = new UnsafeBuffer(new byte[RadiusPacket.MAX_LENGTH]);
+    private final RadiusPacket answer = new RadiusPacket();
+    private final MessageHandler answers = this::onAnswer;
     private final AuthorRequest author = new AuthorRequest();
     private final AcctRequest acct = new AcctRequest();
     private final Obfuscation obfuscation = new Obfuscation();
@@ -124,10 +168,16 @@ final class TacacsAgent implements Agent {
     private long nextHousekeeping;
 
     TacacsAgent(TacacsConfig config, NasRegistry registry, UdpAgent.NanoClock clock) {
+        this(config, registry, clock, null);
+    }
+
+    /** @param link to the auth agent, whose workers decide logins; {@code null} without authentication */
+    TacacsAgent(TacacsConfig config, NasRegistry registry, UdpAgent.NanoClock clock, TacacsLink link) {
+        this.link = link;
         this.config = config;
         this.registry = registry;
         this.clock = clock;
-        this.names = config.devices().keySet().stream().sorted().toArray(String[]::new);
+        this.names = config.deviceNames().toArray(String[]::new);
         this.devices = new TacacsConfig.Device[names.length];
         for (int i = 0; i < names.length; i++) {
             devices[i] = config.devices().get(names[i]);
@@ -192,6 +242,9 @@ final class TacacsAgent implements Agent {
         int work = 0;
         work += selector.selectNow(keyHandler); // without the selected-key set's iterator: no allocation
         work += resumeHandshakes();
+        if (link != null) {
+            work += link.fromAuth.read(answers, 64);
+        }
         if (now - nextHousekeeping >= 0) {
             housekeeping();
             nextHousekeeping = now + HOUSEKEEPING_INTERVAL_NS;
@@ -309,6 +362,7 @@ final class TacacsAgent implements Agent {
                     engine,
                     now,
                     config.maxBody(),
+                    config.sessionsPerConnection(),
                     counts,
                     handshakes,
                     packets,
@@ -381,13 +435,26 @@ final class TacacsAgent implements Agent {
                     default -> Counter.ACCOUNTING;
                 });
         int seq = header.sequenceNumber();
-        if (seq != 1) { // no session lives past its first packet yet: anything else is out of sequence
+        int session = c.sessions.find(header.sessionId());
+        if (seq == 255) { // RFC 8907 §4.1: never wraps; the session ends, unanswered
             c.counters.increment(Counter.BAD_SEQUENCE);
-            if (seq == 255) {
-                throw new IOException("TACACS+ sequence number 255 leaves no room for a reply");
+            if (session >= 0) {
+                end(c, session);
             }
+            return;
+        }
+        if (session >= 0) {
+            proceed(c, buffer, session, type, seq);
+            return;
+        }
+        if (seq != 1) { // a session that never started, or has ended
+            c.counters.increment(Counter.BAD_SEQUENCE);
             error(c, type);
             return;
+        }
+        if (c.single != TacacsConnection.SINGLE_YES && c.sessions.open() > 0) {
+            c.counters.increment(Counter.BAD_SEQUENCE);
+            throw new IOException("a second TACACS+ session without single-connection mode");
         }
         TacacsStatus body = switch (type) {
             case Tacacs.TYPE_AUTHENTICATION -> start.wrap(buffer, header.bodyOffset(), header.bodyLength());
@@ -399,17 +466,254 @@ final class TacacsAgent implements Agent {
             throw new IOException("TACACS+ body: " + body);
         }
         if (type == Tacacs.TYPE_AUTHENTICATION && header.minorVersion() != start.expectedMinorVersion()) {
-            c.counters.increment(Counter.BAD_VERSION);
+            c.counters.increment(Counter.BAD_VERSION); // RFC 8907 §5.4.2: PAP, CHAP and MS-CHAP use minor version 1
+            error(c, type);
+        } else if (type == Tacacs.TYPE_AUTHENTICATION && link != null) {
+            login(c, buffer);
+        } else {
+            error(c, type); // authorization and accounting: the plan's next steps
         }
-        error(c, type);
+    }
+
+    // ---- authentication (RFC 8907 §5) ---------------------------------------------------------------------------
+
+    /** An authentication START: PAP, CHAP and MS-CHAP go to the workers; an ASCII login asks for what it lacks. */
+    private void login(TacacsConnection c, UnsafeBuffer buffer) throws IOException {
+        int sessionId = header.sessionId();
+        int minor = header.minorVersion();
+        int type = start.authenticationType();
+        boolean enable = start.authenticationService() == Tacacs.AUTHEN_SVC_ENABLE;
+        byte[] enableUser = enable ? accessRequests.enableUser(start.privilegeLevel()) : null;
+        if (start.action() != Tacacs.AUTHEN_LOGIN
+                || !(type == Tacacs.AUTHEN_TYPE_ASCII
+                        || type == Tacacs.AUTHEN_TYPE_PAP
+                        || type == Tacacs.AUTHEN_TYPE_CHAP
+                        || type == Tacacs.AUTHEN_TYPE_MSCHAP
+                        || type == Tacacs.AUTHEN_TYPE_MSCHAPV2)
+                || (enable && enableUser == null)) {
+            c.counters.increment(Counter.NOT_SUPPORTED); // RFC 8907 §5.4.2: an option not implemented is a FAIL
+            authen(c, sessionId, minor, 2, Tacacs.AUTHEN_STATUS_FAIL, 0, NOT_SUPPORTED);
+            closeUnlessSingle(c);
+            return;
+        }
+        int s = c.sessions.start(sessionId, minor, start.privilegeLevel(), enable, now);
+        if (s < 0) {
+            c.counters.increment(Counter.SESSIONS_REFUSED);
+            authen(c, sessionId, minor, 2, Tacacs.AUTHEN_STATUS_ERROR, 0, NO_SESSION);
+            return;
+        }
+        TacacsSessions table = c.sessions;
+        if (enable) { // the credential is the level's, whoever is logged in
+            System.arraycopy(enableUser, 0, table.user[s], 0, enableUser.length);
+            table.userLength[s] = enableUser.length;
+        } else {
+            table.userLength[s] = TacacsSessions.copy(buffer, start.userOffset(), start.userLength(), table.user[s]);
+        }
+        table.portLength[s] = TacacsSessions.copy(buffer, start.portOffset(), start.portLength(), table.port[s]);
+        table.remoteLength[s] =
+                TacacsSessions.copy(buffer, start.remoteAddressOffset(), start.remoteAddressLength(), table.remote[s]);
+        if (type != Tacacs.AUTHEN_TYPE_ASCII) {
+            submit(c, s, type, buffer, start.dataOffset(), start.dataLength(), 1);
+        } else if (table.userLength[s] == 0) {
+            prompt(c, s, TacacsSessions.AWAIT_USER, Tacacs.AUTHEN_STATUS_GETUSER, 0, USERNAME, 2);
+        } else {
+            prompt(
+                    c,
+                    s,
+                    TacacsSessions.AWAIT_PASS,
+                    Tacacs.AUTHEN_STATUS_GETPASS,
+                    Tacacs.REPLY_FLAG_NOECHO,
+                    PASSWORD,
+                    2);
+        }
+    }
+
+    /** A packet of a session that has started: the CONTINUE it asked for, with a user name or a password. */
+    private void proceed(TacacsConnection c, UnsafeBuffer buffer, int s, int type, int seq) throws IOException {
+        TacacsSessions table = c.sessions;
+        int state = table.state(s);
+        if (type != Tacacs.TYPE_AUTHENTICATION || state == TacacsSessions.IN_FLIGHT || seq != table.sequence(s) + 1) {
+            c.counters.increment(Counter.BAD_SEQUENCE);
+            finish(c, s, seq + 1, Tacacs.AUTHEN_STATUS_ERROR, NONE);
+            return;
+        }
+        if (authenContinue.wrap(buffer, header.bodyOffset(), header.bodyLength()) != TacacsStatus.OK) {
+            c.counters.increment(Counter.MALFORMED);
+            throw new IOException("TACACS+ CONTINUE malformed");
+        }
+        if (authenContinue.abort()) { // RFC 8907 §5.4.3: the device ends the session
+            c.counters.increment(Counter.ABORTED);
+            end(c, s);
+            return;
+        }
+        int at = authenContinue.userMessageOffset();
+        int length = authenContinue.userMessageLength();
+        if (state == TacacsSessions.AWAIT_USER) {
+            if (length == 0 || length > 255) {
+                c.counters.increment(Counter.FAILED);
+                finish(c, s, seq + 1, Tacacs.AUTHEN_STATUS_FAIL, length == 0 ? NO_USER : TOO_LONG);
+                return;
+            }
+            table.userLength[s] = TacacsSessions.copy(buffer, at, length, table.user[s]);
+            prompt(
+                    c,
+                    s,
+                    TacacsSessions.AWAIT_PASS,
+                    Tacacs.AUTHEN_STATUS_GETPASS,
+                    Tacacs.REPLY_FLAG_NOECHO,
+                    PASSWORD,
+                    seq + 1);
+            return;
+        }
+        submit(c, s, Tacacs.AUTHEN_TYPE_ASCII, buffer, at, length, seq);
+    }
+
+    /** The login as an Access-Request to the workers; answered when their decision comes back ({@link #onAnswer}). */
+    private void submit(TacacsConnection c, int s, int type, UnsafeBuffer data, int offset, int length, int seq)
+            throws IOException {
+        TacacsSessions table = c.sessions;
+        NasClient nas = link.clients[c.device];
+        if (nas == null) { // a device whose NAS entry has gone
+            c.counters.increment(Counter.NAS_REFUSED);
+            finish(c, s, seq + 1, Tacacs.AUTHEN_STATUS_ERROR, NONE);
+            return;
+        }
+        int written = accessRequests.write(
+                request,
+                s,
+                nas.secret(),
+                table.enable(s),
+                table.user[s],
+                table.userLength[s],
+                type,
+                data,
+                offset,
+                length,
+                table.port[s],
+                table.portLength[s],
+                table.remote[s],
+                table.remoteLength[s]);
+        if (written < 0) {
+            c.counters.increment(Counter.FAILED);
+            finish(
+                    c,
+                    s,
+                    seq + 1,
+                    Tacacs.AUTHEN_STATUS_FAIL,
+                    written == TacacsAccessRequests.TOO_LONG
+                            ? (table.userLength[s] == 0 ? NO_USER : TOO_LONG)
+                            : BAD_DATA);
+            return;
+        }
+        long route = TacacsLink.route(c.index, c.generation, s, table.generation(s));
+        if (!RadsecLink.request(link.toAuth, route, c.device, request, 0, written)) {
+            c.counters.increment(Counter.AUTH_BUSY);
+            finish(c, s, seq + 1, Tacacs.AUTHEN_STATUS_ERROR, BUSY);
+            return;
+        }
+        request.setMemory(0, written, (byte) 0); // the password is in it, encrypted or as CHAP data
+        table.waitFor(s, TacacsSessions.IN_FLIGHT, seq, now);
+        c.counters.increment(Counter.LOGINS);
+    }
+
+    /** The workers' decision on a login: Access-Accept is PASS, anything else FAIL, with its Reply-Message. */
+    private void onAnswer(int msgTypeId, org.agrona.DirectBuffer buffer, int index, int length) {
+        long route = buffer.getLong(index);
+        TacacsConnection c = connections.get(TacacsLink.connection(route));
+        int s = TacacsLink.session(route);
+        if (c == null
+                || c.generation != TacacsLink.connectionGeneration(route)
+                || s >= c.sessions.capacity()
+                || c.sessions.state(s) != TacacsSessions.IN_FLIGHT
+                || c.sessions.generation(s) != TacacsLink.sessionGeneration(route)) {
+            (c != null ? c.counters : plainCounts)
+                    .increment(Counter.REPLIES_STALE); // answered by the timeout, or closed
+            return;
+        }
+        boolean accepted = (buffer.getByte(index + 8) & 0xFF) == RadiusCode.ACCESS_ACCEPT;
+        c.counters.increment(accepted ? Counter.PASSED : Counter.FAILED);
+        int messageOffset = 0;
+        int messageLength = 0;
+        if (answer.wrap(buffer, index + 8, length - 8) == DecodeStatus.OK) {
+            int at = answer.findAttribute(Ietf.REPLY_MESSAGE);
+            if (at >= 0) {
+                messageOffset = answer.valueOffset(at);
+                messageLength = answer.valueLength(at);
+            }
+        }
+        try {
+            int seq = c.sessions.sequence(s) + 1;
+            int status = accepted ? Tacacs.AUTHEN_STATUS_PASS : Tacacs.AUTHEN_STATUS_FAIL;
+            encoder.header(c.sessions.minorVersion(s), seq, flags(c), c.sessions.id(s));
+            send(c, encoder.authenReply(replyView, 0, status, 0, buffer, messageOffset, messageLength), seq);
+            end(c, s);
+            c.flush();
+            closeIfDone(c);
+        } catch (IOException e) {
+            failed(c, e);
+        }
+    }
+
+    /** A GETUSER or GETPASS prompt; the session waits for the CONTINUE with the answer. */
+    private void prompt(TacacsConnection c, int s, int waitFor, int status, int replyFlags, byte[] text, int seq)
+            throws IOException {
+        c.counters.increment(Counter.PROMPTS);
+        authen(c, c.sessions.id(s), c.sessions.minorVersion(s), seq, status, replyFlags, text);
+        c.sessions.waitFor(s, waitFor, seq, now);
+    }
+
+    /** The last REPLY of a session, which ends it. */
+    private void finish(TacacsConnection c, int s, int seq, int status, byte[] message) throws IOException {
+        authen(c, c.sessions.id(s), c.sessions.minorVersion(s), seq, status, 0, message);
+        end(c, s);
+    }
+
+    /** Ends a session; without single-connection mode its connection closes once the last reply is written. */
+    private void end(TacacsConnection c, int s) {
+        c.sessions.end(s);
+        if (c.sessions.open() == 0) {
+            closeUnlessSingle(c);
+        }
+    }
+
+    private static void closeUnlessSingle(TacacsConnection c) {
+        if (c.single != TacacsConnection.SINGLE_YES) {
+            c.closing = true; // RFC 8907 §4.3: one session per connection, closed after it
+        }
+    }
+
+    private void authen(TacacsConnection c, int sessionId, int minor, int seq, int status, int replyFlags, byte[] text)
+            throws IOException {
+        encoder.header(minor, seq, flags(c), sessionId);
+        send(c, encoder.authenReply(replyView, 0, status, replyFlags, text, null), seq);
+    }
+
+    private static int flags(TacacsConnection c) {
+        return (c.tls() ? Tacacs.FLAG_UNENCRYPTED : 0)
+                | (c.single == TacacsConnection.SINGLE_YES ? Tacacs.FLAG_SINGLE_CONNECT : 0);
+    }
+
+    /** Obfuscates a reply written to {@link #replyView} over plain TACACS+, and writes it to the connection. */
+    private void send(TacacsConnection c, int length, int seq) throws IOException {
+        if (!c.tls()) {
+            obfuscation.apply(
+                    replyView,
+                    Tacacs.HEADER_LENGTH,
+                    length - Tacacs.HEADER_LENGTH,
+                    replyView.getInt(4, java.nio.ByteOrder.BIG_ENDIAN),
+                    replyView.getByte(0) & 0xFF,
+                    seq,
+                    devices[c.device].key());
+        }
+        reply.clear().limit(length);
+        c.send(reply);
+        c.counters.increment(Counter.REPLIES);
     }
 
     /** Answers the packet {@link #header} holds with its service's ERROR status, which ends the session. */
     private void error(TacacsConnection c, int type) throws IOException {
         int seq = header.sequenceNumber() + 1;
-        int flags = (c.tls() ? Tacacs.FLAG_UNENCRYPTED : 0)
-                | (c.single == TacacsConnection.SINGLE_YES ? Tacacs.FLAG_SINGLE_CONNECT : 0);
-        encoder.header(header.minorVersion(), seq, flags, header.sessionId());
+        encoder.header(header.minorVersion(), seq, flags(c), header.sessionId());
         int length = switch (type) {
             case Tacacs.TYPE_AUTHENTICATION ->
                 encoder.authenReply(replyView, 0, Tacacs.AUTHEN_STATUS_ERROR, 0, NO_AUTHENTICATION, null);
@@ -417,21 +721,9 @@ final class TacacsAgent implements Agent {
                 encoder.authorResponse(replyView, 0, Tacacs.AUTHOR_STATUS_ERROR, null, 0, NO_AUTHORIZATION, null);
             default -> encoder.acctReply(replyView, 0, Tacacs.ACCT_STATUS_ERROR, NO_ACCOUNTING, null);
         };
-        if (!c.tls()) {
-            obfuscation.apply(
-                    replyView,
-                    Tacacs.HEADER_LENGTH,
-                    length - Tacacs.HEADER_LENGTH,
-                    header.sessionId(),
-                    header.version(),
-                    seq,
-                    devices[c.device].key());
-        }
-        reply.clear().limit(length);
-        c.send(reply);
-        c.counters.increment(Counter.REPLIES);
-        if (c.single != TacacsConnection.SINGLE_YES) {
-            c.closing = true; // RFC 8907 §4.3: one session per connection, closed after it
+        send(c, length, seq);
+        if (c.sessions.open() == 0) {
+            closeUnlessSingle(c);
         }
     }
 
@@ -446,7 +738,32 @@ final class TacacsAgent implements Agent {
             if ((c.device < 0 && now - c.openedAt > handshake) || (idle > 0 && now - c.lastActivity > idle)) {
                 c.counters.increment(Counter.TIMED_OUT);
                 close(c);
+            } else if (c.sessions.open() > 0) {
+                expire(c);
             }
+        }
+    }
+
+    /** Logins the workers did not answer in time get ERROR; those whose user stopped typing end. */
+    private void expire(TacacsConnection c) {
+        long auth = config.authTimeout().toNanos();
+        long session = config.sessionTimeout().toNanos();
+        try {
+            for (int s = 0; s < c.sessions.capacity(); s++) {
+                int state = c.sessions.state(s);
+                long waited = now - c.sessions.since(s);
+                if (state == TacacsSessions.IN_FLIGHT && waited > auth) {
+                    c.counters.increment(Counter.AUTH_TIMEOUTS);
+                    finish(c, s, c.sessions.sequence(s) + 1, Tacacs.AUTHEN_STATUS_ERROR, NO_ANSWER);
+                } else if (state != TacacsSessions.FREE && state != TacacsSessions.IN_FLIGHT && waited > session) {
+                    c.counters.increment(Counter.SESSION_TIMEOUTS);
+                    end(c, s);
+                }
+            }
+            c.flush();
+            closeIfDone(c);
+        } catch (IOException e) {
+            failed(c, e);
         }
     }
 

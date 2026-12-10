@@ -272,23 +272,7 @@ class ServerAllocationIT {
     void tacacsPathDoesNotAllocate() throws Exception {
         long[] clock = {1_000_000_000L};
         byte[] key = "tac_plus_key".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-        TacacsAgent agent = new TacacsAgent(
-                new TacacsConfig(
-                        true,
-                        "127.0.0.1",
-                        -1,
-                        0,
-                        null,
-                        4,
-                        4,
-                        64 << 10,
-                        true,
-                        Duration.ofSeconds(10),
-                        1,
-                        Duration.ZERO,
-                        java.util.Map.of("local", new TacacsConfig.Device(false, null, key))),
-                UdpAgentTest.registry(NasClient.MessageAuthenticatorPolicy.OPTIONAL),
-                () -> clock[0]);
+        TacacsAgent agent = tacacsAgent(clock, key, null);
         agent.onStart();
         try (SocketChannel device = SocketChannel.open(new InetSocketAddress("127.0.0.1", agent.localPort(false)))) {
             device.configureBlocking(false);
@@ -305,6 +289,110 @@ class ServerAllocationIT {
                     .isLessThan(64 * 1024);
         } finally {
             agent.onClose();
+        }
+    }
+
+    /** A plain TACACS+ agent for the device {@code local} at 127.0.0.1 with {@code key}. */
+    private static TacacsAgent tacacsAgent(long[] clock, byte[] key, TacacsLink link) {
+        return new TacacsAgent(
+                new TacacsConfig(
+                        true,
+                        "127.0.0.1",
+                        -1,
+                        0,
+                        null,
+                        4,
+                        4,
+                        64 << 10,
+                        true,
+                        Duration.ofSeconds(10),
+                        1,
+                        Duration.ZERO,
+                        8,
+                        Duration.ofMinutes(2),
+                        Duration.ofSeconds(10),
+                        java.util.Map.of("local", new TacacsConfig.Device(false, null, key))),
+                UdpAgentTest.registry(NasClient.MessageAuthenticatorPolicy.OPTIONAL),
+                () -> clock[0],
+                link);
+    }
+
+    /**
+     * A TACACS+ PAP login (ADR 0070, T4): the START revealed and checked, a session opened, the login written as a
+     * signed Access-Request to the auth agent's ring, its Access-Accept taken back and answered with PASS, the session
+     * ended; the test thread answers for the auth agent. Nothing allocated per login.
+     */
+    @Test
+    void tacacsLoginDoesNotAllocate() throws Exception {
+        long[] clock = {1_000_000_000L};
+        byte[] key = "tac_plus_key".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        NasRegistry registry = UdpAgentTest.registry(NasClient.MessageAuthenticatorPolicy.OPTIONAL);
+        TacacsLink link = new TacacsLink(registry.clients().toArray(NasClient[]::new));
+        TacacsAgent agent = tacacsAgent(clock, key, link);
+        UnsafeBuffer accept = new UnsafeBuffer(new byte[20]);
+        accept.putByte(0, (byte) RadiusCode.ACCESS_ACCEPT);
+        accept.putShort(2, (short) 20, java.nio.ByteOrder.BIG_ENDIAN);
+        MessageHandler authAgent =
+                (type, buffer, index, length) -> RadsecLink.reply(link.fromAuth, buffer.getLong(index), accept, 0, 20);
+        agent.onStart();
+        try (SocketChannel device = SocketChannel.open(new InetSocketAddress("127.0.0.1", agent.localPort(false)))) {
+            device.configureBlocking(false);
+            UnsafeBuffer b = new UnsafeBuffer(new byte[512]);
+            int length = new io.radiusward.tacacs.codec.TacacsEncoder()
+                    .header(1, 1, io.radiusward.tacacs.codec.Tacacs.FLAG_SINGLE_CONNECT, 0x10C1)
+                    .authenStart(
+                            b,
+                            0,
+                            io.radiusward.tacacs.codec.Tacacs.AUTHEN_LOGIN,
+                            1,
+                            io.radiusward.tacacs.codec.Tacacs.AUTHEN_TYPE_PAP,
+                            io.radiusward.tacacs.codec.Tacacs.AUTHEN_SVC_LOGIN,
+                            "alice".getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                            "tty0".getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                            "192.0.2.9".getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                            "arctangent".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            new io.radiusward.tacacs.codec.Obfuscation().apply(b, 12, length - 12, 0x10C1, 0xC1, 1, key);
+            ByteBuffer request = ByteBuffer.allocateDirect(length);
+            b.getBytes(0, request, length);
+            ByteBuffer reply = ByteBuffer.allocateDirect(4096);
+            loginRounds(agent, link, authAgent, device, request, reply); // warm-up
+            long before = THREADS.getCurrentThreadAllocatedBytes();
+            loginRounds(agent, link, authAgent, device, request, reply);
+            long allocated = THREADS.getCurrentThreadAllocatedBytes() - before;
+
+            assertThat(agent.get(false, TacacsAgent.Counter.PASSED)).isEqualTo(2L * PACKETS);
+            assertThat(allocated)
+                    .as("bytes allocated for %d logins (%.3f per login)", PACKETS, (double) allocated / PACKETS)
+                    .isLessThan(64 * 1024);
+        } finally {
+            agent.onClose();
+        }
+    }
+
+    private static void loginRounds(
+            TacacsAgent agent,
+            TacacsLink link,
+            MessageHandler authAgent,
+            SocketChannel device,
+            ByteBuffer request,
+            ByteBuffer reply)
+            throws Exception {
+        for (int i = 0; i < PACKETS; i++) {
+            request.clear();
+            while (request.hasRemaining()) {
+                device.write(request);
+            }
+            int read = 0;
+            for (int spin = 0; read == 0 && spin < 1_000_000; spin++) {
+                agent.doWork();
+                link.toAuth.read(authAgent);
+                agent.doWork();
+                reply.clear();
+                read = device.read(reply);
+            }
+            if (read <= 0) {
+                throw new AssertionError("no reply for login " + i);
+            }
         }
     }
 
