@@ -36,3 +36,12 @@ updates:
     groups:
       base-images:
         patterns: ["*"]
+    ignore:
+      # only new digests of the pinned tags: security updates of Ubuntu 24.04 and Java 25 patches. Another Ubuntu
+      # release or Java version is a change of its own: the interop packages must match CI's ubuntu-24.04 runners,
+      # the Linux test image runs a LazyFS built on Ubuntu in the 24.04-based Temurin image, and Java stays on the
+      # 25 LTS
+      - dependency-name: "ubuntu"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "eclipse-temurin"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]

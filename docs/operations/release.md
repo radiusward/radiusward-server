@@ -103,7 +103,8 @@ credentials: `DOCKER_CONFIG=$(mktemp -d) docker pull ghcr.io/radiusward/radiuswa
 
 The image's base, `eclipse-temurin:25-jre-noble`, is pinned by digest in `deploy/docker/Dockerfile`: the same commit
 builds the same Java. Dependabot proposes a new digest weekly when Temurin publishes one (a Java 25 patch, an Ubuntu
-update); CI tests it like any change. A published image keeps the Java it was built with, so when such an update fixes
+update); CI tests it like any change. It does not propose another Java version or Ubuntu release: moving the images,
+the interop packages and CI's runners to one is a change of its own. A published image keeps the Java it was built with, so when such an update fixes
 a vulnerability (Java's quarterly updates come in January, April, July and October), cut a patch release (`X.Y.Z+1`)
 after merging it instead of waiting for the next feature release.
 
