@@ -159,6 +159,21 @@ class TacacsBodiesTest {
     }
 
     @Test
+    void aReplyMessageIsTakenFromABufferAsItIs() {
+        UnsafeBuffer message = new UnsafeBuffer(b("..account expired.."));
+        encoder.header(1, 2, 0, 9);
+        int length = encoder.authenReply(buffer, 0, Tacacs.AUTHEN_STATUS_FAIL, 0, message, 2, 15);
+        reply(length);
+        AuthenReply r = new AuthenReply();
+        assertThat(r.wrap(buffer, packet.bodyOffset(), packet.bodyLength())).isEqualTo(TacacsStatus.OK);
+        assertThat(r.status()).isEqualTo(Tacacs.AUTHEN_STATUS_FAIL);
+        assertThat(s(buffer, r.serverMessageOffset(), r.serverMessageLength())).isEqualTo("account expired");
+        assertThat(r.dataLength()).isZero();
+        assertThat(encoder.authenReply(buffer, 0, 1, 0, message, 0, 65536)).isEqualTo(-1);
+        assertThat(encoder.authenReply(buffer, 0, 1, 0, message, 0, -1)).isEqualTo(-1);
+    }
+
+    @Test
     void anAuthorizationRequestCarriesItsArguments() {
         byte[][] args = {b("service=shell"), b("cmd=show"), b("cmd-arg=running-config"), b("timeout*30")};
         encoder.header(0, 1, Tacacs.FLAG_SINGLE_CONNECT, 77);

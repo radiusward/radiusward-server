@@ -32,10 +32,13 @@ import org.agrona.concurrent.UnsafeBuffer;
  *                  [--method pap|chap|mschapv2] [--nas-ip 192.0.2.1] [--calling-station-id id] [--attr Name=Value]...
  * radclient replay &lt;file.fixture|file.hex&gt; --server host:port --secret s [--id N] [--retries N] [--timeout 3s]
  * radclient decode &lt;file.fixture|file.hex|hex&gt;
+ * radclient tacacs login|author|acct --server host[:port] (--key k | --tls-ca ca.pem [--tls-cert c --tls-key k])
+ *                  --user name [--password p] [--method pap|chap|mschap|mschapv2|ascii] [--enable 15] [--arg a=v]...
  * </pre>
  *
- * <p>Exit codes: 0 verified Accounting-Response or Access-Accept, 1 no response, 2 invalid or unauthentic response,
- * 3 Access-Reject or Access-Challenge, 64 usage error.
+ * <p>Exit codes: 0 verified Accounting-Response or Access-Accept (TACACS+: PASS, PASS_ADD, PASS_REPL, SUCCESS),
+ * 1 no response, 2 invalid or unauthentic response, 3 Access-Reject or Access-Challenge (TACACS+: anything else),
+ * 64 usage error.
  */
 public final class RadClient {
 
@@ -147,6 +150,7 @@ public final class RadClient {
                 case "replay" -> replay(options);
                 case "decode" -> decode(options);
                 case "load" -> new LoadCommand(out, err).run(options);
+                case "tacacs" -> new TacacsCommand(out).run(options);
                 default -> throw new UsageException("unknown command " + options.command);
             };
         } catch (UsageException e) {
@@ -349,7 +353,13 @@ public final class RadClient {
                                    [--transport udp|tcp|radsec|dtls [--connections 2]  (long-lived links per server in all)
                                     [--tls-cert c.pem --tls-key k.pem --tls-ca ca.pem]  (RadSec, DTLS: port 2083 by default)
                                     [--reconnect-at 30s]]  (every connection closed and reopened at once: a storm)
-                exit codes: 0 verified Accounting-Response or Access-Accept, 1 no response, 2 bad response,
-                            3 Access-Reject or Access-Challenge, 64 usage error""";
+                  radclient tacacs login|author|acct --server host[:port] --user name
+                                   (--key k  (plain TACACS+, port 49) | --tls-ca ca.pem [--tls-cert c.pem --tls-key k.pem]  (TLS, port 300))
+                                   [--password p [--method pap|chap|mschap|mschapv2|ascii] [--enable level]]  (login)
+                                   [--arg name=value]...  (author, acct)  [--acct start|stop|watchdog]
+                                   [--port tty0] [--remote-address addr] [--timeout 5s]
+                exit codes: 0 verified Accounting-Response or Access-Accept (TACACS+: PASS, PASS_ADD, PASS_REPL, SUCCESS),
+                            1 no response, 2 bad response, 3 Access-Reject or Access-Challenge (TACACS+: anything else),
+                            64 usage error""";
     }
 }

@@ -147,7 +147,17 @@ final class ServerAssembly {
             }
             TacacsAgent tacacsAgent = null;
             if (tacacs.enabled()) {
-                tacacsAgent = new TacacsAgent(tacacs, registry, System::nanoTime);
+                TacacsLink tacacsLink = null;
+                if (authAgent != null) { // logins decided by the workers, as Access-Requests (ADR 0070)
+                    tacacsLink = new TacacsLink(tacacs.deviceNames().stream()
+                            .map(name -> registry.clients().stream()
+                                    .filter(n -> n.name().equals(name))
+                                    .findFirst()
+                                    .orElse(null))
+                            .toArray(NasClient[]::new));
+                    authAgent.tacacs(tacacsLink);
+                }
+                tacacsAgent = new TacacsAgent(tacacs, registry, System::nanoTime, tacacsLink);
                 socketAgents.add(tacacsAgent);
             }
             ClusterQueries queries = null;

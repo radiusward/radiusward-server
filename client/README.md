@@ -46,6 +46,7 @@ try (RadiusClient client = RadiusClient.udp("127.0.0.1", 1812, "testing123")) {
 | `RecordedPacket` | packets recorded as hex (vendor fixtures, `radclient decode --fixture`), replayed with `RadiusClient.replay` under the client's secret |
 | `CoaListener`, `CoaRequest` | the NAS side of CoA and Disconnect (RFC 5176): verifies requests with the secret, answers ACK, NAK with an Error-Cause, or nothing, and keeps what came |
 | `ReceivedPacket` | what `Response` and `CoaRequest` share: code and attributes |
+| `TacacsClient` | a TACACS+ device (RFC 8907, [ADR 0070](../docs/adr/0070-tacacs-plus.md)): logins with PAP, CHAP, MS-CHAPv1, MS-CHAPv2 or the interactive ASCII exchange, `enable`, authorization and accounting requests, over TLS 1.3 (RFC 9887) or plain TCP with a key; single-connection mode while the server agrees, a new connection per session otherwise |
 
 ```java
 AccountingSession s = new AccountingSession("s-1").user("alice").callingStationId("aa-bb-cc-dd-ee-ff");

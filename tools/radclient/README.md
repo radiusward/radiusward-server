@@ -28,6 +28,7 @@ java -jar tools/radclient/target/radclient.jar --help
 | `replay` | re-signs and sends a recorded packet (a fixture or a hex file) |
 | `decode` | pretty-prints a packet with dictionary names, or turns a capture into a vendor fixture (`--fixture`) |
 | `load` | sessions over simulated NAS, Start/Interim/Stop, paced, retransmitting, with an ack log; optionally Access-Requests beside them |
+| `tacacs` | one TACACS+ login (PAP, CHAP, MS-CHAP, MS-CHAPv2, ASCII, `enable`), authorization or accounting request, over TLS or plain TACACS+, and its answer |
 
 The classes behind them: `RadClient` (the command line), `PacketBuilder` and `PacketPrinter`, `UdpExchange`,
 `LoadGenerator` and `AccessLoad` over `RequestPorts`, `FixtureWriter`.
@@ -45,6 +46,13 @@ radclient acct --server 127.0.0.1:1813 --secret testing123 \
 radclient auth --server 127.0.0.1:1812 --secret testing123 --user alice --password secret \
                [--method pap|chap|mschapv2] [--nas-ip 192.0.2.1] [--calling-station-id 02-00-00-00-00-01] \
                [--attr Name=Value]... [--id N] [--retries 3] [--timeout 3s]
+
+# a TACACS+ login, authorization or accounting request; exit 0 on PASS (or PASS_ADD, PASS_REPL, SUCCESS)
+radclient tacacs login --server 127.0.0.1:49 --key tac_plus_key --user alice --password secret \
+               [--method pap|chap|mschap|mschapv2|ascii] [--enable 15]
+radclient tacacs author --server 127.0.0.1:300 --tls-ca ca.pem --tls-cert device.pem --tls-key device.key \
+               --user alice --arg service=shell --arg cmd=show --arg cmd-arg=running-config
+radclient tacacs acct --server 127.0.0.1:49 --key tac_plus_key --user alice --acct start --arg task_id=1
 
 # re-sign and send a recorded packet (fixture or hex file)
 radclient replay radius-codec/src/test/resources/fixtures/huawei/interim.fixture --server 127.0.0.1:1813 --secret s
