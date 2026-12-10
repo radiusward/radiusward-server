@@ -111,8 +111,8 @@ and the harness waits until every member is ready again.
   (`radclient load --auth-methods`, 32 logins at a time per generator), against the stack with
   [`compose.eap.yaml`](../../deploy/compose/compose.eap.yaml) and the RadSec certificates. A login is a TLS handshake
   and several round trips (7–9), so these ceilings are logins, not requests, and lie far below the others. A failed or
-  rejected login fails the step. `peap-resumed` shares the TLS session cache: devices that roam back resume their
-  session and skip the key exchange and the inner MS-CHAPv2. The load generators are JDK clients and offer the
+  rejected login fails the step. `peap-resumed` makes each generator thread a device that roams back: its later logins
+  resume its own session and skip the key exchange and the inner MS-CHAPv2. The load generators are JDK clients and offer the
   post-quantum hybrid key exchange (X25519MLKEM768) that JDK 25 prefers; devices that do not cost the server less.
 - **Reconnect storm**: RadSec accounting at half its ceiling over `--storm-connections` connections per generator and
   server, every one closed and opened again at once halfway through (`--reconnect-at`), as when every NAS reconnects
