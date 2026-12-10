@@ -517,6 +517,27 @@ class RadsecIT {
     }
 
     @Test
+    void connectionsBeyondTheLimitAreRefusedUntilOneCloses() throws Exception {
+        int port = start(Map.of("radsec.connections", "1"));
+        javax.net.ssl.SSLContext nas = TestPki.clientContext(pki.client("nas-1"), pki.ca);
+        try (RadsecClient first = new RadsecClient(port, nas, "TLSv1.3")) {
+            byte[] request = AuthAgentTest.accessRequest(1, "arctangent", true, false, RADSEC);
+            first.send(request);
+            AuthAgentTest.assertSignedReplyTo(first.receive(), request, RadiusCode.ACCESS_ACCEPT, RADSEC);
+            assertThatThrownBy(() -> accepted(port, nas, "TLSv1.3"))
+                    .as("the one slot is taken: the second connection is closed at once")
+                    .isInstanceOf(IOException.class);
+            assertThat(radiusServer.radsecAgent().get(RadsecAgent.Counter.CONNECTIONS_REFUSED))
+                    .isEqualTo(1);
+        }
+        Await.until(
+                Duration.ofSeconds(5),
+                "the first connection's slot is free",
+                () -> radiusServer.radsecAgent().openConnections() == 0);
+        accepted(port, nas, "TLSv1.3");
+    }
+
+    @Test
     void aTlsVersionThatIsNotEnabledIsRefused() throws Exception {
         int port = start(Map.of("radsec.versions", "TLSv1.3"));
         javax.net.ssl.SSLContext nas = TestPki.clientContext(pki.client("nas-1"), pki.ca);

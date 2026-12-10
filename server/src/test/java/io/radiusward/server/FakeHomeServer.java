@@ -32,7 +32,15 @@ final class FakeHomeServer implements AutoCloseable {
         REJECT,
         CHALLENGE,
         SILENT,
-        NO_MESSAGE_AUTHENTICATOR
+        NO_MESSAGE_AUTHENTICATOR,
+        /** An Accept signed with another secret: a forged answer. */
+        WRONG_SECRET,
+        /** An Accounting-Response, not an answer to an Access-Request. */
+        WRONG_CODE,
+        /** An Accept with an identifier the proxy did not send. */
+        WRONG_IDENTIFIER,
+        /** An Accept cut short: its length field promises more than arrives. */
+        TRUNCATED
     }
 
     record Seen(byte[] packet, String user, String password) {}
@@ -101,6 +109,24 @@ final class FakeHomeServer implements AutoCloseable {
                         channel.send(ByteBuffer.wrap(answer(p, bytes, RadiusCode.ACCESS_CHALLENGE, true)), from);
                     case NO_MESSAGE_AUTHENTICATOR ->
                         channel.send(ByteBuffer.wrap(answer(p, bytes, RadiusCode.ACCESS_ACCEPT, false)), from);
+                    case WRONG_SECRET -> {
+                        byte[] forged = PacketBuilder.reply(RadiusCode.ACCESS_ACCEPT, bytes)
+                                .messageAuthenticator()
+                                .secret("not-the-shared-secret")
+                                .build();
+                        channel.send(ByteBuffer.wrap(forged), from);
+                    }
+                    case WRONG_CODE ->
+                        channel.send(ByteBuffer.wrap(answer(p, bytes, RadiusCode.ACCOUNTING_RESPONSE, true)), from);
+                    case WRONG_IDENTIFIER -> {
+                        byte[] answer = answer(p, bytes, RadiusCode.ACCESS_ACCEPT, true);
+                        answer[1]++;
+                        channel.send(ByteBuffer.wrap(answer), from);
+                    }
+                    case TRUNCATED -> {
+                        byte[] answer = answer(p, bytes, RadiusCode.ACCESS_ACCEPT, true);
+                        channel.send(ByteBuffer.wrap(answer, 0, answer.length - 5), from);
+                    }
                     default -> channel.send(ByteBuffer.wrap(answer(p, bytes, RadiusCode.ACCESS_ACCEPT, true)), from);
                 }
             } catch (Exception e) {
