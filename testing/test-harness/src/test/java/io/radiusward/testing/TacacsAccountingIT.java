@@ -142,7 +142,7 @@ class TacacsAccountingIT {
                 () -> tacacsLines().size() == 3);
         java.util.List<String> lines = tacacsLines();
         assertThat(lines)
-                .extracting(l -> l.replaceAll(".*\"record\":\"([a-z]+)\".*", "$1"))
+                .extracting(l -> field(l, "record"))
                 .as("start, watchdog, stop; the duplicates not exported")
                 .containsExactly("start", "watchdog", "stop");
         assertThat(lines.get(2)).contains("\"user\":\"alice\"").contains("\"task_id\":\"7\"");
@@ -173,9 +173,23 @@ class TacacsAccountingIT {
                 return java.util.List.of(); // asked again until it settles
             }
         }
-        lines.sort(java.util.Comparator.comparingLong(
-                l -> Long.parseLong(l.replaceAll(".*\"log_position\":([0-9]+).*", "$1"))));
+        lines.sort(java.util.Comparator.comparingLong(l -> Long.parseLong(field(l, "log_position"))));
         return lines.stream().distinct().toList();
+    }
+
+    /** A field's value in a JSON line, a string's without its quotes: found by name, no regular expression. */
+    private static String field(String line, String name) {
+        int at = line.indexOf("\"" + name + "\":") + name.length() + 3;
+        int end = at;
+        if (line.charAt(at) == '"') {
+            at++;
+            end = line.indexOf('"', at);
+        } else {
+            while (end < line.length() && Character.isDigit(line.charAt(end))) {
+                end++;
+            }
+        }
+        return line.substring(at, end);
     }
 
     @Test

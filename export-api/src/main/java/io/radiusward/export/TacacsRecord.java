@@ -49,27 +49,27 @@ public record TacacsRecord(
         arguments = List.copyOf(arguments);
     }
 
-    public boolean start() {
+    public boolean isStart() {
         return (flags & START) != 0;
     }
 
-    public boolean stop() {
+    public boolean isStop() {
         return (flags & STOP) != 0;
     }
 
-    public boolean watchdog() {
+    public boolean isWatchdog() {
         return (flags & WATCHDOG) != 0;
     }
 
     /** The record type as the export formats name it: {@code start}, {@code stop}, {@code watchdog} or {@code update}. */
     public String type() {
-        if (stop()) {
+        if (isStop()) {
             return "stop";
         }
-        if (watchdog()) {
-            return start() ? "update" : "watchdog"; // RFC 8907 §7.2: START with WATCHDOG is an update
+        if (isWatchdog()) {
+            return isStart() ? "update" : "watchdog"; // RFC 8907 §7.2: START with WATCHDOG is an update
         }
-        return start() ? "start" : "unknown";
+        return isStart() ? "start" : "unknown";
     }
 
     /** The value of the first argument called {@code name}, mandatory or optional; {@code null} without one. */

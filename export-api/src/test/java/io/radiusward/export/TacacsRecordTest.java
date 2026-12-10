@@ -25,8 +25,8 @@ class TacacsRecordTest {
         assertThat(record(TacacsRecord.START | TacacsRecord.WATCHDOG, "a").type())
                 .isEqualTo("update");
         assertThat(record(0, "a").type()).isEqualTo("unknown");
-        assertThat(record(TacacsRecord.STOP, "a").stop()).isTrue();
-        assertThat(record(TacacsRecord.STOP, "a").start()).isFalse();
+        assertThat(record(TacacsRecord.STOP, "a").isStop()).isTrue();
+        assertThat(record(TacacsRecord.STOP, "a").isStart()).isFalse();
     }
 
     @Test
