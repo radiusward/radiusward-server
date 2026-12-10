@@ -231,9 +231,11 @@ class DtlsIT {
                 now.minus(1, java.time.temporal.ChronoUnit.HOURS),
                 now.plus(1, java.time.temporal.ChronoUnit.DAYS));
         assertThatThrownBy(() -> new DtlsClient(port, TestPki.clientContext(expired, pki.ca, "DTLS")))
-                .as("expired");
+                .as("expired")
+                .isInstanceOf(javax.net.ssl.SSLException.class);
         assertThatThrownBy(() -> new DtlsClient(port, TestPki.clientContext(chained, pki.ca, "DTLS")))
-                .as("without its intermediate");
+                .as("without its intermediate")
+                .isInstanceOf(javax.net.ssl.SSLException.class);
         try (DtlsClient client =
                 new DtlsClient(port, TestPki.chainContext(java.util.List.of(chained, intermediate), pki.ca, "DTLS"))) {
             byte[] good = AuthAgentTest.accessRequest(1, "arctangent", true, false, DTLS);
@@ -256,7 +258,8 @@ class DtlsIT {
             AuthAgentTest.assertSignedReplyTo(client.receive(), request, RadiusCode.ACCESS_ACCEPT, DTLS);
         }
         assertThatThrownBy(() -> new DtlsClient(port, TestPki.clientContext(stolen, pki.ca, "DTLS")))
-                .as("listed in the CRL");
+                .as("listed in the CRL")
+                .isInstanceOf(javax.net.ssl.SSLException.class);
         assertThat(agent().getDtls(RadsecAgent.Counter.HANDSHAKES_FAILED)).isEqualTo(1);
     }
 
