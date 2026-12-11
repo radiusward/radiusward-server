@@ -8,6 +8,7 @@
 # scripts/test-images.sh and io.radiusward.testing.images.TestImages both read this file.
 eapol-test       testing/eapol-test          testing/eapol-test/Dockerfile                      testing/eapol-test
 radsec-client    testing/radsec-client       testing/radsec-client/Dockerfile                   testing/radsec-client
+tacacs-client    testing/tacacs-client       testing/tacacs-client/Dockerfile                   testing/tacacs-client
 samba-ad         testing/samba-ad            testing/samba-ad/Dockerfile                        testing/samba-ad
 linux-test-base  testing/linux-tests/docker  testing/linux-tests/docker/Dockerfile.test-base    testing/linux-tests/docker/Dockerfile.test-base testing/linux-tests/docker/lazyfs-statfs.patch testing/linux-tests/docker/apt-update.sh
 systemd-base     testing/linux-tests/docker  testing/linux-tests/docker/Dockerfile.systemd-base testing/linux-tests/docker/Dockerfile.systemd-base testing/linux-tests/docker/apt-update.sh
