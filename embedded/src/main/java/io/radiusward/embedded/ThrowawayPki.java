@@ -37,7 +37,7 @@ import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 
 /**
  * A CA made at start and gone on close, with the RADIUS server's certificate and client certificates on request, for
- * the TLS-based EAP methods. P-256 keys, valid for a day; the files are PEM in the embedded server's directory, read by
+ * the TLS-based EAP methods and TACACS+ over TLS. P-256 keys, valid for a day; the files are PEM in the embedded server's directory, read by
  * the server as an operator's would be ({@code auth.eap.tls.certificate}, {@code .key}, {@code .ca}).
  */
 final class ThrowawayPki {
@@ -78,12 +78,15 @@ final class ThrowawayPki {
         }
     }
 
-    /** The server's certificate chain and key, and the CA client certificates must chain to. */
-    Map<String, String> settings() {
+    /**
+     * The server's certificate chain and key, and the CA client certificates must chain to, as the settings under
+     * {@code prefix} ({@code auth.eap.tls.} for EAP, {@code tacacs.tls.} for TACACS+ over TLS).
+     */
+    Map<String, String> settings(String prefix) {
         return Map.of(
-                "auth.eap.tls.certificate", dir.resolve("server.pem").toString(),
-                "auth.eap.tls.key", dir.resolve("server.key").toString(),
-                "auth.eap.tls.ca", dir.resolve("ca.pem").toString());
+                prefix + "certificate", dir.resolve("server.pem").toString(),
+                prefix + "key", dir.resolve("server.key").toString(),
+                prefix + "ca", dir.resolve("ca.pem").toString());
     }
 
     X509Certificate ca() {

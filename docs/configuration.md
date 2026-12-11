@@ -233,7 +233,8 @@ Without a majority the record waits: after `tacacs.auth.timeout` it gets ERROR, 
 its next server, and a resend after a commit is a duplicate. Records need state version 10 active in the cluster
 (ADR 0005, after every member runs a release with it); until then they get ERROR and are not kept. Like RADIUS
 accounting, a record gets ERROR while a required sink is over its `max.lag` (`export.sink.<name>.*`): nothing is
-acknowledged that the sink cannot keep up with. Exporting them to the sinks comes with the plan's next step.
+acknowledged that the sink cannot keep up with. Committed records are exported to the sinks in every storage mode
+([export](operations/export.md)).
 
 ```text
 # device groups: NAS entry names, * as a wildcard

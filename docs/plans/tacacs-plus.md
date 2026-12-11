@@ -3,7 +3,7 @@
 Design: [ADR 0070](../adr/0070-tacacs-plus.md). Protocol: [RFC 8907](https://www.rfc-editor.org/rfc/rfc8907); over TLS 1.3:
 [RFC 9887](https://www.rfc-editor.org/rfc/rfc9887).
 
-Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 (the codec), T3 (the agent), T4 (authentication), T5 (command authorization), T6 (accounting through the cluster) and T7 (the export, its load generator and check) done, T8 next. Decisions: all three services (D1), a users-file-style rules file
+Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 (the codec), T3 (the agent), T4 (authentication), T5 (command authorization), T6 (accounting through the cluster) and T7 (the export, its load generator and check) and T8 (embedded and JUnit) done, T9 next. Decisions: all three services (D1), a users-file-style rules file
 (D2), TLS 1.3 from the start with plain TACACS+ opt-in per device (D3), before the generic JDBC sink (D4), accounting
 as events (D5), devices in the NAS registry (D6).
 
@@ -21,7 +21,7 @@ Each package is its own branch and pull request, with its tests and docs, merged
 | T5 | command authorization: the rules file and its evaluation | ✅ |
 | T6 | accounting through the cluster | ✅ |
 | T7 | export of TACACS+ records to the sinks: T7a the export ✅, T7b the load generator and `verify-export` ✅ | ✅ |
-| T8 | embedded radiusward and the JUnit extension | |
+| T8 | embedded radiusward and the JUnit extension | ✅ |
 | T9 | interop, fault injection, dashboards | |
 | T10 | deployment and documentation | |
 
@@ -234,6 +234,18 @@ T7b done (2026-12-10). As built:
 - `EmbeddedRadiusward.builder().tacacs(...)`: the agent with a throwaway CA for TLS, users and rules in code.
 - `@Radiusward(tacacs = …)` and a `TacacsClient` as a test parameter.
 - Tests: a developer's login, command authorization and accounting from a JUnit test.
+
+T8 done (2026-12-11). As built:
+- `EmbeddedRadiusward.Builder`: `tacacs()` (plain TACACS+ and TACACS+ over TLS on free ports; every NAS entry may
+  connect, plain with its RADIUS secret as the key, over TLS with any certificate of the throwaway CA, which now also
+  signs for TACACS+), `tacacsRules(lines...)` (written to the directory as `tacacs.rules`; turns TACACS+ on) and
+  `enablePassword(level, password)` (the user `$enab<level>$`).
+- `EmbeddedRadiusward`: `tacacsPort()`, `tacacsTlsPort()`, `tacacsClient()`, `tacacsTlsClient(device)` (a client
+  certificate of the CA and a TLS 1.3 context trusting only it), `tacacsAccounting()`, `awaitTacacsAccounting(n)`
+  (from the embedded server's own sink). A restarted RADIUS server keeps its TACACS+ ports.
+- `@Radiusward(tacacs, tacacsRules)` and a `TacacsClient` parameter: the device's plain client.
+- Tests: `EmbeddedTacacsIT` (every login kind, enable, TLS, rules, accounting with a duplicate, a restart),
+  `BuilderTest`, `RadiuswardExtensionIT`, and a TACACS+ test in `testing/embedded-consumer`, outside the build.
 
 ## T9 Interop, fault injection, dashboards
 

@@ -5,6 +5,7 @@
 package io.radiusward.junit;
 
 import io.radiusward.client.RadiusClient;
+import io.radiusward.client.TacacsClient;
 import io.radiusward.embedded.EmbeddedRadiusward;
 import java.util.Objects;
 import java.util.Optional;
@@ -19,7 +20,8 @@ import org.junit.platform.commons.support.AnnotationSupport;
 
 /**
  * Starts an embedded radiusward for a test class or a test and closes it afterwards; resolves {@link EmbeddedRadiusward}
- * and {@link RadiusClient} parameters (clients are closed after their test). Used through {@link Radiusward}, or
+ * and {@link RadiusClient} parameters, and {@link TacacsClient} ones with TACACS+ on (clients are closed after their
+ * test). Used through {@link Radiusward}, or
  * registered with the developer's own setup:
  *
  * <pre>{@code
@@ -106,6 +108,12 @@ public final class RadiuswardExtension implements BeforeAllCallback, BeforeEachC
         if (a.eap().length > 0) {
             builder.eap(a.eap());
         }
+        if (a.tacacs()) {
+            builder.tacacs();
+        }
+        if (a.tacacsRules().length > 0) {
+            builder.tacacsRules(a.tacacsRules());
+        }
         for (String setting : a.settings()) {
             int equals = setting.indexOf('=');
             if (equals <= 0) {
@@ -128,7 +136,7 @@ public final class RadiuswardExtension implements BeforeAllCallback, BeforeEachC
     @Override
     public boolean supportsParameter(ParameterContext parameter, ExtensionContext context) {
         Class<?> type = parameter.getParameter().getType();
-        return type == EmbeddedRadiusward.class || type == RadiusClient.class;
+        return type == EmbeddedRadiusward.class || type == RadiusClient.class || type == TacacsClient.class;
     }
 
     @Override
@@ -141,7 +149,12 @@ public final class RadiuswardExtension implements BeforeAllCallback, BeforeEachC
         if (parameter.getParameter().getType() == EmbeddedRadiusward.class) {
             return server;
         }
-        RadiusClient client = parameter.isAnnotated(Accounting.class) ? server.accountingClient() : server.client();
+        AutoCloseable client;
+        if (parameter.getParameter().getType() == TacacsClient.class) {
+            client = server.tacacsClient();
+        } else {
+            client = parameter.isAnnotated(Accounting.class) ? server.accountingClient() : server.client();
+        }
         // closed with the test (or the class, for a @BeforeAll parameter)
         context.getStore(NAMESPACE).put(new Object(), client);
         return client;

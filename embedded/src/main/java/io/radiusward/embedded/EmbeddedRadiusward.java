@@ -10,12 +10,14 @@ import io.radiusward.auth.IdentityStore;
 import io.radiusward.auth.ItemParser;
 import io.radiusward.auth.UserRecord;
 import io.radiusward.client.RadiusClient;
+import io.radiusward.client.TacacsClient;
 import io.radiusward.cluster.node.ClusterNode;
 import io.radiusward.cluster.node.ClusterNodeConfig;
 import io.radiusward.common.config.Config;
 import io.radiusward.export.AccountingSink;
 import io.radiusward.export.ExportEvent;
 import io.radiusward.export.SinkProvider;
+import io.radiusward.export.TacacsRecord;
 import io.radiusward.exporter.ExportConfig;
 import io.radiusward.server.AuthPlugins;
 import io.radiusward.server.CoaService;
@@ -30,6 +32,9 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
+import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -47,6 +52,9 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Stream;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManagerFactory;
 import org.agrona.CloseHelper;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.apache.logging.log4j.LogManager;
@@ -67,6 +75,9 @@ import org.apache.logging.log4j.Logger;
  *     nas.pap("alice", "secret");                     // Access-Accept with Class
  * }
  * }</pre>
+ *
+ * With {@link Builder#tacacs()} the RADIUS server speaks TACACS+ too, for device administration: logins, command
+ * authorization by rules given in code, and accounting through the cluster.
  *
  * The JVM needs {@code --add-exports java.base/jdk.internal.misc=ALL-UNNAMED} (Agrona and Aeron); {@link
  * Builder#start()} says so if it is missing.
@@ -133,6 +144,8 @@ public final class EmbeddedRadiusward implements AutoCloseable {
             if (i > 0) { // fixed ports are the first server's; the others take free ones
                 own.put("server.listen.port", "0");
                 own.put("server.auth.port", "0");
+                own.put("tacacs.plain.port", "0");
+                own.put("tacacs.tls.port", "0");
             }
             serverConfigs[i] = config.with(own);
         }
@@ -243,10 +256,97 @@ public final class EmbeddedRadiusward implements AutoCloseable {
 
     private ThrowawayPki pki() {
         if (pki == null) {
-            throw new IllegalStateException("no throwaway CA: turn on tls, peap, ttls or teap with eap(...), without a"
-                    + " certificate of your own (auth.eap.tls.certificate)");
+            throw new IllegalStateException(
+                    "no throwaway CA: turn on tls, peap, ttls or teap with eap(...), or tacacs(),"
+                            + " without a certificate of your own (auth.eap.tls.certificate, tacacs.tls.certificate)");
         }
         return pki;
+    }
+
+    // ---- TACACS+ ----------------------------------------------------------------------------------------------
+
+    /** The first RADIUS server's port of plain TACACS+ ({@link Builder#tacacs()}). */
+    public int tacacsPort() {
+        return tacacsPort(0);
+    }
+
+    public int tacacsPort(int i) {
+        return tacacs(i).tacacsPort(false);
+    }
+
+    /** The first RADIUS server's port of TACACS+ over TLS ({@link Builder#tacacs()}). */
+    public int tacacsTlsPort() {
+        return tacacsTlsPort(0);
+    }
+
+    public int tacacsTlsPort(int i) {
+        return tacacs(i).tacacsPort(true);
+    }
+
+    private RadiusServer tacacs(int i) {
+        if (!config.bool("tacacs.enabled", false)) {
+            throw new IllegalStateException("TACACS+ is off: turn it on with tacacs()");
+        }
+        return running(i);
+    }
+
+    /**
+     * A device's client of {@link #tacacsPort()}: plain TACACS+ with the first NAS entry's key (its RADIUS secret
+     * unless {@code nas.<name>.tacacs.key} says otherwise); close it after use.
+     */
+    public TacacsClient tacacsClient() {
+        return tacacsClient(0);
+    }
+
+    public TacacsClient tacacsClient(int i) {
+        return TacacsClient.plain(
+                host, tacacsPort(i), config.string("nas." + defaultNas + ".tacacs.key", defaultSecret));
+    }
+
+    /**
+     * A device's client of {@link #tacacsTlsPort()}: TACACS+ over TLS 1.3 with a client certificate for {@code
+     * device} from the throwaway CA, trusting the server's certificate from it; close it after use.
+     */
+    public TacacsClient tacacsTlsClient(String device) {
+        return tacacsTlsClient(0, device);
+    }
+
+    public TacacsClient tacacsTlsClient(int i, String device) {
+        return TacacsClient.tls(host, tacacsTlsPort(i), tlsContext(clientCertificate(device)));
+    }
+
+    /** A TLS 1.3 context with {@code certificate} as the client's and {@link #ca()} as the only trusted CA. */
+    private SSLContext tlsContext(ClientCertificate certificate) {
+        try {
+            char[] password = new char[0];
+            KeyStore keys = KeyStore.getInstance("PKCS12");
+            keys.load(null, null);
+            keys.setKeyEntry(
+                    "device", certificate.key(), password, new Certificate[] {certificate.certificate(), ca()});
+            KeyManagerFactory km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+            km.init(keys, password);
+            KeyStore trusted = KeyStore.getInstance("PKCS12");
+            trusted.load(null, null);
+            trusted.setCertificateEntry("ca", ca());
+            TrustManagerFactory tm = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+            tm.init(trusted);
+            SSLContext context = SSLContext.getInstance("TLSv1.3");
+            context.init(km.getKeyManagers(), tm.getTrustManagers(), null);
+            return context;
+        } catch (GeneralSecurityException | IOException e) {
+            throw new IllegalStateException("cannot make the TLS context of " + certificate.name(), e);
+        }
+    }
+
+    /** The TACACS+ accounting records the cluster committed so far, in commit order (ADR 0070). */
+    public List<TacacsRecord> tacacsAccounting() {
+        return recorder.tacacs();
+    }
+
+    /** Waits until at least {@code count} TACACS+ accounting records are committed and exported; up to 10 s. */
+    public List<TacacsRecord> awaitTacacsAccounting(int count) {
+        await(Duration.ofSeconds(10), count + " TACACS+ accounting records", () -> recorder.tacacsSize() >= count);
+        return tacacsAccounting();
     }
 
     // ---- accounting --------------------------------------------------------------------------------------------
@@ -481,9 +581,18 @@ public final class EmbeddedRadiusward implements AutoCloseable {
         for (int i = 0; i < servers.length; i++) {
             servers[i] = launchServer(serverConfigs[i]);
             // a restart takes the same ports, so a NAS keeps sending to the server it knows
-            serverConfigs[i] = serverConfigs[i].with(Map.of(
-                    "server.listen.port", Integer.toString(servers[i].radiusPort()),
-                    "server.auth.port", Integer.toString(servers[i].authPort())));
+            Map<String, String> ports = new LinkedHashMap<>();
+            ports.put("server.listen.port", Integer.toString(servers[i].radiusPort()));
+            ports.put("server.auth.port", Integer.toString(servers[i].authPort()));
+            if (config.bool("tacacs.enabled", false)) {
+                if (servers[i].tacacsPort(false) > 0) {
+                    ports.put("tacacs.plain.port", Integer.toString(servers[i].tacacsPort(false)));
+                }
+                if (servers[i].tacacsPort(true) > 0) {
+                    ports.put("tacacs.tls.port", Integer.toString(servers[i].tacacsPort(true)));
+                }
+            }
+            serverConfigs[i] = serverConfigs[i].with(ports);
         }
         awaitServersConnected();
         // the newest state version (Simultaneous-Use, session identities, SIM sequence numbers) from the start: the
@@ -614,6 +723,8 @@ public final class EmbeddedRadiusward implements AutoCloseable {
         final Map<String, AccountingSink> sinks = new LinkedHashMap<>();
         final RecordingSink recorder = new RecordingSink();
         final List<String> eap = new ArrayList<>();
+        final List<String> tacacsRules = new ArrayList<>();
+        boolean tacacs;
         Map<String, String> generated = Map.of();
         Path directory;
         int authPort;
@@ -736,6 +847,36 @@ public final class EmbeddedRadiusward implements AutoCloseable {
         }
 
         /**
+         * TACACS+ for device administration (ADR 0070): plain TACACS+ and TACACS+ over TLS on free ports ({@link
+         * EmbeddedRadiusward#tacacsPort()}, {@link EmbeddedRadiusward#tacacsTlsPort()}). Every NAS entry may connect
+         * both ways: plain with its RADIUS secret as the key, over TLS with any certificate of the throwaway CA ({@link
+         * EmbeddedRadiusward#tacacsTlsClient}). Logins check the users as RADIUS logins do; accounting goes through
+         * the cluster ({@link EmbeddedRadiusward#tacacsAccounting()}); authorization needs {@link #tacacsRules}.
+         */
+        public Builder tacacs() {
+            this.tacacs = true;
+            return this;
+        }
+
+        /**
+         * TACACS+ command authorization rules, the lines of a rules file ({@code tacacs.rules}, see the configuration
+         * reference), e.g. {@code "alice  priv-lvl=15  commands=all"}; turns TACACS+ on. Device names are NAS entry
+         * names. The identity stores given here have no groups: name the users.
+         */
+        public Builder tacacsRules(String... lines) {
+            tacacsRules.addAll(List.of(lines));
+            return tacacs();
+        }
+
+        /** The password of {@code enable} to privilege {@code level} (0 to 15): the user {@code $enab<level>$}. */
+        public Builder enablePassword(int level, String password) {
+            if (level < 0 || level > 15) {
+                throw new IllegalArgumentException("enable level: 0 to 15, got " + level);
+            }
+            return user("$enab" + level + "$", password);
+        }
+
+        /**
          * The developer's own identity store (auth-api): asked after the users of {@link #user} and the stores added
          * before it. radiusward still checks the password, the check items and EAP, and sends the reply items.
          */
@@ -818,10 +959,25 @@ public final class EmbeddedRadiusward implements AutoCloseable {
             EmbeddedRadiusward radius = null;
             try {
                 ThrowawayPki pki = needsPki() ? ThrowawayPki.create(dir.resolve("pki")) : null;
-                generated = pki == null ? Map.of() : pki.settings();
+                Map<String, String> fromPki = new LinkedHashMap<>();
+                if (pki != null && eapNeedsPki()) {
+                    fromPki.putAll(pki.settings("auth.eap.tls."));
+                }
+                if (pki != null && tacacsNeedsPki()) {
+                    fromPki.putAll(pki.settings("tacacs.tls."));
+                }
+                generated = fromPki;
+                if (!tacacsRules.isEmpty()) {
+                    Files.write(dir.resolve(EmbeddedSettings.TACACS_RULES), tacacsRules);
+                }
                 radius = new EmbeddedRadiusward(this, Config.of(values(dir, basePort)), dir, temporary, pki);
                 radius.start();
                 return radius;
+            } catch (IOException e) {
+                if (temporary) {
+                    delete(dir);
+                }
+                throw new UncheckedIOException(e);
             } catch (RuntimeException | Error e) {
                 if (radius != null) {
                     radius.close();
@@ -840,7 +996,15 @@ public final class EmbeddedRadiusward implements AutoCloseable {
         }
 
         private boolean needsPki() {
+            return eapNeedsPki() || tacacsNeedsPki();
+        }
+
+        private boolean eapNeedsPki() {
             return eap.stream().anyMatch(TLS_METHODS::contains) && !settings.containsKey("auth.eap.tls.certificate");
+        }
+
+        private boolean tacacsNeedsPki() {
+            return tacacs && !settings.containsKey("tacacs.tls.certificate");
         }
     }
 }

@@ -50,6 +50,7 @@ class LoginTest {
 | `users` | `name:password`; the password may contain `:` |
 | `eap` | methods to offer; a TLS-based one gets the throwaway CA (`radius.ca()`) |
 | `members`, `radiusServers` | a cluster of 3 members, several RADIUS servers |
+| `tacacs`, `tacacsRules` | TACACS+ for device administration; the rules as the lines of a rules file (they turn TACACS+ on) |
 | `settings` | any setting as `key=value` |
 
 | Parameter | |
@@ -57,6 +58,18 @@ class LoginTest {
 | `EmbeddedRadiusward` | the server: sessions, accounting, pausing, stopping members, CoA, the CA |
 | `RadiusClient` | a client of the Access-Request port, closed after the test |
 | `@Accounting RadiusClient` | a client of the Accounting-Request port |
+| `TacacsClient` | with TACACS+ on: a device's plain TACACS+ client, the NAS entry's secret as the key, closed after the test |
+
+```java
+@Radiusward(users = "alice:arctangent", tacacsRules = {"alice priv-lvl=15 commands=all"})
+class SwitchTest {
+    @Test
+    void aliceRunsCommands(TacacsClient device) throws IOException {
+        assertThat(device.pap("alice", "arctangent").passed()).isTrue();
+        assertThat(device.authorize("alice", "service=shell", "cmd=show").passed()).isTrue();
+    }
+}
+```
 
 The developer's own identity store, verifier or sinks, or anything else the builder offers, go through the extension
 registered in code; a `static` field gives one server per class, an instance field one per test:

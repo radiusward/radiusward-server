@@ -100,6 +100,44 @@ class RadiuswardExtensionIT {
         }
     }
 
+    /** A device's administration (ADR 0070): its TACACS+ client as a parameter, the rules in the annotation. */
+    @Radiusward(
+            users = "alice:arctangent",
+            tacacsRules = {"commands show-only", "    permit show .*", "alice priv-lvl=1 commands=show-only"})
+    static class Tacacs {
+
+        @Test
+        void login(io.radiusward.client.TacacsClient device) throws Exception {
+            assertThat(device.pap("alice", "arctangent").passed()).isTrue();
+        }
+
+        @Test
+        void commands(io.radiusward.client.TacacsClient device) throws Exception {
+            assertThat(device.authorize("alice", "service=shell", "cmd=show", "cmd-arg=version")
+                            .passed())
+                    .isTrue();
+            assertThat(device.authorize("alice", "service=shell", "cmd=reload").passed())
+                    .isFalse();
+        }
+
+        @Test
+        void accounting(EmbeddedRadiusward radius, io.radiusward.client.TacacsClient device) throws Exception {
+            assertThat(device.account(io.radiusward.tacacs.codec.Tacacs.ACCT_FLAG_START, "alice", "task_id=9")
+                            .passed())
+                    .isTrue();
+            assertThat(radius.awaitTacacsAccounting(1).getFirst().user()).isEqualTo("alice");
+        }
+    }
+
+    @Test
+    void aDevicesTacacsClientAsAParameter() {
+        EngineTestKit.engine("junit-jupiter")
+                .selectors(selectClass(Tacacs.class))
+                .execute()
+                .testEvents()
+                .assertStatistics(s -> s.started(3).succeeded(3));
+    }
+
     @Test
     void oneServerForAllTestsOfAClassClosedAfterIt() {
         SEEN.clear();
