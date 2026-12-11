@@ -25,7 +25,7 @@ Access-Requests are decided by the RADIUS servers from identity stores (users fi
 Netlogon); what must be shared between RADIUS servers — simultaneous-use counts, SIM sequence numbers — lives in the
 same replicated state.
 
-The latest release is [0.4.0](https://github.com/radiusward/radiusward-server/releases/tag/v0.4.0): the container image,
+The latest release is [0.5.0](https://github.com/radiusward/radiusward-server/releases/tag/v0.5.0): the container image,
 a Helm chart, the Kafka sink plug-in and the libraries for developers. Documentation for operators and developers:
 [radiusward.com](https://radiusward.com/docs/); where the project is going: the [roadmap](docs/plans/roadmap.md).
 
@@ -98,7 +98,7 @@ Details: [docs/architecture.md](docs/architecture.md) · what an ACK guarantees:
 ## Quickstart with Docker
 
 ```bash
-export RADIUSWARD_IMAGE=ghcr.io/radiusward/radiusward-server:0.4.0   # or build: ./mvnw -q install -DskipTests &&
+export RADIUSWARD_IMAGE=ghcr.io/radiusward/radiusward-server:0.5.0   # or build: ./mvnw -q install -DskipTests &&
                                                                      #   docker build -f deploy/docker/Dockerfile -t radiusward:dev .
 docker compose -f deploy/compose/compose.yaml up -d --wait   # 3 members + 2 servers, fsync on
 docker compose -f deploy/compose/compose.yaml run --rm tools acct --server server-a:1813 \
@@ -106,7 +106,7 @@ docker compose -f deploy/compose/compose.yaml run --rm tools acct --server serve
 deploy/compose/demo-failover.sh                              # kill -9 the leader under load, nothing lost
 ```
 
-Released images (public, amd64 and arm64): `ghcr.io/radiusward/radiusward-server:0.4.0` (also `latest`; `edge` follows
+Released images (public, amd64 and arm64): `ghcr.io/radiusward/radiusward-server:0.5.0` (also `latest`; `edge` follows
 `main`)
 ([docs/operations/docker.md](docs/operations/docker.md)); a `backup` profile in compose runs the continuous backup, and
 `compose.kafka.yaml` adds a Kafka and the Kafka sink plug-in, `compose.radsec.yaml` RadSec on both RADIUS servers.
@@ -114,7 +114,7 @@ Released images (public, amd64 and arm64): `ghcr.io/radiusward/radiusward-server
 ## Kubernetes
 
 ```bash
-helm install radiusward oci://ghcr.io/radiusward/charts/radiusward --version 0.4.0 \
+helm install radiusward oci://ghcr.io/radiusward/charts/radiusward --version 0.5.0 \
      -n radius --create-namespace -f my-values.yaml          # or the chart in deploy/helm/radiusward
 ```
 
@@ -176,7 +176,7 @@ development and tests, not for production.
         <dependency>
             <groupId>io.radiusward</groupId>
             <artifactId>radiusward-bom</artifactId>
-            <version>0.4.0</version>
+            <version>0.5.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>

@@ -31,7 +31,7 @@ class UpgradeFromReleaseIT {
 
     /** The release this build upgrades from; moved to each new release (docs/operations/release.md). */
     static final String PREVIOUS =
-            System.getProperty("radiusward.previous.image", "ghcr.io/radiusward/radiusward-server:0.4.0");
+            System.getProperty("radiusward.previous.image", "ghcr.io/radiusward/radiusward-server:0.5.0");
 
     /**
      * Under load the members never show the same count at one instant: a member upgraded is caught up once it has
