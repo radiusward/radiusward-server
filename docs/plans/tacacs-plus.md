@@ -22,7 +22,7 @@ Each package is its own branch and pull request, with its tests and docs, merged
 | T6 | accounting through the cluster | ✅ |
 | T7 | export of TACACS+ records to the sinks: T7a the export ✅, T7b the load generator and `verify-export` ✅ | ✅ |
 | T8 | embedded radiusward and the JUnit extension | ✅ |
-| T9 | interop, fault injection, dashboards: T9a interop ✅, T9b fault injection, T9c dashboards | |
+| T9 | interop, fault injection, dashboards: T9a interop ✅, T9b fault injection ✅, T9c dashboards | |
 | T10 | deployment and documentation | |
 
 ## Preparation: RadSec performance (P1–P3)
@@ -267,6 +267,16 @@ T9a done (2026-12-11). As built:
   duplicate kept once.
 - Found: `gotacacs` sends PAP with minor version 0, which RFC 8907 §5.4.2 forbids; radiusward answers ERROR as
   designed (T4), so the Go client logs in with ASCII and the test checks the ERROR.
+
+T9b done (2026-12-11). As built:
+- `TacacsFailoverIT` (`-Plinux`, nightly): the RADIUS servers with plain TACACS+ on port 49 (`Options.tacacs()`: the
+  compose NAS entry gets a key from the environment), exporting to PostgreSQL. `radclient tacacs load` sends 3000 tasks
+  (START, two WATCHDOGs, STOP) to each RADIUS server at 100 records/s; the leader is killed with SIGKILL after 30 s.
+  Every record is acknowledged in the end and in `tacacs_accounting` exactly once (`verify-export --tacacs-ack-log`).
+  The same runs sent again, each to the other RADIUS server, are all duplicates: `accounted` does not move,
+  `accounting_duplicates` grows by every record, and the table keeps one row per record.
+- `radclient tacacs load --start-time`: with `--task-prefix`, a run sent again unchanged.
+- `ContainerCluster`: `Options.serverEnv` and `tacacs()`, `tacacsLoad`, `verifyTacacsExport`.
 
 ## T10 Deployment and documentation
 

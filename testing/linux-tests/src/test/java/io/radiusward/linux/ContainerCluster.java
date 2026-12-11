@@ -52,6 +52,7 @@ final class ContainerCluster implements AutoCloseable {
     static final String MEMBERS = "172.28.0.10,172.28.0.11,172.28.0.12";
     static final String SERVERS = "172.28.0.20:1813,172.28.0.21:1813";
     static final String TOOLS_IP = "172.28.0.30";
+    static final String TACACS_KEY = "linux-tests-tacacs";
     private static final long MIB = 1024L * 1024;
     private static final Pattern ROLE = Pattern.compile("\"role\":\"(\\w+)\"");
     private static final Pattern NUMBER_FIELD = Pattern.compile("\"(\\w+)\":(-?\\d+)");
@@ -66,11 +67,12 @@ final class ContainerCluster implements AutoCloseable {
             long dataTmpfsMib,
             boolean postgres,
             Map<String, String> nodeEnv,
+            Map<String, String> serverEnv,
             boolean systemd,
             boolean kafka,
             String release) {
         static Options defaults() {
-            return new Options(2, false, 1024, 384, 0, false, Map.of(), false, false, null);
+            return new Options(2, false, 1024, 384, 0, false, Map.of(), Map.of(), false, false, null);
         }
 
         /**
@@ -86,6 +88,7 @@ final class ContainerCluster implements AutoCloseable {
                     dataTmpfsMib,
                     postgres,
                     nodeEnv,
+                    serverEnv,
                     systemd,
                     kafka,
                     image);
@@ -104,6 +107,7 @@ final class ContainerCluster implements AutoCloseable {
                     dataTmpfsMib,
                     postgres,
                     nodeEnv,
+                    serverEnv,
                     on,
                     kafka,
                     release);
@@ -118,6 +122,7 @@ final class ContainerCluster implements AutoCloseable {
                     dataTmpfsMib,
                     postgres,
                     nodeEnv,
+                    serverEnv,
                     systemd,
                     kafka,
                     release);
@@ -132,6 +137,7 @@ final class ContainerCluster implements AutoCloseable {
                     dataTmpfsMib,
                     postgres,
                     nodeEnv,
+                    serverEnv,
                     systemd,
                     kafka,
                     release);
@@ -147,6 +153,7 @@ final class ContainerCluster implements AutoCloseable {
                     mib,
                     postgres,
                     nodeEnv,
+                    serverEnv,
                     systemd,
                     kafka,
                     release);
@@ -161,6 +168,7 @@ final class ContainerCluster implements AutoCloseable {
                     dataTmpfsMib,
                     postgres,
                     nodeEnv,
+                    serverEnv,
                     systemd,
                     kafka,
                     release);
@@ -176,6 +184,7 @@ final class ContainerCluster implements AutoCloseable {
                     dataTmpfsMib,
                     on,
                     nodeEnv,
+                    serverEnv,
                     systemd,
                     kafka,
                     release);
@@ -194,9 +203,38 @@ final class ContainerCluster implements AutoCloseable {
                     dataTmpfsMib,
                     postgres,
                     nodeEnv,
+                    serverEnv,
                     systemd,
                     on,
                     release);
+        }
+
+        /** An extra environment variable for every RADIUS server, e.g. {@code RADIUSWARD_TACACS_ENABLED=true}. */
+        Options serverEnv(String name, String value) {
+            Map<String, String> env = new LinkedHashMap<>(serverEnv);
+            env.put(name, value);
+            return new Options(
+                    fileSyncLevel,
+                    lazyFs,
+                    nodeMemoryMib,
+                    serverMemoryMib,
+                    dataTmpfsMib,
+                    postgres,
+                    nodeEnv,
+                    Map.copyOf(env),
+                    systemd,
+                    kafka,
+                    release);
+        }
+
+        /**
+         * Plain TACACS+ on port 49 of every RADIUS server (ADR 0070), the compose NAS entry, which covers the tools
+         * container, allowed with the key {@link #TACACS_KEY}.
+         */
+        Options tacacs() {
+            return serverEnv("RADIUSWARD_TACACS_ENABLED", "true")
+                    .serverEnv("RADIUSWARD_TACACS_PLAIN_PORT", "49")
+                    .serverEnv("RADIUSWARD_NAS_COMPOSE_TACACS_KEY", TACACS_KEY);
         }
 
         /** An extra environment variable for every member, e.g. {@code RADIUSWARD_SINK_PG_MAX_LAG=30s}. */
@@ -211,6 +249,7 @@ final class ContainerCluster implements AutoCloseable {
                     dataTmpfsMib,
                     postgres,
                     Map.copyOf(env),
+                    serverEnv,
                     systemd,
                     kafka,
                     release);
@@ -398,6 +437,7 @@ final class ContainerCluster implements AutoCloseable {
                 .withEnv("RADIUSWARD_SERVER_ID", Integer.toString(index + 1))
                 .withEnv("RADIUSWARD_SERVER_EGRESS_HOST", ip)
                 .withEnv("NAS_SECRET", SECRET)
+                .withEnv(options.serverEnv())
                 .withCopyToContainer(config("server.properties"), "/etc/radiusward/server.properties")
                 .withCopyToContainer(config("nas-clients.properties"), "/etc/radiusward/nas-clients.properties")
                 // server.properties enables authentication with the demo users file, as compose mounts it
@@ -410,6 +450,11 @@ final class ContainerCluster implements AutoCloseable {
                         "/etc/radiusward/nas-clients.properties")
                 .withCreateContainerCmdModifier(cmd -> {
                     cmd.withIpv4Address(ip).withHostName("server-" + (char) ('a' + index));
+                    if (options.serverEnv().containsKey("RADIUSWARD_TACACS_ENABLED")) {
+                        // TACACS+ on port 49 as the image's unprivileged user: explicit here, Docker's default since
+                        // 20.10; how deployments open ports 49 and 300 is the plan's T10
+                        cmd.getHostConfig().withSysctls(Map.of("net.ipv4.ip_unprivileged_port_start", "0"));
+                    }
                     cmd.getHostConfig()
                             .withShmSize(128 * MIB)
                             .withMemory(options.serverMemoryMib() * MIB)
@@ -442,15 +487,17 @@ final class ContainerCluster implements AutoCloseable {
 
     private GenericContainer<?> systemdServer(int index) {
         String ip = "172.28.0.2" + index;
-        String env = "RADIUSWARD_PROFILE=small\n"
+        StringBuilder env = new StringBuilder("RADIUSWARD_PROFILE=small\n"
                 + "RADIUSWARD_SERVER_ID=" + (index + 1) + "\n"
                 + "RADIUSWARD_SERVER_EGRESS_HOST=" + ip + "\n"
-                + "NAS_SECRET=" + SECRET + "\n";
+                + "NAS_SECRET=" + SECRET + "\n");
+        options.serverEnv()
+                .forEach((k, v) -> env.append(k).append('=').append(v).append('\n'));
         return systemdContainer(ip, "server-" + (char) ('a' + index), options.serverMemoryMib(), 128)
                 .withCopyToContainer(config("server.properties"), "/etc/radiusward/server.properties")
                 .withCopyToContainer(config("nas-clients.properties"), "/etc/radiusward/nas-clients.properties")
                 .withCopyToContainer(config("users"), "/etc/radiusward/users")
-                .withCopyToContainer(Transferable.of(env), "/etc/radiusward/radiusward.env");
+                .withCopyToContainer(Transferable.of(env.toString()), "/etc/radiusward/radiusward.env");
     }
 
     /** systemd as PID 1 needs a privileged container and tmpfs on /run; it gets a little memory of its own. */
@@ -665,6 +712,80 @@ final class ContainerCluster implements AutoCloseable {
                 MEMBERS,
                 "--egress-host",
                 TOOLS_IP);
+        System.out.println(r.getStdout() + r.getStderr());
+        return r;
+    }
+
+    /** What {@code radclient tacacs load} reports: records sent, acknowledged, never acknowledged, attempts. */
+    record TacacsLoadResult(long records, long acknowledged, long failed, long attempts) {
+        static TacacsLoadResult parse(String out) {
+            Matcher m = Pattern.compile("records=(\\d+) acknowledged=(\\d+) failed=(\\d+) attempts=(\\d+)")
+                    .matcher(out);
+            if (!m.find()) {
+                throw new IllegalStateException("no TACACS+ load summary in: " + out);
+            }
+            return new TacacsLoadResult(
+                    Long.parseLong(m.group(1)),
+                    Long.parseLong(m.group(2)),
+                    Long.parseLong(m.group(3)),
+                    Long.parseLong(m.group(4)));
+        }
+    }
+
+    /**
+     * {@code radclient tacacs load} from the tools container to RADIUS server {@code server} (plain TACACS+, {@link
+     * Options#tacacs()}): {@code tasks} tasks of a START, two WATCHDOGs and a STOP at {@code rate} records per second.
+     * The same {@code prefix} and {@code startTime} send the same records again.
+     */
+    TacacsLoadResult tacacsLoad(Member server, int tasks, int rate, String prefix, long startTime, String ackLog) {
+        return Reports.step("TACACS+ load: " + tasks + " tasks to " + server.name() + " at " + rate + "/s", () -> {
+            ExecResult r = radiusward(
+                    "radclient",
+                    "tacacs",
+                    "load",
+                    "--server",
+                    server.ip() + ":49",
+                    "--key",
+                    TACACS_KEY,
+                    "--tasks",
+                    Integer.toString(tasks),
+                    "--watchdogs",
+                    "2",
+                    "--connections",
+                    "4",
+                    "--rate",
+                    Integer.toString(rate),
+                    "--timeout",
+                    "15s",
+                    "--retries",
+                    "8",
+                    "--task-prefix",
+                    prefix,
+                    "--start-time",
+                    Long.toString(startTime),
+                    "--ack-log",
+                    ackLog);
+            System.out.println(r.getStdout() + r.getStderr());
+            Reports.attach("radclient tacacs load " + prefix, r.getStdout());
+            return TacacsLoadResult.parse(r.getStdout());
+        });
+    }
+
+    /** {@code radiusward admin verify-export --tacacs-ack-log} against the PostgreSQL sink's {@code tacacs_accounting}. */
+    ExecResult verifyTacacsExport(String ackLog) {
+        ExecResult r = radiusward(
+                "admin",
+                "verify-export",
+                "--jdbc-url",
+                JDBC_URL,
+                "--jdbc-user",
+                "radiusward",
+                "--jdbc-password",
+                "radiusward",
+                "--tacacs-ack-log",
+                ackLog,
+                "--nas-id",
+                Integer.toString(NAS_ID));
         System.out.println(r.getStdout() + r.getStderr());
         return r;
     }
