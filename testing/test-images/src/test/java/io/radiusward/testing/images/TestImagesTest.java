@@ -49,7 +49,13 @@ class TestImagesTest {
         Path repo = TestImages.root();
         assertThat(TestImages.names(repo))
                 .containsExactly(
-                        "eapol-test", "radsec-client", "samba-ad", "linux-test-base", "systemd-base", "interop-debs");
+                        "eapol-test",
+                        "radsec-client",
+                        "tacacs-client",
+                        "samba-ad",
+                        "linux-test-base",
+                        "systemd-base",
+                        "interop-debs");
         for (String name : TestImages.names(repo)) {
             TestImages.Definition d = TestImages.definition(repo, name);
             assertThat(repo.resolve(d.dockerfile())).as(name + " Dockerfile").isRegularFile();

@@ -97,6 +97,7 @@ Dependabot (`.github/dependabot.yml`) proposes updates of the pinned GitHub Acti
 | `testing/samba-ad` | Samba AD domain controller image for the LDAP and Netlogon tests |
 | `testing/eapol-test` | wpa_supplicant's `eapol_test` image, with its SIM/USIM simulator, for the EAP interop tests (`EapolTestIT`, `AkaEapolIT`) |
 | `testing/radsec-client` | radsecproxy, `radclient` and `eapol_test` image for the RadSec and DTLS interop test (`RadsecproxyIT`) |
+| `testing/tacacs-client` | Ansible's `tacacs_plus` (Python) and a `gotacacs` program (Go) as independent TACACS+ clients, plain and over TLS, for `TacacsInteropIT` |
 | `server` | NIO UDP agent, cluster client agent, NAS registry, response cache, event keys |
 | `distribution` | `radiusward.jar`: `cluster-node`, `server`, `cluster-backup`, `cluster-restore`, `radclient`, `admin`, `probe`, `cluster-tool` |
 | `testing/test-harness` | `LocalCluster` (and its builder), `DevCluster`; `FakeNas` and `AccountingRequest` for tests that send accounting |

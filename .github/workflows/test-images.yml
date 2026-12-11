@@ -12,6 +12,7 @@ on:
     paths:
       - testing/eapol-test/**
       - testing/radsec-client/**
+      - testing/tacacs-client/**
       - testing/samba-ad/**
       - testing/interop-debs/**
       - testing/linux-tests/docker/Dockerfile.*-base

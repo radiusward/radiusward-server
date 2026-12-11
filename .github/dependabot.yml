@@ -30,6 +30,7 @@ updates:
       - "/testing/eapol-test"
       - "/testing/interop-debs"
       - "/testing/radsec-client"
+      - "/testing/tacacs-client"
       - "/testing/samba-ad"
     schedule:
       interval: weekly

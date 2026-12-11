@@ -67,6 +67,12 @@
             <scope>test</scope>
         </dependency>
         <dependency>
+            <!-- TacacsInteropIT: a whole radiusward with TACACS+ and its throwaway CA -->
+            <groupId>io.radiusward</groupId>
+            <artifactId>radiusward-embedded</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>io.radiusward</groupId>
             <artifactId>radiusward-server</artifactId>
             <type>test-jar</type>

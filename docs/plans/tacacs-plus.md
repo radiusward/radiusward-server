@@ -22,7 +22,7 @@ Each package is its own branch and pull request, with its tests and docs, merged
 | T6 | accounting through the cluster | ✅ |
 | T7 | export of TACACS+ records to the sinks: T7a the export ✅, T7b the load generator and `verify-export` ✅ | ✅ |
 | T8 | embedded radiusward and the JUnit extension | ✅ |
-| T9 | interop, fault injection, dashboards | |
+| T9 | interop, fault injection, dashboards: T9a interop ✅, T9b fault injection, T9c dashboards | |
 | T10 | deployment and documentation | |
 
 ## Preparation: RadSec performance (P1–P3)
@@ -254,6 +254,19 @@ T8 done (2026-12-11). As built:
 - A fault-injection scenario: the leader killed under TACACS+ accounting load, every acknowledged record in the
   replicated state and the export.
 - Dashboard panels and alert rules for the TACACS+ metrics, synced into the Helm chart.
+
+Split into three pull requests (decided 2026-12-11): T9a interop, T9b fault injection, T9c dashboards.
+
+T9a done (2026-12-11). As built:
+- `testing/tacacs-client`, a test image with two independent clients: Ansible's `tacacs_plus` 2.6 (Python) for plain
+  TACACS+, and a small program on `gotacacs` 0.5 (Go) for TACACS+ over TLS 1.3 and plain. Both print the answer's
+  status and arguments. Published like the other test images (`images.txt`, `test-images.yml`, Dependabot).
+- `TacacsInteropIT` in `testing/test-harness`: an embedded radiusward on every address with its throwaway CA, the
+  device's certificate copied into the container. PAP, CHAP and ASCII logins, authorization by the rules (a shell with
+  its `priv-lvl`, a permitted and a denied command), and START, STOP and WATCHDOG records committed by the cluster, a
+  duplicate kept once.
+- Found: `gotacacs` sends PAP with minor version 0, which RFC 8907 §5.4.2 forbids; radiusward answers ERROR as
+  designed (T4), so the Go client logs in with ASCII and the test checks the ERROR.
 
 ## T10 Deployment and documentation
 
