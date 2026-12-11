@@ -132,6 +132,39 @@ groups:
           summary: "EAP-AKA on RADIUS server {{ $labels.server }} gets no sequence numbers from the cluster"
           description: "capacity: raise service.sim.subscribers.max; unsupported: state version 8 is not active yet (a member runs an older release)."
 
+      # TACACS+ (ADR 0070)
+      - alert: RadiuswardTacacsAccountingRefused
+        expr: sum by (server, result) (rate(radiusward_server_tacacs_total{result=~"accounting_unsupported|accounting_export_lag|record_too_long"}[5m])) > 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "TACACS+ accounting records are answered with ERROR on RADIUS server {{ $labels.server }} ({{ $labels.result }})"
+          description: "Not kept, so missing from the audit trail until the devices send them again: accounting_unsupported, state version 10 is not active (a member runs an older release); accounting_export_lag, a required sink is over its max.lag (see RadiuswardExportBlocking); record_too_long, a device sends commands longer than 8 KiB."
+
+      - alert: RadiuswardTacacsTimeouts
+        expr: sum by (server) (rate(radiusward_server_tacacs_total{result="auth_timeouts"}[5m])) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "TACACS+ requests on RADIUS server {{ $labels.server }} are not answered within tacacs.auth.timeout"
+          description: Devices get ERROR and try their next server. Slow identity stores (radiusward_server_store_lookup_seconds) delay logins and authorizations; a cluster without a majority delays accounting records.
+
+      - alert: RadiuswardTacacsBrokenPackets
+        expr: sum by (server, transport, result) (rate(radiusward_server_tacacs_total{result=~"malformed|obfuscation_mismatch|bad_version"}[5m])) > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "A TACACS+ device sends packets RADIUS server {{ $labels.server }} cannot use ({{ $labels.result }}, {{ $labels.transport }})"
+          description: "malformed over plain TACACS+ is most often a device whose key differs from nas.<name>.tacacs.key; obfuscation_mismatch, a device that obfuscates over TLS or not over plain TACACS+; bad_version, a login with the wrong header minor version (RFC 8907 section 5.4.2), the RADIUS server's log names the device."
+
+      - alert: RadiuswardTacacsConnectionsRefused
+        expr: sum by (server, result) (rate(radiusward_server_tacacs_total{result=~"connections_refused|device_limit|handshake_pool_full"}[5m])) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "RADIUS server {{ $labels.server }} refuses TACACS+ connections ({{ $labels.result }})"
+          description: "connections_refused: raise tacacs.connections; device_limit: a device opens more than tacacs.connections.per.device (single-connection mode on the device helps); handshake_pool_full: raise tacacs.handshake.threads."
+
       # cluster backup (ADR 0065)
       - alert: RadiuswardBackupNotBackingUp
         expr: max(radiusward_backup_state{state="backing_up"}) == 0

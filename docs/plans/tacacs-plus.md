@@ -3,7 +3,7 @@
 Design: [ADR 0070](../adr/0070-tacacs-plus.md). Protocol: [RFC 8907](https://www.rfc-editor.org/rfc/rfc8907); over TLS 1.3:
 [RFC 9887](https://www.rfc-editor.org/rfc/rfc9887).
 
-Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 (the codec), T3 (the agent), T4 (authentication), T5 (command authorization), T6 (accounting through the cluster) and T7 (the export, its load generator and check) and T8 (embedded and JUnit) done, T9 next. Decisions: all three services (D1), a users-file-style rules file
+Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 (the codec), T3 (the agent), T4 (authentication), T5 (command authorization), T6 (accounting through the cluster) and T7 (the export, its load generator and check), T8 (embedded and JUnit) and T9 (interop, fault injection, dashboards) done, T10 next. Decisions: all three services (D1), a users-file-style rules file
 (D2), TLS 1.3 from the start with plain TACACS+ opt-in per device (D3), before the generic JDBC sink (D4), accounting
 as events (D5), devices in the NAS registry (D6).
 
@@ -22,7 +22,7 @@ Each package is its own branch and pull request, with its tests and docs, merged
 | T6 | accounting through the cluster | ✅ |
 | T7 | export of TACACS+ records to the sinks: T7a the export ✅, T7b the load generator and `verify-export` ✅ | ✅ |
 | T8 | embedded radiusward and the JUnit extension | ✅ |
-| T9 | interop, fault injection, dashboards: T9a interop ✅, T9b fault injection ✅, T9c dashboards | |
+| T9 | interop, fault injection, dashboards: T9a interop ✅, T9b fault injection ✅, T9c dashboards ✅ | ✅ |
 | T10 | deployment and documentation | |
 
 ## Preparation: RadSec performance (P1–P3)
@@ -284,6 +284,17 @@ T9b done (2026-12-11). As built:
 - Fixed with it: the harness tests waited for the load through its ack log, which is buffered and only complete at the
   end, so their faults came after the load. They wait on `TacacsLoad.acknowledgedSoFar()` now and assert that the
   load is still running when the fault comes.
+
+T9c done (2026-12-11). As built:
+- A sixth dashboard, **radiusward · TACACS+** (`radiusward-tacacs.json`, the shared variables and links):
+  connections by transport and open connections, refused connections, broken packets, logins and those not decided
+  (with stale replies), authorizations and the denied share, accounting records committed, duplicates and refused,
+  the TACACS+ certificate's expiry and reloads. Every query checked against Prometheus.
+- Four alert rules: `RadiuswardTacacsAccountingRefused` (critical: records not kept), `RadiuswardTacacsTimeouts`,
+  `RadiuswardTacacsBrokenPackets` (a wrong key, the wrong transport or minor version) and
+  `RadiuswardTacacsConnectionsRefused`; `promtool` checks them. The certificate is covered by
+  `RadiuswardCertificateExpiring` (`use="tacacs"`) already.
+- Synced into the Helm chart; `MonitoringConfigTest` requires every TACACS+ metric family on a dashboard.
 
 ## T10 Deployment and documentation
 

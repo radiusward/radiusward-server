@@ -112,6 +112,13 @@ class MonitoringConfigTest {
                         "radiusward_server_store_lookup_seconds",
                         "radiusward_server_sim_sqn_requests_total",
                         "radiusward_tls_certificate_expiry_timestamp_seconds");
+        assertThat(used)
+                .as("the TACACS+ metrics are on a dashboard (ADR 0070)")
+                .contains(
+                        "radiusward_server_tacacs_total",
+                        "radiusward_server_tacacs_connections",
+                        "radiusward_server_tacacs_replies_stale_total",
+                        "radiusward_server_tacacs_tls_reloads_total");
     }
 
     @Test
@@ -183,6 +190,7 @@ class MonitoringConfigTest {
                         "radiusward-accounting",
                         "radiusward-auth",
                         "radiusward-transports",
+                        "radiusward-tacacs",
                         "radiusward-resources");
     }
 }

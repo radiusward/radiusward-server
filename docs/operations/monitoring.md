@@ -14,7 +14,7 @@ docker compose -f deploy/compose/compose.yaml run --rm tools load --server serve
 
 ## Dashboards
 
-`deploy/monitoring/grafana/dashboards` holds five Grafana dashboards that link to each other and share the variables
+`deploy/monitoring/grafana/dashboards` holds six Grafana dashboards that link to each other and share the variables
 data source, namespace (Kubernetes), member and server:
 
 | Dashboard | Shows |
@@ -23,6 +23,7 @@ data source, namespace (Kubernetes), member and server:
 | **accounting and cluster** | events, RADIUS server packets, pending commits, problems, sessions, leader and elections, snapshots, state version, log on disk and purge floor, export lag, rows, batches, errors and the exporting member |
 | **authentication** | Access-Requests by result, drops, reject causes, workers in flight, EAP outcomes and success ratio by method, TLS resumptions, certificate expiry, identity store look-ups and latency (p50/p95/p99), verifiers, Simultaneous-Use, SIM sequence numbers, CoA, authentication log |
 | **transports and proxying** | RadSec, DTLS and TCP, dynamic NAS entries, proxied requests and home servers alive, inner-tunnel proxying, CoA relay |
+| **TACACS+** | device administration ([ADR 0070](../adr/0070-tacacs-plus.md)): connections by transport, refused connections, broken packets (a wrong key, a wrong minor version), logins and those not decided, authorizations and the denied share, accounting records committed, duplicates and refused, the TACACS+ certificate's expiry and reloads |
 | **resources** | heap, direct memory, GC, threads, uptime, dropped log messages; on Kubernetes container memory against the limit and CPU throttling (cAdvisor, kube-state-metrics) |
 
 On Kubernetes the Helm chart ships the same dashboards and alerts as ConfigMaps for the Grafana sidecar and a
@@ -167,6 +168,10 @@ Every decision, not only traced ones, can also be kept: `auth.log.dir` and/or `a
 | `RadiuswardHomeServerDown` | a home server marked dead for 2 min | warning |
 | `RadiuswardCertificateExpiring` | a RADIUS server's server certificate expires within 14 days | warning |
 | `RadiuswardSimSequenceNumbersUnavailable` | EAP-AKA gets no sequence numbers from the cluster for 5 min | critical |
+| `RadiuswardTacacsAccountingRefused` | TACACS+ accounting records answered with ERROR and not kept for 5 min: state version 10 not active, a required sink over its lag, or commands over 8 KiB | critical |
+| `RadiuswardTacacsTimeouts` | TACACS+ logins, authorizations or accounting records not answered within `tacacs.auth.timeout` for 5 min | warning |
+| `RadiuswardTacacsBrokenPackets` | a TACACS+ device's packets cannot be used for 10 min: a wrong key, obfuscation over the wrong transport, or the wrong minor version | warning |
+| `RadiuswardTacacsConnectionsRefused` | TACACS+ connections refused for 5 min: `tacacs.connections`, the per-device limit or the handshake threads | warning |
 | `RadiuswardBackupNotBackingUp` | the [backup](backup.md) has not recorded the live log for 15 min | warning |
 | `RadiuswardBackupBehind` | the backup more than 64 MiB of log behind the members for 10 min | warning |
 | `RadiuswardBackupSnapshotOld` | the backup's newest snapshot older than 3 h | warning |
