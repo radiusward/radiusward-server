@@ -111,7 +111,8 @@ class BuilderTest {
     void theThrowawayCaSignsTheServerAndClientCertificates(@org.junit.jupiter.api.io.TempDir Path dir)
             throws Exception {
         ThrowawayPki pki = ThrowawayPki.create(dir);
-        assertThat(pki.settings()).containsKeys("auth.eap.tls.certificate", "auth.eap.tls.key", "auth.eap.tls.ca");
+        assertThat(pki.settings("auth.eap.tls."))
+                .containsKeys("auth.eap.tls.certificate", "auth.eap.tls.key", "auth.eap.tls.ca");
         String chain = java.nio.file.Files.readString(dir.resolve("server.pem"));
         assertThat(chain.split("-----BEGIN CERTIFICATE-----", -1))
                 .as("the chain: the server's certificate, then the CA's")
@@ -122,6 +123,32 @@ class BuilderTest {
         assertThat(laptop.certificate().getSubjectX500Principal().getName()).isEqualTo("CN=laptop-1");
         assertThat(laptop.certificate().getExtendedKeyUsage()).containsExactly("1.3.6.1.5.5.7.3.2");
         assertThat(pki.ca().getBasicConstraints()).as("a CA").isGreaterThanOrEqualTo(0);
+    }
+
+    @Test
+    void tacacsForEveryNasEntryWithItsSecretAsTheKey() {
+        Map<String, String> v = EmbeddedRadiusward.builder()
+                .client("core-sw-1", "10.0.0.1", "s1")
+                .client("lab", "10.0.1.0/24", "s2")
+                .tacacsRules("alice priv-lvl=15 commands=all")
+                .enablePassword(15, "topsecret")
+                .setting("nas.lab.tacacs.key", "own-key")
+                .values(DIR, 23_000);
+        assertThat(v)
+                .containsEntry("tacacs.enabled", "true")
+                .containsEntry("tacacs.plain.port", "0")
+                .containsEntry("tacacs.tls.port", "0")
+                .containsEntry("nas.core-sw-1.tacacs", "true")
+                .containsEntry("nas.core-sw-1.tacacs.key", "s1")
+                .containsEntry("nas.lab.tacacs.key", "own-key")
+                .containsEntry("tacacs.rules", DIR.resolve("tacacs.rules").toString());
+        assertThat(EmbeddedRadiusward.builder().values(DIR, 23_000)).doesNotContainKey("tacacs.enabled");
+        assertThat(EmbeddedRadiusward.builder().tacacs().values(DIR, 23_000))
+                .containsEntry(
+                        "nas." + EmbeddedRadiusward.DEFAULT_NAS + ".tacacs.key", EmbeddedRadiusward.DEFAULT_SECRET)
+                .doesNotContainKey("tacacs.rules");
+        assertThatThrownBy(() -> EmbeddedRadiusward.builder().enablePassword(16, "x"))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

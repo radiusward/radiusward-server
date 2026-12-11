@@ -13,7 +13,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
 /**
- * The embedded server's own sink: keeps the committed events for {@link EmbeddedRadiusward#accounting()} and hands
+ * The embedded server's own sink: keeps the committed events (and TACACS+ records) for {@link EmbeddedRadiusward#accounting()} and hands
  * them to the {@code onAccounting} listeners. Its position lives in memory, so a paused and resumed member does not
  * deliver an event twice.
  */
@@ -23,6 +23,7 @@ final class RecordingSink implements AccountingSink {
     static final String TYPE = "embedded-recording";
 
     private final List<ExportEvent> events = new CopyOnWriteArrayList<>();
+    private final List<io.radiusward.export.TacacsRecord> tacacs = new CopyOnWriteArrayList<>();
     private final List<Consumer<ExportEvent>> listeners = new CopyOnWriteArrayList<>();
     private volatile long position = -1;
 
@@ -36,6 +37,14 @@ final class RecordingSink implements AccountingSink {
 
     int size() {
         return events.size();
+    }
+
+    List<io.radiusward.export.TacacsRecord> tacacs() {
+        return List.copyOf(tacacs);
+    }
+
+    int tacacsSize() {
+        return tacacs.size();
     }
 
     @Override
@@ -60,6 +69,7 @@ final class RecordingSink implements AccountingSink {
             events.add(e);
             listeners.forEach(l -> l.accept(e));
         }
+        tacacs.addAll(batch.tacacs());
         position = batch.toPosition();
     }
 

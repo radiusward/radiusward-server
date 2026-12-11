@@ -15,7 +15,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 /**
  * Runs the test class against an embedded radiusward ({@code radiusward-embedded}): started before the tests, closed
  * after them (also after a failure), and given to the test methods as parameters: {@code EmbeddedRadiusward}, a {@code
- * RadiusClient} of the Access-Request port, a {@code @Accounting RadiusClient} of the Accounting-Request port.
+ * RadiusClient} of the Access-Request port, a {@code @Accounting RadiusClient} of the Accounting-Request port, and
+ * with {@link #tacacs()} a {@code TacacsClient} of the plain TACACS+ port.
  *
  * <pre>{@code
  * @Radiusward(users = "alice:secret")
@@ -44,6 +45,15 @@ public @interface Radiusward {
 
     /** EAP methods to offer, e.g. {@code {"peap", "tls"}}; a TLS-based one gets the throwaway CA. */
     String[] eap() default {};
+
+    /**
+     * TACACS+ for device administration (ADR 0070): a {@code TacacsClient} parameter is then a device's plain
+     * TACACS+ client with the NAS entry's key. Turned on by {@link #tacacsRules} too.
+     */
+    boolean tacacs() default false;
+
+    /** TACACS+ command authorization rules, the lines of a rules file, e.g. {@code "alice priv-lvl=15 commands=all"}. */
+    String[] tacacsRules() default {};
 
     /** Cluster members: 1, 3, 5 or 7. */
     int members() default 1;

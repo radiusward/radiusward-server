@@ -26,6 +26,9 @@ import java.util.Optional;
  */
 final class EmbeddedSettings {
 
+    /** The file {@code tacacsRules(...)} writes into the embedded server's directory. */
+    static final String TACACS_RULES = "tacacs.rules";
+
     private EmbeddedSettings() {}
 
     /** The embedded defaults, then what the builder's methods say, then its {@code setting(...)}s. */
@@ -73,6 +76,23 @@ final class EmbeddedSettings {
             v.put("auth.eap.methods", String.join(", ", b.eap));
             if (b.eap.contains("teap")) {
                 v.put("auth.eap.teap.inner", "mschapv2, gtc, basic");
+            }
+        }
+        if (b.tacacs) {
+            v.put("tacacs.enabled", "true");
+            v.put("tacacs.plain.port", "0");
+            v.put("tacacs.tls.port", "0");
+            Map<String, String> secrets = new LinkedHashMap<>();
+            if (b.nas.isEmpty()) {
+                secrets.put(EmbeddedRadiusward.DEFAULT_NAS, EmbeddedRadiusward.DEFAULT_SECRET);
+            }
+            b.nas.forEach((name, entry) -> secrets.put(name, entry[1]));
+            secrets.forEach((name, secret) -> {
+                v.put("nas." + name + ".tacacs", "true"); // over TLS with any certificate of the CA
+                v.put("nas." + name + ".tacacs.key", secret); // plain, from its address
+            });
+            if (!b.tacacsRules.isEmpty()) {
+                v.put("tacacs.rules", dir.resolve(TACACS_RULES).toString());
             }
         }
         v.putAll(b.generated);

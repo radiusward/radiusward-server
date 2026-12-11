@@ -60,6 +60,7 @@ try (EmbeddedRadiusward radius = EmbeddedRadiusward.builder()
 | `members(n)`, `radiusServers(n)` | a cluster of 3 (or 5, 7) members and several RADIUS servers, each with its own ports; even numbers of members are refused |
 | `eap(methods...)` | EAP methods to offer (`peap`, `ttls`, `teap`, `tls`, `pwd`, `sim`, `aka`, `aka-prime`, `md5`); with a TLS-based one and no certificate of your own, a throwaway CA signs the server's certificate |
 | `simUser(imsi, ki, opc, replyItems...)` | a SIM subscriber for EAP-SIM, EAP-AKA and EAP-AKA′; sequence numbers from the cluster |
+| `tacacs()`, `tacacsRules(lines...)`, `enablePassword(level, password)` | TACACS+ for device administration on free ports, plain and over TLS (the throwaway CA); every NAS entry may connect, plain with its RADIUS secret as the key; command authorization by the rules given ([below](#tacacs)) |
 | `coaPort(port)` | where the NAS entries listen for CoA and Disconnect-Requests (e.g. a `CoaListener`) |
 | `setting(key, value)` | any key of [configuration.md](../docs/configuration.md); it overrides the methods above. Unknown keys are ignored, as in a configuration file. A built-in sink (file, PostgreSQL, RADIUS forwarding) comes with `setting("export.sinks", "<name>")` and its `sink.<name>.*` keys; the embedded server always keeps its own sink, the one behind `accounting()` |
 
@@ -79,6 +80,8 @@ and friends, E3), so a class written for a test runs unchanged as a plug-in. The
 | `stopServer(i)`, `startServer(i)` | a RADIUS server goes away and comes back on the same ports |
 | `ca()`, `clientCertificate(name)` | the throwaway CA for `EapLogin.trust(...)`, and EAP-TLS client certificates it signs |
 | `coa(user, items...)`, `disconnect(user)` | CoA and Disconnect-Requests to the NAS of each of the user's active sessions, through the server's CoA path; the NAS's answers as `CoaResult` |
+| `tacacsPort()`, `tacacsTlsPort()`, `tacacsClient()`, `tacacsTlsClient(device)` | the TACACS+ ports, and a device's `TacacsClient` of either (over TLS with a certificate of the throwaway CA) |
+| `tacacsAccounting()`, `awaitTacacsAccounting(n)` | the committed TACACS+ accounting records, as every sink gets them |
 | `pauseCluster()`, `resumeCluster()` | stops and restarts every member: no Accounting-Response meanwhile, the NAS has to resend; what it resends is applied once |
 | `server()`, `member()`, `config()` | the RADIUS server, the member and the settings, for everything else |
 
@@ -101,6 +104,34 @@ try (EmbeddedRadiusward radius = EmbeddedRadiusward.builder()
 The throwaway CA, the server's certificate and its key are PEM files in the directory, valid for a day, set as
 `auth.eap.tls.certificate`, `.key` and `.ca`; a certificate of your own in those settings replaces them. It uses
 Bouncy Castle (`bcpkix`), which `radiusward-embedded` depends on; the server itself does not.
+
+## TACACS+
+
+Device administration ([ADR 0070](../docs/adr/0070-tacacs-plus.md)) as a network device does it: logins with the users
+above, `enable`, command authorization by the rules given in code (the lines of a rules file, see
+[configuration.md](../docs/configuration.md)), and accounting committed by the cluster.
+
+```java
+try (EmbeddedRadiusward radius = EmbeddedRadiusward.builder()
+                .user("alice", "arctangent")
+                .enablePassword(15, "topsecret")
+                .tacacsRules(
+                        "commands show-only",
+                        "    permit  show .*",
+                        "alice  priv-lvl=1  commands=show-only")
+                .start();
+        TacacsClient device = radius.tacacsClient();                  // plain, the NAS entry's secret as the key
+        TacacsClient overTls = radius.tacacsTlsClient("core-sw-1")) { // a certificate of the throwaway CA
+    device.pap("alice", "arctangent");                                   // PASS
+    device.enable("alice", 15, "topsecret");                             // PASS
+    device.authorize("alice", "service=shell", "cmd=show", "cmd-arg=version");   // PASS_ADD
+    overTls.account(Tacacs.ACCT_FLAG_START, "alice", "task_id=1", "service=shell");   // SUCCESS after the commit
+    radius.awaitTacacsAccounting(1);                                     // the committed TacacsRecord
+}
+```
+
+The users above have no groups: name the users in the rules. Without `tacacsRules`, authorization requests are
+answered with ERROR, as by a server without a rules file.
 
 ## Defaults
 
