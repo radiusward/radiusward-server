@@ -3,7 +3,7 @@
 Design: [ADR 0070](../adr/0070-tacacs-plus.md). Protocol: [RFC 8907](https://www.rfc-editor.org/rfc/rfc8907); over TLS 1.3:
 [RFC 9887](https://www.rfc-editor.org/rfc/rfc9887).
 
-Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 (the codec), T3 (the agent), T4 (authentication), T5 (command authorization), T6 (accounting through the cluster) and T7 (the export, its load generator and check), T8 (embedded and JUnit) and T9 (interop, fault injection, dashboards) done, T10 next. Decisions: all three services (D1), a users-file-style rules file
+Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 (the codec), T3 (the agent), T4 (authentication), T5 (command authorization), T6 (accounting through the cluster) and T7 (the export, its load generator and check), T8 (embedded and JUnit) T9 (interop, fault injection, dashboards) and T10 (deployment and documentation) done: TACACS+ is complete, but for the website's pages. Decisions: all three services (D1), a users-file-style rules file
 (D2), TLS 1.3 from the start with plain TACACS+ opt-in per device (D3), before the generic JDBC sink (D4), accounting
 as events (D5), devices in the NAS registry (D6).
 
@@ -23,7 +23,7 @@ Each package is its own branch and pull request, with its tests and docs, merged
 | T7 | export of TACACS+ records to the sinks: T7a the export ✅, T7b the load generator and `verify-export` ✅ | ✅ |
 | T8 | embedded radiusward and the JUnit extension | ✅ |
 | T9 | interop, fault injection, dashboards: T9a interop ✅, T9b fault injection ✅, T9c dashboards ✅ | ✅ |
-| T10 | deployment and documentation | |
+| T10 | deployment and documentation | ✅ (the website after this) |
 
 ## Preparation: RadSec performance (P1–P3)
 
@@ -302,3 +302,17 @@ T9c done (2026-12-11). As built:
   units.
 - `docs/tacacs.md` for operators: devices, TLS, the rules file, accounting, security of plain TACACS+.
 - The README, the roadmap and the website's TACACS+ pages.
+
+T10 done (2026-12-11), the website's pages to follow in their own repository. As built:
+- Ports (decided 2026-12-11): unprivileged ones inside containers, the well-known ones outside. The Helm chart's
+  containers listen on 3300 and 4949 and each RADIUS server's Service publishes 300 and 49; Compose publishes 49
+  (server-a) and 1049 (server-b) to 4949; on bare metal a systemd drop-in grants `CAP_NET_BIND_SERVICE` only.
+- Helm chart: `server.tacacs.*` (TLS Secret, ports, the rules in a ConfigMap of their own so a change is reloaded
+  without a restart), NAS entries' `tacacs`, `tacacsIdentity`, `tacacsKey`/`tacacsKeyExistingSecret`, the network
+  policy and the schema; `ci/all-on-values.yaml` renders it in CI (kubeconform).
+- `compose.tacacs.yaml` with `config/tacacs.properties` and `config/tacacs.rules`: tried with a login, a refused
+  login, a shell and a command permitted and refused, and a record that reached PostgreSQL.
+- `deploy/systemd/radiusward-server.service.d/tacacs.conf`; `SystemdFailoverIT` installs it and logs in on port 49
+  with Linux's limit of 1024 kept in the container, so only the capability opens it.
+- `docs/tacacs.md` for operators; the README, the roadmap, CONTRIBUTING, the configuration reference and the
+  Kubernetes, Docker and bare-metal guides; ADR 0070 marked implemented.

@@ -27,6 +27,15 @@ data:
     {{- with $n.id }}
     nas.{{ $n.name }}.id={{ . }}
     {{- end }}
+    {{- if $n.tacacs }}
+    nas.{{ $n.name }}.tacacs=true
+    {{- with $n.tacacsIdentity }}
+    nas.{{ $n.name }}.tacacs.identity={{ . }}
+    {{- end }}
+    {{- end }}
+    {{- if or $n.tacacsKey $n.tacacsKeyExistingSecret }}
+    nas.{{ $n.name }}.tacacs.key=${env:RW_NAS_{{ $i }}_TACACS_KEY}
+    {{- end }}
     {{- end }}
     {{- if $g.auth.enabled }}
     {{- if not $g.auth.stores }}{{ fail "server.auth.enabled needs at least one server.auth.stores entry" }}{{ end }}
@@ -72,6 +81,19 @@ data:
     radsec.certificate=/etc/radiusward/tls/radsec/tls.crt
     radsec.key=/etc/radiusward/tls/radsec/tls.key
     radsec.ca=/etc/radiusward/tls/radsec/ca.crt
+    {{- end }}
+    {{- if $g.tacacs.enabled }}
+    tacacs.enabled=true
+    tacacs.tls.port={{ $g.tacacs.tls.containerPort }}
+    tacacs.plain.port={{ $g.tacacs.plain.containerPort }}
+    {{- if $g.tacacs.tls.existingSecret }}
+    tacacs.tls.certificate=/etc/radiusward/tls/tacacs/tls.crt
+    tacacs.tls.key=/etc/radiusward/tls/tacacs/tls.key
+    tacacs.tls.ca=/etc/radiusward/tls/tacacs/ca.crt
+    {{- end }}
+    {{- if or $g.tacacs.rules $g.tacacs.existingRulesConfigMap }}
+    tacacs.rules=/etc/radiusward/tacacs/tacacs.rules
+    {{- end }}
     {{- end }}
     {{- range $k, $v := $g.config }}
     {{ $k }}={{ $v }}

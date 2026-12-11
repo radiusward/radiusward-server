@@ -5,7 +5,8 @@ rules every change follows. Background and decisions: [docs/architecture.md](doc
 [docs/accounting-contract.md](docs/accounting-contract.md), [docs/adr](docs/adr).
 
 Current state: Phases 0–3, **Phase 4** (Helm chart, systemd, seeding and backup, nightly Kubernetes tests) and
-**Phase 5** (authentication, EAP, RadSec, DTLS, CoA/Disconnect, proxying) are done. Phase 3b (more sinks) follows —
+**Phase 5** (authentication, EAP, RadSec, DTLS, CoA/Disconnect, proxying) and **TACACS+** ([docs/tacacs.md](docs/tacacs.md)) are
+done. Phase 3b (more sinks) follows —
 see the [roadmap](docs/plans/roadmap.md). The Linux fault-injection tests (`-Plinux`) run nightly in CI.
 
 ## Setup

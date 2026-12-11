@@ -1,6 +1,7 @@
 # ADR 0070: TACACS+ for device administration
 
-Status: Accepted (2026-12-06), with decisions D1–D6 below. Plan: [plans/tacacs-plus.md](../plans/tacacs-plus.md).
+Status: Accepted (2026-12-06), with decisions D1–D6 below; implemented (2026-12-11). Plan:
+[plans/tacacs-plus.md](../plans/tacacs-plus.md); for operators: [tacacs.md](../tacacs.md).
 
 ## Context
 Network teams run two AAA protocols. RADIUS lets users and devices onto the network; TACACS+ ([RFC 8907](https://www.rfc-editor.org/rfc/rfc8907))

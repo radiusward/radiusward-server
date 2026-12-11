@@ -81,7 +81,12 @@
               "existingSecret": {"type": "string"},
               "existingSecretKey": {"type": "string"},
               "vendor": {"type": "string"},
-              "id": {"type": "integer"}
+              "id": {"type": "integer"},
+              "tacacs": {"type": "boolean"},
+              "tacacsIdentity": {"type": "string"},
+              "tacacsKey": {"type": "string"},
+              "tacacsKeyExistingSecret": {"type": "string"},
+              "tacacsKeyExistingSecretKey": {"type": "string"}
             }
           }
         },
@@ -102,6 +107,29 @@
                 }
               }
             }
+          }
+        },
+        "tacacs": {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "tls": {
+              "type": "object",
+              "properties": {
+                "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                "containerPort": {"type": "integer", "minimum": 1024, "maximum": 65535},
+                "existingSecret": {"type": "string"}
+              }
+            },
+            "plain": {
+              "type": "object",
+              "properties": {
+                "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                "containerPort": {"type": "integer", "minimum": 1024, "maximum": 65535}
+              }
+            },
+            "rules": {"type": "string"},
+            "existingRulesConfigMap": {"type": "string"}
           }
         },
         "config": {"type": "object"}

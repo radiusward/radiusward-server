@@ -65,11 +65,12 @@ members' configuration rolls the members.
 | `node.zoneSpread` | `false` | also spread members over zones |
 | `node.export.postgres.*` | off | the PostgreSQL sink; password from `existingSecret` or `password` |
 | `node.export.kafka.*` | off | the Kafka sink, a plug-in copied in by an init container ([below](#kafka-export)) |
-| `server.nas[]` | — | `name`, `address` (address or CIDR), `secret` or `existingSecret`/`existingSecretKey`, `vendor`, `id` |
+| `server.nas[]` | — | `name`, `address` (address or CIDR), `secret` or `existingSecret`/`existingSecretKey`, `vendor`, `id`; for TACACS+ `tacacs`, `tacacsIdentity`, `tacacsKey` or `tacacsKeyExistingSecret`/`tacacsKeyExistingSecretKey` |
 | `server.auth.stores[]` | — | `file` (`users` or a Secret with the users file), `sql` (`url`, `user`, password Secret); `chap`, `mschap` |
 | `server.auth.eap.methods`, `.tls.existingSecret` | — | EAP methods and the server certificate Secret (`tls.crt`, `tls.key`, `ca.crt`) |
 | `server.radsec.enabled`, `.existingSecret` | off | RadSec on 2083/tcp with that certificate Secret |
 | `server.coa.enabled` | off | CoA and Disconnect (3799/udp) |
+| `server.tacacs.enabled`, `.tls.existingSecret`, `.rules` | off | TACACS+ ([tacacs.md](../tacacs.md)): the Services publish 300/tcp (TLS, with that certificate Secret) and 49/tcp (plain, when a NAS entry has a key) to the container's 3300 and 4949, so no capability is needed; the rules in a ConfigMap of their own, reloaded without a restart. NAS entries add `tacacs`, `tacacsIdentity`, `tacacsKey` or `tacacsKeyExistingSecret` |
 | `server.service.type` / `.perServer` | `LoadBalancer` / — | per-server Service type; fixed addresses per pod index (`loadBalancerIP`, annotations) |
 | `server.minReadySeconds` | `10` | a restarted RADIUS server serves this long before the next one restarts |
 | `metrics.*` | annotations on | `prometheus.io/*` annotations; PodMonitor, PrometheusRule and dashboards for the Prometheus Operator and Grafana sidecar |

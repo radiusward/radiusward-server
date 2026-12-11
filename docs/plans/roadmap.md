@@ -10,8 +10,8 @@
 | **4** | Helm chart (StatefulSet, PDB, anti-affinity, UDP LB with source IP preservation), systemd units, observability dashboards, chaos and load tests, ClusterBackup / DR runbooks | Kubernetes, bare metal | ✅ done ([plan + report](phase-4.md#phase-4-report)) |
 | **5** | Authentication and authorization (identity stores, Active Directory, EAP-TLS/PEAP/TTLS/TEAP/pwd), Simultaneous-Use through the cluster, RadSec, DTLS, CoA/Disconnect, proxying with accounting forwarded to home servers (`radius` sink); EAP-SIM/AKA/AKA′ with local SIM keys | local, Docker | ✅ done: 5.1–5.36 ([plan](phase-5-auth.md)), 5.37–5.41 ([SIM/AKA plan](eap-sim-aka.md)) |
 | **E** | radiusward as a library for development and tests: `radiusward-embedded` (one member, one RADIUS server in the developer's JVM), JUnit 5 extension, test client, BOM; every module on Maven Central under `io.radiusward` | GitHub Packages, then Maven Central | ✅ E1–E6 done: `0.1.0` published 2026-11-30 ([plan](embedded.md), [ADR 0068](../adr/0068-embedded-radiusward-and-maven-central.md)); E7, Maven Central, waits for the domain, a Central Portal account and a signing key |
-| **T** | TACACS+ for device administration: authentication, command authorization, accounting through the cluster; over TLS 1.3 | local, Docker, Kubernetes | next: designed and decided ([plan](tacacs-plus.md), [ADR 0070](../adr/0070-tacacs-plus.md)) |
-| **H** | An HTTP identity store and credential verifier: a fixed JSON contract with every request attribute, vendor-specific ones included, and reply items for any attribute, so services that are not Java plug-ins decide who connects | local, Docker | accepted: [ADR 0073](../adr/0073-http-identity-store.md), steps H1–H7; after TACACS+ |
+| **T** | TACACS+ for device administration: authentication, command authorization, accounting through the cluster; over TLS 1.3 | local, Docker, Kubernetes | ✅ done ([plan](tacacs-plus.md), [ADR 0070](../adr/0070-tacacs-plus.md), [operators' guide](../tacacs.md)) |
+| **H** | An HTTP identity store and credential verifier: a fixed JSON contract with every request attribute, vendor-specific ones included, and reply items for any attribute, so services that are not Java plug-ins decide who connects | local, Docker | accepted: [ADR 0073](../adr/0073-http-identity-store.md), steps H1–H7; next |
 
 **Releases:** `0.1.0-rc.1` (2026-11-11), `0.1.0-rc.2` (2026-11-20), `0.1.0` (2026-11-30), `0.2.0` (2026-12-05, the
 Kafka sink), `0.3.0` (2026-12-08, the bounded sweep and less allocation in the RADIUS servers, EAP and the exporter), `0.4.0`
@@ -26,7 +26,7 @@ and developers at [radiusward.com](https://radiusward.com/docs/).
 
 State-machine versions are gated since 2026-11-09 ([ADR 0005](../adr/0005-log-determinism-versioning.md)): version 5 is
 the baseline of the first release; every later rule change gets a new version and `atLeast(n)`, activated by the
-cluster once all members run it. Version 8 is current.
+cluster once all members run it. Version 10 is current (TACACS+ accounting and the export-lag guard).
 
 ## Sinks
 

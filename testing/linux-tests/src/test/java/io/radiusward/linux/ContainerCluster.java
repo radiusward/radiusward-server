@@ -493,8 +493,14 @@ final class ContainerCluster implements AutoCloseable {
                 + "NAS_SECRET=" + SECRET + "\n");
         options.serverEnv()
                 .forEach((k, v) -> env.append(k).append('=').append(v).append('\n'));
-        return systemdContainer(ip, "server-" + (char) ('a' + index), options.serverMemoryMib(), 128)
-                .withCopyToContainer(config("server.properties"), "/etc/radiusward/server.properties")
+        GenericContainer<?> c = systemdContainer(ip, "server-" + (char) ('a' + index), options.serverMemoryMib(), 128);
+        if (options.serverEnv().containsKey("RADIUSWARD_TACACS_ENABLED")) {
+            // Linux's own limit, not Docker's default 0: only the unit's drop-in (CAP_NET_BIND_SERVICE) can open port
+            // 49
+            c.withCreateContainerCmdModifier(
+                    cmd -> cmd.getHostConfig().withSysctls(Map.of("net.ipv4.ip_unprivileged_port_start", "1024")));
+        }
+        return c.withCopyToContainer(config("server.properties"), "/etc/radiusward/server.properties")
                 .withCopyToContainer(config("nas-clients.properties"), "/etc/radiusward/nas-clients.properties")
                 .withCopyToContainer(config("users"), "/etc/radiusward/users")
                 .withCopyToContainer(Transferable.of(env.toString()), "/etc/radiusward/radiusward.env");

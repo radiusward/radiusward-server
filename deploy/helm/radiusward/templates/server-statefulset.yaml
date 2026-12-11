@@ -63,6 +63,13 @@ spec:
                 secretKeyRef:
                   name: {{ $n.existingSecret | default (include "radiusward.secretName" $) }}
                   key: {{ ternary ($n.existingSecretKey | default "secret") (printf "nas-%d" $i) (not (empty $n.existingSecret)) }}
+            {{- if or $n.tacacsKey $n.tacacsKeyExistingSecret }}
+            - name: RW_NAS_{{ $i }}_TACACS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $n.tacacsKeyExistingSecret | default (include "radiusward.secretName" $) }}
+                  key: {{ ternary ($n.tacacsKeyExistingSecretKey | default "tacacs-key") (printf "nas-%d-tacacs-key" $i) (not (empty $n.tacacsKeyExistingSecret)) }}
+            {{- end }}
             {{- end }}
             {{- range $s := $g.auth.stores }}
             {{- if and (eq $s.type "sql") (or $s.password $s.existingSecret) }}
@@ -82,6 +89,14 @@ spec:
             {{- end }}
             {{- if $g.radsec.enabled }}
             - {name: radsec, containerPort: {{ $g.radsec.port }}, protocol: TCP}
+            {{- end }}
+            {{- if $g.tacacs.enabled }}
+            {{- if $g.tacacs.tls.existingSecret }}
+            - {name: tacacs-tls, containerPort: {{ $g.tacacs.tls.containerPort }}, protocol: TCP}
+            {{- end }}
+            {{- if include "radiusward.tacacsPlain" $g }}
+            - {name: tacacs-plain, containerPort: {{ $g.tacacs.plain.containerPort }}, protocol: TCP}
+            {{- end }}
             {{- end }}
             - {name: management, containerPort: 9090, protocol: TCP}
           resources: {{- include "radiusward.serverResources" . | nindent 12 }}
@@ -109,6 +124,12 @@ spec:
             {{- if $g.radsec.enabled }}
             - {name: radsec-tls, mountPath: /etc/radiusward/tls/radsec, readOnly: true}
             {{- end }}
+            {{- if and $g.tacacs.enabled $g.tacacs.tls.existingSecret }}
+            - {name: tacacs-tls, mountPath: /etc/radiusward/tls/tacacs, readOnly: true}
+            {{- end }}
+            {{- if and $g.tacacs.enabled (or $g.tacacs.rules $g.tacacs.existingRulesConfigMap) }}
+            - {name: tacacs-rules, mountPath: /etc/radiusward/tacacs, readOnly: true}
+            {{- end }}
       volumes:
         - name: config
           configMap: {name: {{ $fn }}-server}
@@ -135,4 +156,14 @@ spec:
         {{- if $g.radsec.enabled }}
         - name: radsec-tls
           secret: {secretName: {{ required "server.radsec.existingSecret is required with radsec" $g.radsec.existingSecret }}}
+        {{- end }}
+        {{- if and $g.tacacs.enabled $g.tacacs.tls.existingSecret }}
+        - name: tacacs-tls
+          secret: {secretName: {{ $g.tacacs.tls.existingSecret }}}
+        {{- end }}
+        {{- if and $g.tacacs.enabled (or $g.tacacs.rules $g.tacacs.existingRulesConfigMap) }}
+        - name: tacacs-rules
+          configMap:
+            name: {{ $g.tacacs.existingRulesConfigMap | default (printf "%s-tacacs-rules" $fn) }}
+            items: [{key: tacacs.rules, path: tacacs.rules}]
         {{- end }}

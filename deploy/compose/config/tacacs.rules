@@ -1,0 +1,14 @@
+# Copyright 2026 The radiusward Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# TACACS+ command authorization for compose.tacacs.yaml (docs/tacacs.md). Device names are NAS entry names.
+# Changes are picked up without a restart.
+
+commands show-only
+    permit  show .*
+    permit  ping .*
+    deny    .*
+
+# alice may do anything, at privilege 15; load (the load generator's user) only look
+alice   priv-lvl=15  commands=all
+load    priv-lvl=1   commands=show-only

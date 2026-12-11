@@ -1,0 +1,29 @@
+# Copyright 2026 The radiusward Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# TACACS+ for device administration (docs/tacacs.md) on both RADIUS servers: plain TACACS+ for the devices of the
+# compose NAS entry with the key $TACACS_KEY (default tac_plus_key), logins with the demo users, command authorization
+# by config/tacacs.rules, accounting through the cluster. The containers listen on 4949, unprivileged; port 49 of this
+# machine leads to server-a, 1049 to server-b. Plain TACACS+ only obfuscates: keep it on a protected management
+# network, or use TACACS+ over TLS (docs/tacacs.md).
+#   docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.tacacs.yaml up -d --wait
+#   docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.tacacs.yaml run --rm tools \
+#          tacacs login --server server-a:4949 --key tac_plus_key --user alice --password secret
+x-tacacs-server: &tacacs-server
+  command: ["server", "--config", "/etc/radiusward/server.properties",
+            "--config", "/etc/radiusward/nas-clients.properties", "--config", "/etc/radiusward/tacacs.properties"]
+  environment:
+    TACACS_KEY: ${TACACS_KEY:-tac_plus_key}
+services:
+  server-a:
+    <<: *tacacs-server
+    volumes:
+      - "./config/tacacs.properties:/etc/radiusward/tacacs.properties:ro"
+      - "./config/tacacs.rules:/etc/radiusward/tacacs.rules:ro"
+    ports: ["49:4949"]
+  server-b:
+    <<: *tacacs-server
+    volumes:
+      - "./config/tacacs.properties:/etc/radiusward/tacacs.properties:ro"
+      - "./config/tacacs.rules:/etc/radiusward/tacacs.rules:ro"
+    ports: ["1049:4949"]
