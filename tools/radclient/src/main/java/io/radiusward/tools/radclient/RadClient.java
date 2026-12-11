@@ -359,7 +359,7 @@ public final class RadClient {
                                    [--arg name=value]...  (author, acct)  [--acct start|stop|watchdog]
                                    [--port tty0] [--remote-address addr] [--timeout 5s]
                   radclient tacacs load    --server host[:port] (--key k | --tls-ca ...) [--tasks 100] [--watchdogs 1]
-                                   [--connections 4] [--rate 0] [--retries 3] [--user load] [--task-prefix load-<ms>]
+                                   [--connections 4] [--rate 0] [--retries 3] [--user load] [--task-prefix load-<ms>] [--start-time <s>]
                                    [--ack-log acks.csv]  (accounting tasks: START, WATCHDOGs, STOP; for verify-export)
                 exit codes: 0 verified Accounting-Response or Access-Accept (TACACS+: PASS, PASS_ADD, PASS_REPL, SUCCESS),
                             1 no response, 2 bad response, 3 Access-Reject or Access-Challenge (TACACS+: anything else),

@@ -204,12 +204,28 @@ class TacacsLoadTest {
     }
 
     @Test
+    void theSameRunSentAgainIsTheSameRecords() throws Exception {
+        server = new FakeAccounting(n -> Tacacs.ACCT_STATUS_SUCCESS);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        String[] run = load("--tasks", "3", "--watchdogs", "1", "--task-prefix", "again", "--start-time", "1765400000");
+        assertThat(run(out, run)).isEqualTo(RadClient.EXIT_OK);
+        assertThat(run(out, run)).isEqualTo(RadClient.EXIT_OK);
+        assertThat(server.bodies).hasSize(18);
+        assertThat(server.bodies.stream().distinct())
+                .as("the second run: the first one's records")
+                .hasSize(9);
+        assertThat(server.bodies.getFirst()).contains("start_time=1765400000");
+    }
+
+    @Test
     void usageErrors() throws Exception {
         server = new FakeAccounting(n -> Tacacs.ACCT_STATUS_SUCCESS);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         assertThat(run(out, load("--tasks", "0"))).isEqualTo(RadClient.EXIT_USAGE);
         assertThat(run(out, load("--connections", "0"))).isEqualTo(RadClient.EXIT_USAGE);
         assertThat(run(out, load("--watchdogs", "-1"))).isEqualTo(RadClient.EXIT_USAGE);
+        assertThat(run(out, load("--start-time", "yesterday"))).isEqualTo(RadClient.EXIT_USAGE);
+        assertThat(run(out, load("--start-time", "0"))).isEqualTo(RadClient.EXIT_USAGE);
         assertThat(TacacsLoad.name(Tacacs.ACCT_FLAG_START | Tacacs.ACCT_FLAG_WATCHDOG))
                 .isEqualTo("watchdog");
     }

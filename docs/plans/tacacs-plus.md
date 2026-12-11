@@ -22,7 +22,7 @@ Each package is its own branch and pull request, with its tests and docs, merged
 | T6 | accounting through the cluster | ✅ |
 | T7 | export of TACACS+ records to the sinks: T7a the export ✅, T7b the load generator and `verify-export` ✅ | ✅ |
 | T8 | embedded radiusward and the JUnit extension | ✅ |
-| T9 | interop, fault injection, dashboards: T9a interop ✅, T9b fault injection, T9c dashboards | |
+| T9 | interop, fault injection, dashboards: T9a interop ✅, T9b fault injection ✅, T9c dashboards | |
 | T10 | deployment and documentation | |
 
 ## Preparation: RadSec performance (P1–P3)
@@ -267,6 +267,23 @@ T9a done (2026-12-11). As built:
   duplicate kept once.
 - Found: `gotacacs` sends PAP with minor version 0, which RFC 8907 §5.4.2 forbids; radiusward answers ERROR as
   designed (T4), so the Go client logs in with ASCII and the test checks the ERROR.
+
+T9b done (2026-12-11). As built:
+- `TacacsFailoverIT` (`-Plinux`, nightly): the RADIUS servers with plain TACACS+ on port 49 (`Options.tacacs()`: the
+  compose NAS entry gets a key from the environment), exporting to PostgreSQL. `radclient tacacs load` sends 3000 tasks
+  (START, two WATCHDOGs, STOP) to each RADIUS server at 100 records/s; the leader is killed with SIGKILL after 30 s.
+  Every record is acknowledged in the end and in `tacacs_accounting` exactly once (`verify-export --tacacs-ack-log`).
+  The same runs sent again, each to the other RADIUS server, are all duplicates: `accounted` does not move,
+  `accounting_duplicates` grows by every record, and the table keeps one row per record.
+- `radclient tacacs load --start-time`: with `--task-prefix`, a run sent again unchanged.
+- `ContainerCluster`: `Options.serverEnv` and `tacacs()`, `tacacsLoad`, `verifyTacacsExport`.
+- In the CI run the devices needed no retries: the RADIUS servers resubmitted their pending records to the new leader
+  within `tacacs.auth.timeout`. The device's resend after an ERROR is covered by a harness test instead (every
+  build): `TacacsAccountingIT#recordsRefusedWithoutAMajorityAreSentAgainAndKeptOnce` stops two of three members for
+  three times a 2 s timeout under load; refused records are sent again and every record is exported exactly once.
+- Fixed with it: the harness tests waited for the load through its ack log, which is buffered and only complete at the
+  end, so their faults came after the load. They wait on `TacacsLoad.acknowledgedSoFar()` now and assert that the
+  load is still running when the fault comes.
 
 ## T10 Deployment and documentation
 

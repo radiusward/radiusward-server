@@ -58,7 +58,8 @@ radclient tacacs acct --server 127.0.0.1:49 --key tac_plus_key --user alice --ac
 # --connections connections; a record answered ERROR or not at all is sent again unchanged, as a device does.
 # Every attempt goes to the ack log (task_id,index,record,acked,attempt,latency_ms) for admin verify-export
 radclient tacacs load --server 127.0.0.1:49 --key tac_plus_key [--tasks 100] [--watchdogs 1] [--connections 4] \
-               [--rate 0] [--retries 3] [--timeout 5s] [--user load] [--task-prefix load-<ms>] [--ack-log tacacs-acks.csv]
+               [--rate 0] [--retries 3] [--timeout 5s] [--user load] [--task-prefix load-<ms>] [--ack-log tacacs-acks.csv] \
+               [--start-time <s>]   # with the same --task-prefix: the same records again, all duplicates
 
 # re-sign and send a recorded packet (fixture or hex file)
 radclient replay radius-codec/src/test/resources/fixtures/huawei/interim.fixture --server 127.0.0.1:1813 --secret s

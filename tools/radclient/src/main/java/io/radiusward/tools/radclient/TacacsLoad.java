@@ -25,7 +25,8 @@ import java.util.function.Supplier;
  * {@code admin verify-export --tacacs-ack-log}. Every task is a START, {@code watchdogs} WATCHDOGs and a STOP with its
  * own {@code task_id}, sent in that order over one of {@code connections} connections; a record that gets ERROR or
  * no answer is sent again, unchanged, as a device does, up to {@code retries} times. Every attempt goes to the ack log
- * ({@code task_id,index,record,acked,attempt,latency_ms}): what was acknowledged must be in the export once.
+ * ({@code task_id,index,record,acked,attempt,latency_ms}): what was acknowledged must be in the export once. The same
+ * {@code --task-prefix} and {@code --start-time} send a run again unchanged: every record a duplicate.
  */
 public final class TacacsLoad {
 
@@ -41,7 +42,23 @@ public final class TacacsLoad {
             int connections,
             int rate,
             int retries,
-            Path ackLog) {}
+            Path ackLog,
+            long startTime) {
+
+        /** Without a start time of its own: the run's start, in seconds since the epoch. */
+        public Settings(
+                Supplier<TacacsClient> clients,
+                String user,
+                String taskPrefix,
+                int tasks,
+                int watchdogs,
+                int connections,
+                int rate,
+                int retries,
+                Path ackLog) {
+            this(clients, user, taskPrefix, tasks, watchdogs, connections, rate, retries, ackLog, 0);
+        }
+    }
 
     /** What a run did: records sent, acknowledged, never acknowledged, and the attempts in all. */
     public record Result(long records, long acknowledged, long failed, long attempts, long elapsedMs) {}
@@ -53,12 +70,15 @@ public final class TacacsLoad {
     private final AtomicLong failed = new AtomicLong();
     private final AtomicLong attempts = new AtomicLong();
     private final long interval;
-    private final long startTime = System.currentTimeMillis() / 1000;
+    /** The records' {@code start_time}: the same in a run sent again, so its records are the same records. */
+    private final long startTime;
+
     private BufferedWriter log;
 
     public TacacsLoad(Settings settings) {
         this.settings = settings;
         this.interval = settings.rate() <= 0 ? 0 : 1_000_000_000L / settings.rate();
+        this.startTime = settings.startTime() > 0 ? settings.startTime() : System.currentTimeMillis() / 1000;
     }
 
     static int run(Options o, Supplier<TacacsClient> clients, PrintStream out) throws IOException {
@@ -71,7 +91,8 @@ public final class TacacsLoad {
                 positive(o, "connections", 4),
                 o.integer("rate", 0),
                 o.retries(),
-                o.path("ack-log"));
+                o.path("ack-log"),
+                startTime(o));
         if (settings.watchdogs() < 0) {
             throw new UsageException("--watchdogs: expected 0 or more");
         }
@@ -82,12 +103,37 @@ public final class TacacsLoad {
         return r.failed() == 0 ? RadClient.EXIT_OK : RadClient.EXIT_TIMEOUT;
     }
 
+    /** {@code --start-time}: seconds since the epoch; with {@code --task-prefix}, a run sent again unchanged. */
+    private static long startTime(Options o) {
+        String value = o.value("start-time");
+        if (value == null) {
+            return 0;
+        }
+        try {
+            long seconds = Long.parseLong(value);
+            if (seconds > 0) {
+                return seconds;
+            }
+        } catch (NumberFormatException e) {
+            // reported below
+        }
+        throw new UsageException("--start-time: seconds since the epoch, got " + value);
+    }
+
     private static int positive(Options o, String key, int fallback) {
         int value = o.integer(key, fallback);
         if (value < 1) {
             throw new UsageException("--" + key + ": expected 1 or more");
         }
         return value;
+    }
+
+    /**
+     * Records acknowledged so far, while {@link #run()} runs: for a test that injects a fault in the middle of a run
+     * (the ack log is buffered and complete only once the run ends).
+     */
+    public long acknowledgedSoFar() {
+        return acknowledged.get();
     }
 
     public Result run() throws IOException {

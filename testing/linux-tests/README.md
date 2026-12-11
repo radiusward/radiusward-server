@@ -28,6 +28,7 @@ LINUX_TESTS_ARGS="-Dradiusward.outage.minutes=3 -Dradiusward.purge.minutes=8" sc
 | `MonitoringConfigIT` | `promtool` on `deploy/monitoring` | alert rules and scrape config valid |
 | `PostgresOutageIT` | PostgreSQL down under load (`radiusward.outage.minutes`, default 30) | ACKs continue, backlog drains, every acknowledged session in the database |
 | `KafkaExportFailoverIT` | the member exporting to Kafka killed under load (the release's plug-in zip on the members, a Kafka container) | ACKs continue, another member takes the sink with a newer epoch, every acknowledged session in Kafka and equal to the cluster (`verify-export` through the plug-in) |
+| `TacacsFailoverIT` | TACACS+ accounting from devices (`radclient tacacs load`, plain TACACS+ on port 49) to both RADIUS servers, the leader killed under it, exporting to PostgreSQL (ADR 0070) | every record acknowledged in the end and in `tacacs_accounting` exactly once (`verify-export --tacacs-ack-log`); the run sent again is all duplicates, nothing committed anew |
 | `ExportLagBlockIT` | required sink, `maxLag` 30 s, PostgreSQL down | `EXPORT_LAG` stops ACKs, they resume after catch-up, nothing acknowledged missing |
 | `DetachIT` | optional sink, `maxLag` 20 s | detached without blocking ACKs, re-attaches, the lease stays put |
 | `ExportThroughputIT` | backlog of 90 s at 3k requests/s per storage variant, drain timed from the first rows written by the exporter's own counters | log drains faster than it grew; rows/s, MB/s, bytes per row |
@@ -36,6 +37,7 @@ LINUX_TESTS_ARGS="-Dradiusward.outage.minutes=3 -Dradiusward.purge.minutes=8" sc
 | `SystemdFailoverIT` | systemd as PID 1, the shipped units: leader's member SIGKILLed, a follower stopped and started, a RADIUS server reloaded, another stopped (drain) | `Restart=on-failure` brings the member back, a stop ends `inactive`, the draining RADIUS server is not ready, nothing acknowledged missing, every unit `active` again |
 
 `ContainerCluster` is the harness: static addresses, `kill`, `restart`, `powerLoss`, `isolate`/`heal`,
+`tacacsLoad` and `verifyTacacsExport` (with `Options.tacacs()`),
 `memory` (cgroup), `state`, `load`, `verifyAcks`; with `Options.systemd(true)` the containers boot systemd and the
 harness enables the units (`systemctl`, `unitState`, `unitRestarts`; logs from the journal). Clients run in a tools container inside the network.
 Container logs end up in `target/container-logs/<test>/`.
