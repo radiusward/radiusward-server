@@ -138,6 +138,14 @@ final class TacacsAgent implements Agent {
     private static final byte[] NO_SESSION = "too many sessions on this connection".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] NONE = new byte[0];
 
+    /** The ERROR's message for a login with the wrong header minor version (RFC 8907 §5.4.2), shown by the device. */
+    private static final byte[] MINOR_VERSION_ONE_NEEDED =
+            "PAP, CHAP and MS-CHAP logins need TACACS+ minor version 1 (RFC 8907 section 5.4.2)"
+                    .getBytes(StandardCharsets.US_ASCII);
+
+    private static final byte[] MINOR_VERSION_DEFAULT_NEEDED =
+            "ASCII logins need TACACS+ minor version 0 (RFC 8907 section 5.4.2)".getBytes(StandardCharsets.US_ASCII);
+
     private static final byte[] NO_AUTHORIZATION =
             "TACACS+ authorization is not available".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] NO_COMMIT = "no answer from the cluster".getBytes(StandardCharsets.US_ASCII);
@@ -153,6 +161,7 @@ final class TacacsAgent implements Agent {
     private final UdpAgent.NanoClock clock;
     private final String[] names;
     private final TacacsConfig.Device[] devices;
+    private final TacacsVersionWarnings versionWarnings;
     private final Map<String, Integer> tlsIndex = new TreeMap<>();
     private final Map<String, Integer> plainIndex = new TreeMap<>();
     private final List<NasClient> certificateOnly;
@@ -258,6 +267,7 @@ final class TacacsAgent implements Agent {
                     .findFirst()
                     .orElse(0);
         }
+        this.versionWarnings = new TacacsVersionWarnings(names.length);
         this.devices = new TacacsConfig.Device[names.length];
         for (int i = 0; i < names.length; i++) {
             devices[i] = config.devices().get(names[i]);
@@ -553,7 +563,13 @@ final class TacacsAgent implements Agent {
         }
         if (type == Tacacs.TYPE_AUTHENTICATION && header.minorVersion() != start.expectedMinorVersion()) {
             c.counters.increment(Counter.BAD_VERSION); // RFC 8907 §5.4.2: PAP, CHAP and MS-CHAP use minor version 1
-            error(c, type);
+            wrongMinorVersion(c);
+            error(
+                    c,
+                    type,
+                    start.expectedMinorVersion() == Tacacs.MINOR_VERSION_ONE
+                            ? MINOR_VERSION_ONE_NEEDED
+                            : MINOR_VERSION_DEFAULT_NEEDED);
         } else if (type == Tacacs.TYPE_AUTHENTICATION && link != null) {
             login(c, buffer);
         } else if (type == Tacacs.TYPE_AUTHORIZATION && authorizations != null) {
@@ -563,6 +579,55 @@ final class TacacsAgent implements Agent {
         } else {
             error(c, type); // no authentication, rules or cluster for it on this RADIUS server
         }
+    }
+
+    /**
+     * Says in the log why a login was refused with ERROR for its header minor version, so whoever reads it after a
+     * device's failed login finds the reason: every refusal at DEBUG, and a WARN per device at once and then at most
+     * once a minute with the count since ({@link TacacsVersionWarnings}). Not per packet on the TACACS+ thread
+     * otherwise: a device that keeps sending such logins cannot flood the log.
+     */
+    private void wrongMinorVersion(TacacsConnection c) {
+        int got = header.minorVersion();
+        int required = start.expectedMinorVersion();
+        String login = loginName(start.authenticationType());
+        if (LOG.isDebugEnabled()) {
+            LOG.debug(
+                    "TACACS+ {} login from device {} ({}) answered with ERROR: header minor version {}, RFC 8907"
+                            + " section 5.4.2 requires {}",
+                    login,
+                    names[c.device],
+                    c.remote,
+                    got,
+                    required);
+        }
+        int count = versionWarnings.refused(c.device, now);
+        if (count > 0) {
+            LOG.warn(
+                    "TACACS+ device {} ({}) sent a {} login with header minor version {}, but RFC 8907 section 5.4.2"
+                            + " requires {} for it: answered with ERROR, so the user cannot log in this way. The"
+                            + " device's TACACS+ client does not follow the RFC: update it, or have it use another"
+                            + " login method (ASCII uses minor version 0). {} such login(s) since the last warning;"
+                            + " at most one warning a minute per device, every one at DEBUG",
+                    names[c.device],
+                    c.remote,
+                    login,
+                    got,
+                    required,
+                    count);
+        }
+    }
+
+    /** A login type by its RFC 8907 name, for the log. */
+    static String loginName(int authenticationType) {
+        return switch (authenticationType) {
+            case Tacacs.AUTHEN_TYPE_ASCII -> "ASCII";
+            case Tacacs.AUTHEN_TYPE_PAP -> "PAP";
+            case Tacacs.AUTHEN_TYPE_CHAP -> "CHAP";
+            case Tacacs.AUTHEN_TYPE_MSCHAP -> "MS-CHAP";
+            case Tacacs.AUTHEN_TYPE_MSCHAPV2 -> "MS-CHAPv2";
+            default -> "unknown type";
+        };
     }
 
     // ---- authentication (RFC 8907 §5) ---------------------------------------------------------------------------
@@ -1062,11 +1127,16 @@ final class TacacsAgent implements Agent {
 
     /** Answers the packet {@link #header} holds with its service's ERROR status, which ends the session. */
     private void error(TacacsConnection c, int type) throws IOException {
+        error(c, type, NO_AUTHENTICATION);
+    }
+
+    /** ERROR; {@code authenticationMessage} is the server message of an authentication REPLY. */
+    private void error(TacacsConnection c, int type, byte[] authenticationMessage) throws IOException {
         int seq = header.sequenceNumber() + 1;
         encoder.header(header.minorVersion(), seq, flags(c), header.sessionId());
         int length = switch (type) {
             case Tacacs.TYPE_AUTHENTICATION ->
-                encoder.authenReply(replyView, 0, Tacacs.AUTHEN_STATUS_ERROR, 0, NO_AUTHENTICATION, null);
+                encoder.authenReply(replyView, 0, Tacacs.AUTHEN_STATUS_ERROR, 0, authenticationMessage, null);
             case Tacacs.TYPE_AUTHORIZATION ->
                 encoder.authorResponse(replyView, 0, Tacacs.AUTHOR_STATUS_ERROR, null, 0, NO_AUTHORIZATION, null);
             default -> encoder.acctReply(replyView, 0, Tacacs.ACCT_STATUS_ERROR, NO_ACCOUNTING, null);

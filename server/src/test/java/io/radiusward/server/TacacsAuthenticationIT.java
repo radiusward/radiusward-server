@@ -412,13 +412,30 @@ class TacacsAuthenticationIT {
                     Tacacs.AUTHEN_SVC_LOGIN,
                     "alice",
                     ascii("arctangent")));
-            assertThat(reply(device.receive(), 44, 2).status())
-                    .as("PAP needs minor version 1")
-                    .isEqualTo(Tacacs.AUTHEN_STATUS_ERROR);
+            Reply wrongVersion = reply(device.receive(), 44, 2);
+            assertThat(wrongVersion.status()).as("PAP needs minor version 1").isEqualTo(Tacacs.AUTHEN_STATUS_ERROR);
+            assertThat(wrongVersion.message())
+                    .as("the device is told why")
+                    .isEqualTo("PAP, CHAP and MS-CHAP logins need TACACS+ minor version 1 (RFC 8907 section 5.4.2)");
+
+            device.send(device.authenStart(
+                    45,
+                    SINGLE,
+                    1,
+                    Tacacs.AUTHEN_LOGIN,
+                    1,
+                    Tacacs.AUTHEN_TYPE_ASCII,
+                    Tacacs.AUTHEN_SVC_LOGIN,
+                    "alice",
+                    new byte[0]));
+            Reply asciiWrongVersion = reply(device.receive(), 45, 2);
+            assertThat(asciiWrongVersion.status()).isEqualTo(Tacacs.AUTHEN_STATUS_ERROR);
+            assertThat(asciiWrongVersion.message())
+                    .isEqualTo("ASCII logins need TACACS+ minor version 0 (RFC 8907 section 5.4.2)");
         }
         assertThat(agent.get(false, Counter.NOT_SUPPORTED)).isEqualTo(1);
         assertThat(agent.get(false, Counter.ABORTED)).isEqualTo(1);
-        assertThat(agent.get(false, Counter.BAD_VERSION)).isEqualTo(1);
+        assertThat(agent.get(false, Counter.BAD_VERSION)).isEqualTo(2);
     }
 
     @Test
