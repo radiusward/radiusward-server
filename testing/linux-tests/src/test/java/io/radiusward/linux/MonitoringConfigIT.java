@@ -38,9 +38,20 @@ class MonitoringConfigIT {
         }
     }
 
+    /** The rules the file declares, so a new alert cannot fail this test by its count alone. */
+    private static long declaredRules() throws java.io.IOException {
+        try (java.util.stream.Stream<String> lines = java.nio.file.Files.lines(MONITORING.resolve("alerts.yml"))) {
+            return lines.filter(l -> l.trim().startsWith("- alert:")).count();
+        }
+    }
+
     @Test
-    void alertRulesAndScrapeConfigAreValid() {
-        assertThat(promtool("check", "rules", "/etc/prometheus/alerts.yml")).contains("SUCCESS: 19 rules found");
+    void alertRulesAndScrapeConfigAreValid() throws java.io.IOException {
+        long rules = declaredRules();
+        assertThat(rules).as("alert rules in alerts.yml").isGreaterThanOrEqualTo(19);
+        assertThat(promtool("check", "rules", "/etc/prometheus/alerts.yml"))
+                .as("every declared rule parsed")
+                .contains("SUCCESS: " + rules + " rules found");
         assertThat(promtool("check", "config", "/etc/prometheus/prometheus.yml"))
                 .contains("SUCCESS");
     }
