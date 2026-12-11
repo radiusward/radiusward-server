@@ -9,7 +9,6 @@ import static io.radiusward.radius.codec.attributes.Ietf.USER_NAME;
 
 import io.radiusward.radius.codec.AccessResponses;
 import io.radiusward.radius.codec.RadiusAuthenticator;
-import org.agrona.concurrent.Agent;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -19,55 +18,40 @@ import org.apache.logging.log4j.Logger;
  * its context and codec objects. A handler that throws or returns {@link AccessHandler#DROP} leaves the request
  * unanswered.
  */
-final class AccessWorker implements Agent {
+final class AccessWorker extends SlotWorker {
 
     private static final Logger LOG = LogManager.getLogger(AccessWorker.class);
 
-    private final int index;
     private final AccessSlots slots;
     private final AccessHandler handler;
     private final AuthStats stats;
     private final AccessContext context = new AccessContext();
     private final AccessResponses responses = new AccessResponses(new RadiusAuthenticator());
-    private long errors;
 
     AccessWorker(int index, AccessSlots slots, AccessHandler handler, AuthStats stats) {
         this(index, slots, handler, stats, SessionLimits.NONE);
     }
 
     AccessWorker(int index, AccessSlots slots, AccessHandler handler, AuthStats stats, SessionLimits limits) {
+        super(index, slots.work, slots.done, slots.replyLength);
         context.sessionLimits(limits);
-        this.index = index;
         this.slots = slots;
         this.handler = handler;
         this.stats = stats;
     }
 
+    /** The handler threw, or the reply was larger than 4096 bytes: the request stays unanswered. */
     @Override
-    public int doWork() {
-        Integer id = slots.work.poll();
-        if (id == null) {
-            return 0;
+    int failed(int slot, RuntimeException e) {
+        stats.increment(AuthStats.Counter.HANDLER_ERRORS);
+        if (logFailure()) {
+            LOG.warn("access request failed ({} times on worker {}): {}", failures(), index, e.toString());
         }
-        int slot = id;
-        int length;
-        try {
-            length = decide(slot);
-        } catch (RuntimeException e) { // the handler, or a reply larger than 4096 bytes
-            stats.increment(AuthStats.Counter.HANDLER_ERRORS);
-            if (errors++ % 1000 == 0) { // never a log line per request
-                LOG.warn("access request failed ({} times on worker {}): {}", errors, index, e.toString());
-            }
-            length = 0;
-        }
-        slots.replyLength[slot] = length;
-        while (!slots.done.offer(id)) {
-            Thread.onSpinWait(); // the done queue has a place for every slot: only momentarily contended
-        }
-        return 1;
+        return 0;
     }
 
-    private int decide(int slot) {
+    @Override
+    int decide(int slot) {
         NasClient nas = slots.nas[slot];
         context.reset(slots.requests, AccessSlots.requestOffset(slot), slots.requestLength[slot], nas);
         Tracer t = tracer;

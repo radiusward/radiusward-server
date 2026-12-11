@@ -95,6 +95,14 @@ Done: `TacacsAgent` with `TacacsConnection` and `TacacsConfig` in the RADIUS ser
   `radiusward_server_tacacs_*`. `ServerAllocationIT` covers the plain TACACS+ path: no allocation per request.
 - Ports 300 and 49 are privileged: granting `CAP_NET_BIND_SERVICE` in the image, the chart and the systemd unit is
   part of T10.
+- After 0.5.0 the agent was split along its three services, behaviour unchanged: `TacacsAgent` keeps the sockets, the
+  connections, their sessions and the replies no service gives (out of sequence, a service not available); the
+  authentication dialogue and the workers' answers are `TacacsLogins`, the records to the cluster, their pending slots
+  and the new-leader resubmission `TacacsAccounting`; authorization, a hand-over to the `TacacsAuthorizer` workers,
+  stays in the agent. `TacacsAuthorizer` and `AccessWorker` share `SlotWorker`, the poll–decide–hand-back loop over a
+  slot table, and `TacacsConnection` and `StreamConnection` share `StreamPeer.read`. `TacacsAccountingTest` drives the
+  agent with the test as the cluster for the refusals a device gets (no cluster, every pending slot taken, a record too
+  long, every session slot taken) and the records sent again to a new leader.
 
 ## T4 Authentication
 

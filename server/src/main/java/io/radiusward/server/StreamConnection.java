@@ -79,29 +79,6 @@ final class StreamConnection extends StreamPeer {
         return RadsecLink.route(index, generation);
     }
 
-    /**
-     * Reads what arrived and acts on it: handshake steps, then packets to the deciding agents; then writes what that
-     * produced.
-     *
-     * @return {@code false} if the peer closed the connection
-     * @throws IOException on a broken connection, a failed handshake or a malformed packet (RFC 6613 §2.6.4: close)
-     */
-    boolean read(long now) throws IOException {
-        if (paused) {
-            return true; // not asked for reads meanwhile
-        }
-        if (engine == null) {
-            if (channel.read(appIn) < 0) {
-                return false;
-            }
-            lastActivity = now;
-            dispatch();
-            flush();
-            return true;
-        }
-        return readTls(now);
-    }
-
     @Override
     boolean holdReads() {
         return paused;
@@ -146,7 +123,8 @@ final class StreamConnection extends StreamPeer {
     }
 
     /** Whole RADIUS packets from the plaintext, each to the agent that decides it. */
-    private void dispatch() throws IOException {
+    @Override
+    void dispatch() throws IOException {
         ByteBuffer in = appIn;
         in.flip();
         try {

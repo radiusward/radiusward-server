@@ -381,15 +381,7 @@ public final class TacacsClient implements AutoCloseable {
     }
 
     private void pad(byte[] packet) {
-        UnsafeBuffer b = new UnsafeBuffer(packet);
-        obfuscation.apply(
-                b,
-                Tacacs.HEADER_LENGTH,
-                packet.length - Tacacs.HEADER_LENGTH,
-                b.getInt(4, ByteOrder.BIG_ENDIAN),
-                packet[0] & 0xFF,
-                packet[2] & 0xFF,
-                key);
+        obfuscation.apply(new UnsafeBuffer(packet), 0, packet.length, key);
     }
 
     private void drop() throws IOException {

@@ -107,4 +107,32 @@ class ObfuscationTest {
         assertThat(reply.wrap(b, p.bodyOffset(), p.bodyLength())).isEqualTo(TacacsStatus.OK);
         assertThat(reply.serverMessageLength()).isEqualTo(message.length);
     }
+
+    @Test
+    void aWholePacketIsHiddenByItsOwnHeaderWhateverItsFlagsSay() throws Exception {
+        UnsafeBuffer b = new UnsafeBuffer(new byte[128]);
+        int length = new TacacsEncoder()
+                .header(1, 3, Tacacs.FLAG_UNENCRYPTED, 0x12345678)
+                .acctReply(b, 8, Tacacs.ACCT_STATUS_SUCCESS, "ok".getBytes(StandardCharsets.US_ASCII), null);
+        byte[] body = new byte[length - Tacacs.HEADER_LENGTH];
+        b.getBytes(8 + Tacacs.HEADER_LENGTH, body);
+        Obfuscation obfuscation = new Obfuscation();
+        obfuscation.apply(b, 8, length, KEY);
+        byte[] hidden = new byte[body.length];
+        b.getBytes(8 + Tacacs.HEADER_LENGTH, hidden);
+        assertThat(hidden)
+                .as("the flag is not consulted: the caller knows the transport")
+                .isEqualTo(reference(body, 0x12345678, 0xC1, 3, KEY));
+        obfuscation.apply(b, 8, length, KEY);
+        byte[] revealed = new byte[body.length];
+        b.getBytes(8 + Tacacs.HEADER_LENGTH, revealed);
+        assertThat(revealed).isEqualTo(body);
+        byte[] header = new byte[Tacacs.HEADER_LENGTH];
+        b.getBytes(8, header);
+        assertThat(header).as("the header stays in clear").startsWith((byte) 0xC1, (byte) Tacacs.TYPE_ACCOUNTING, (byte)
+                3);
+        obfuscation.apply(b, 8, Tacacs.HEADER_LENGTH - 1, KEY); // too short for a header: nothing happens
+        b.getBytes(8 + Tacacs.HEADER_LENGTH, revealed);
+        assertThat(revealed).isEqualTo(body);
+    }
 }

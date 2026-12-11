@@ -194,15 +194,7 @@ final class TacacsTestClient implements AutoCloseable {
 
     /** Applies the pad of the packet's own header to its body, in place: hides or reveals it. */
     private void reveal(byte[] packet, byte[] key) {
-        UnsafeBuffer b = new UnsafeBuffer(packet);
-        obfuscation.apply(
-                b,
-                Tacacs.HEADER_LENGTH,
-                packet.length - Tacacs.HEADER_LENGTH,
-                b.getInt(4, ByteOrder.BIG_ENDIAN),
-                packet[0] & 0xFF,
-                packet[2] & 0xFF,
-                key);
+        obfuscation.apply(new UnsafeBuffer(packet), 0, packet.length, key);
     }
 
     /** Whether the server closed the connection within the socket timeout (nothing else arriving first). */
