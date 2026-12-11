@@ -277,6 +277,13 @@ T9b done (2026-12-11). As built:
   `accounting_duplicates` grows by every record, and the table keeps one row per record.
 - `radclient tacacs load --start-time`: with `--task-prefix`, a run sent again unchanged.
 - `ContainerCluster`: `Options.serverEnv` and `tacacs()`, `tacacsLoad`, `verifyTacacsExport`.
+- In the CI run the devices needed no retries: the RADIUS servers resubmitted their pending records to the new leader
+  within `tacacs.auth.timeout`. The device's resend after an ERROR is covered by a harness test instead (every
+  build): `TacacsAccountingIT#recordsRefusedWithoutAMajorityAreSentAgainAndKeptOnce` stops two of three members for
+  three times a 2 s timeout under load; refused records are sent again and every record is exported exactly once.
+- Fixed with it: the harness tests waited for the load through its ack log, which is buffered and only complete at the
+  end, so their faults came after the load. They wait on `TacacsLoad.acknowledgedSoFar()` now and assert that the
+  load is still running when the fault comes.
 
 ## T10 Deployment and documentation
 

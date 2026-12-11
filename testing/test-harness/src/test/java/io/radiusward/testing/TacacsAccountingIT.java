@@ -50,13 +50,18 @@ class TacacsAccountingIT {
     }
 
     private RadiusServer server(int id) {
+        return server(id, "30s");
+    }
+
+    /** A RADIUS server with TACACS+ that answers ERROR when the cluster has not committed a record by {@code timeout}. */
+    private RadiusServer server(int id, String timeout) {
         Config config = Config.of(Map.of(
                 "tacacs.enabled",
                 "true",
                 "tacacs.plain.port",
                 "0",
                 "tacacs.auth.timeout",
-                "30s",
+                timeout,
                 "nas." + LocalCluster.NAS_NAME + ".tacacs.key",
                 KEY));
         return cluster.startServer(
@@ -194,7 +199,8 @@ class TacacsAccountingIT {
                         throw new java.io.UncheckedIOException(e);
                     }
                 });
-        Await.until(Duration.ofSeconds(30), "the load under way", () -> lineCount(acks) > 50);
+        Await.until(Duration.ofSeconds(30), "the load under way", () -> load.acknowledgedSoFar() > 50);
+        assertThat(running).as("the leader stopped under load, not after it").isNotDone();
         cluster.stopNode(cluster.awaitLeader().config().nodeId());
 
         io.radiusward.tools.radclient.TacacsLoad.Result result = running.get(5, java.util.concurrent.TimeUnit.MINUTES);
@@ -210,12 +216,63 @@ class TacacsAccountingIT {
         assertThat(report.lost()).isEmpty();
     }
 
-    private static long lineCount(Path file) {
-        try (java.util.stream.Stream<String> lines = java.nio.file.Files.lines(file)) {
-            return lines.count();
-        } catch (java.io.IOException | java.io.UncheckedIOException e) {
-            return 0;
-        }
+    /**
+     * The cluster without a majority for longer than {@code tacacs.auth.timeout} (ADR 0070): records the RADIUS server
+     * cannot get committed in time are answered with ERROR ("no answer from the cluster"), the devices send them again
+     * unchanged, and once the majority is back every record is acknowledged and exported exactly once, whether the
+     * commit came from the RADIUS server's own resubmission or from the device's resend.
+     */
+    @Test
+    void recordsRefusedWithoutAMajorityAreSentAgainAndKeptOnce() throws Exception {
+        exportingCluster();
+        RadiusServer server = server(2, "2s");
+        awaitVersion10();
+        Path acks = dir.resolve("tacacs-no-majority.csv");
+        io.radiusward.tools.radclient.TacacsLoad load =
+                new io.radiusward.tools.radclient.TacacsLoad(new io.radiusward.tools.radclient.TacacsLoad.Settings(
+                        // longer than the RADIUS server's timeout: the device gets its ERROR, as a real one does
+                        () -> client(server).timeout(Duration.ofSeconds(10)),
+                        "load",
+                        "no-majority",
+                        60,
+                        1,
+                        4,
+                        30,
+                        20,
+                        acks));
+        java.util.concurrent.CompletableFuture<io.radiusward.tools.radclient.TacacsLoad.Result> running =
+                java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                    try {
+                        return load.run();
+                    } catch (java.io.IOException e) {
+                        throw new java.io.UncheckedIOException(e);
+                    }
+                });
+        Await.until(Duration.ofSeconds(30), "the load under way", () -> load.acknowledgedSoFar() > 30);
+        assertThat(running).as("the majority lost under load, not after it").isNotDone();
+        cluster.stopNode(1);
+        cluster.stopNode(2); // one member of three left: nothing commits
+        Thread.sleep(6_000); // three times the RADIUS server's timeout
+        cluster.startNode(1);
+        cluster.startNode(2);
+        cluster.awaitLeader();
+
+        io.radiusward.tools.radclient.TacacsLoad.Result result = running.get(5, java.util.concurrent.TimeUnit.MINUTES);
+        assertThat(result.failed()).as("every record acknowledged in the end").isZero();
+        assertThat(result.acknowledged()).isEqualTo(180);
+        assertThat(result.attempts())
+                .as("records refused with ERROR while there was no majority, and sent again")
+                .isGreaterThan(180);
+        assertThat(java.nio.file.Files.readAllLines(acks).stream().filter(l -> l.matches("[^,]*,[^,]*,[^,]*,0,.*")))
+                .as("refusals in the ack log")
+                .isNotEmpty();
+        Await.until(
+                Duration.ofSeconds(60),
+                "every acknowledged record exported",
+                () -> verified(acks).ok());
+        io.radiusward.tools.admin.AckVerifier.Report report = verified(acks);
+        assertThat(report.sessions()).as("acknowledged records").isEqualTo(180);
+        assertThat(report.lost()).as("none lost, none stored twice").isEmpty();
     }
 
     /** The ack log against the file sinks' TACACS+ lines, as {@code verify-export} checks a store. */

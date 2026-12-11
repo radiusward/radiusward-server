@@ -128,6 +128,14 @@ public final class TacacsLoad {
         return value;
     }
 
+    /**
+     * Records acknowledged so far, while {@link #run()} runs: for a test that injects a fault in the middle of a run
+     * (the ack log is buffered and complete only once the run ends).
+     */
+    public long acknowledgedSoFar() {
+        return acknowledged.get();
+    }
+
     public Result run() throws IOException {
         long started = System.nanoTime();
         nextSendAt.set(started);
