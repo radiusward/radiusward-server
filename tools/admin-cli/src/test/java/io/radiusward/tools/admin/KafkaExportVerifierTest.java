@@ -129,4 +129,45 @@ class KafkaExportVerifierTest {
                 .contains("sessions=5")
                 .contains("lost=3");
     }
+
+    /** TACACS+ records (ADR 0070) the Kafka sink wrote, read back through its plug-in; no sessions topic needed. */
+    @Test
+    void verifiesTheTacacsRecordsTheKafkaSinkWrote() throws Exception {
+        Map<String, String> settings = Map.of(
+                "bootstrap.servers", kafka.getBootstrapServers(),
+                "create.topics", "true",
+                "topic.sessions", "audit.sessions",
+                "topic.tacacs", "audit.tacacs",
+                "topic.checkpoints", "audit.checkpoints",
+                "transactions", "false");
+        SinkProvider provider = Exporter.providers(null).get("kafka");
+        try (AccountingSink sink = provider.create()) {
+            sink.open(new SinkContext("audit", 0, settings, new Attributes(DictionaryLoader.loadBundled())));
+            List<io.radiusward.export.TacacsRecord> records = TacacsExportVerifierTest.records();
+            sink.write(new Batch("audit", 1, 0, 1000, 0, List.of(), List.of(), records));
+            // a replay after a crash without transactions: the same records again, counted once by their event id
+            sink.write(new Batch("audit", 2, 0, 1000, 0, List.of(), List.of(), records));
+        }
+        StringBuilder config = new StringBuilder("export.sinks=audit\nsink.audit.type=kafka\n");
+        settings.forEach((k, v) ->
+                config.append("sink.audit.").append(k).append('=').append(v).append('\n'));
+        Path members = Files.writeString(dir.resolve("audit.properties"), config);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int exit = AdminMain.run(
+                new String[] {
+                    "verify-export",
+                    "--config",
+                    members.toString(),
+                    "--sink",
+                    "audit",
+                    "--tacacs-ack-log",
+                    TacacsExportVerifierTest.acks(dir).toString(),
+                    "--nas-id",
+                    Integer.toString(TacacsExportVerifierTest.DEVICE)
+                },
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                System.err);
+        assertThat(exit).isEqualTo(AdminMain.EXIT_FAILED);
+        TacacsExportVerifierTest.assertOutput(out.toString(StandardCharsets.UTF_8), "kafka sink audit");
+    }
 }

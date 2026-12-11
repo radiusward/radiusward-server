@@ -3,7 +3,7 @@
 Design: [ADR 0070](../adr/0070-tacacs-plus.md). Protocol: [RFC 8907](https://www.rfc-editor.org/rfc/rfc8907); over TLS 1.3:
 [RFC 9887](https://www.rfc-editor.org/rfc/rfc9887).
 
-Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 (the codec), T3 (the agent), T4 (authentication), T5 (command authorization), T6 (accounting through the cluster) and T7a (the export) done, T7b next. Decisions: all three services (D1), a users-file-style rules file
+Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 (the codec), T3 (the agent), T4 (authentication), T5 (command authorization), T6 (accounting through the cluster) and T7 (the export, its load generator and check) done, T8 next. Decisions: all three services (D1), a users-file-style rules file
 (D2), TLS 1.3 from the start with plain TACACS+ opt-in per device (D3), before the generic JDBC sink (D4), accounting
 as events (D5), devices in the NAS registry (D6).
 
@@ -20,7 +20,7 @@ Each package is its own branch and pull request, with its tests and docs, merged
 | T4 | authentication, and the TACACS+ client for tests | ✅ |
 | T5 | command authorization: the rules file and its evaluation | ✅ |
 | T6 | accounting through the cluster | ✅ |
-| T7 | export of TACACS+ records to the sinks: T7a the export ✅, T7b the load generator and `verify-export` | T7a ✅ |
+| T7 | export of TACACS+ records to the sinks: T7a the export ✅, T7b the load generator and `verify-export` ✅ | ✅ |
 | T8 | embedded radiusward and the JUnit extension | |
 | T9 | interop, fault injection, dashboards | |
 | T10 | deployment and documentation | |
@@ -210,7 +210,24 @@ T7a done (2026-12-10). As built:
   by device and `task_id`, header `radiusward-type: tacacs`. The RADIUS sink forwards none of them.
 - `TacacsAccountingIT` exports through a file sink in sessions-only mode: start, watchdog and stop arrive, the
   duplicates do not.
-- T7b: `radclient tacacs load --ack-log` and `admin verify-export` for TACACS+ records.
+
+T7b done (2026-12-10). As built:
+- `radclient tacacs load` (`TacacsLoad`, public for the tests like `LoadGenerator`): tasks of a START, `--watchdogs`
+  WATCHDOGs and a STOP, each with its own `task_id` (`--task-prefix`), over `--connections` connections at `--rate`
+  records per second. A record answered ERROR or not at all is sent again unchanged, as a device does (a new
+  connection after a timeout), up to `--retries`; the same bytes, so the same record key. Every attempt goes to the
+  ack log (`task_id,index,record,acked,attempt,latency_ms`); exit 1 when a record was never acknowledged.
+- `admin verify-export --tacacs-ack-log` (`TacacsExportVerifier`), against `--jdbc-url` (`tacacs_accounting`) or a
+  sink read back through its plug-in (`--config … --sink …`): per task and record type, the export holds at least the
+  acknowledged records and at most the ones sent. Fewer is a lost record, more one stored twice; a record sent but
+  never acknowledged may be there or not, since the cluster can commit it after the device gave up. No `--members`:
+  the cluster keeps record keys only for the exact-key window.
+- `export-api`: `ExportedSessions.tacacsRecords(device, task)`, a default method that says the store cannot. The Kafka
+  sink's read-back reads the tacacs topic, one record per event id (a replay without transactions counts once), and
+  reads each topic only when asked, so a TACACS+ check needs no sessions topic.
+- Tests: `TacacsLoadTest` (a fake accounting server refusing and dropping), `TacacsExportVerifierTest`, the PostgreSQL
+  and Kafka verifier tests, and `TacacsAccountingIT`: 100 tasks through the cluster with its leader stopped
+  mid-load, every record acknowledged in the end and exported once.
 
 ## T8 Embedded radiusward and JUnit
 

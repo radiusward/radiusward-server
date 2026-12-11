@@ -13,6 +13,7 @@ import io.radiusward.export.Attributes;
 import io.radiusward.export.Batch;
 import io.radiusward.export.ExportEvent;
 import io.radiusward.export.ExportJson;
+import io.radiusward.export.ExportedSessions;
 import io.radiusward.export.FencedException;
 import io.radiusward.export.SessionSnapshot;
 import io.radiusward.export.SinkContext;
@@ -498,8 +499,15 @@ class KafkaSinkTest extends AccountingSinkContract {
         }
         Map<String, String> missing = settings("sessions");
         missing.put("topic.sessions", name + ".nowhere");
-        assertThatThrownBy(() -> new KafkaSinkProvider().exportedSessions(new SinkContext(name, 0, missing, null)))
-                .hasMessageContaining("does not exist");
+        missing.put("topic.tacacs", name + ".nowhere-tacacs");
+        try (ExportedSessions nowhere =
+                new KafkaSinkProvider().exportedSessions(new SinkContext(name, 0, missing, null))) {
+            // each topic is read on its first question: a check of TACACS+ records needs no sessions topic
+            assertThatThrownBy(() -> nowhere.session(new UUID(7, 7)))
+                    .hasMessageContaining("topic " + name + ".nowhere does not exist");
+            assertThatThrownBy(() -> nowhere.tacacsRecords(1001, "t-1"))
+                    .hasMessageContaining("topic " + name + ".nowhere-tacacs does not exist");
+        }
     }
 
     @Test

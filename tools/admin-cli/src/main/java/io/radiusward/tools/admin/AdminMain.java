@@ -34,6 +34,7 @@ import java.util.Map;
  * admin export-schema  [--type postgres]
  * admin verify-export  --jdbc-url ... [--jdbc-user u --jdbc-password p] --ack-log acks.csv --nas-id 1001 [--members ...]
  *                      | --config cluster.properties --sink stream --ack-log acks.csv --nas-id 1001 [--members ...]
+ * admin verify-export  (--jdbc-url ... | --config ... --sink ...) --tacacs-ack-log acks.csv --nas-id 1001
  * </pre>
  *
  * <p>{@code verify-acks} and {@code verify-export} take {@code --identity nas-identifier} when the NAS entry tells
@@ -68,7 +69,15 @@ public final class AdminMain {
                 case "resync" -> need(o, "members", "sink", "position");
                 case "activate-version" -> need(o, "members", "version");
                 case "verify-export" -> {
-                    need(o, "ack-log", "nas-id");
+                    if (o.containsKey("tacacs-ack-log")) {
+                        need(o, "nas-id");
+                        if (o.containsKey("members") || o.containsKey("ack-log")) {
+                            throw new IllegalArgumentException(
+                                    "--tacacs-ack-log: without --members and --ack-log (the cluster keeps no records)");
+                        }
+                    } else {
+                        need(o, "ack-log", "nas-id");
+                    }
                     if (!o.containsKey("jdbc-url")) {
                         need(o, "config", "sink");
                     }
@@ -267,6 +276,11 @@ public final class AdminMain {
         }
         try (Connection db = DriverManager.getConnection(
                 o.get("jdbc-url"), o.getOrDefault("jdbc-user", null), o.getOrDefault("jdbc-password", null))) {
+            if (o.containsKey("tacacs-ack-log")) {
+                try (io.radiusward.export.ExportedSessions table = TacacsExportVerifier.tacacsAccounting(db)) {
+                    return tacacsReport(o, table, "tacacs_accounting", out);
+                }
+            }
             AckVerifier.Report report;
             if (o.containsKey("members")) {
                 try (AdminClient admin = cluster(o)) {
@@ -283,6 +297,18 @@ public final class AdminMain {
             }
             return report(report, out);
         }
+    }
+
+    /** TACACS+ records of the ack log of {@code radclient tacacs load} against the export (ADR 0070). */
+    private static int tacacsReport(
+            Map<String, String> o, io.radiusward.export.ExportedSessions exported, String where, PrintStream out)
+            throws Exception {
+        AckVerifier.Report report = TacacsExportVerifier.verify(
+                Path.of(o.get("tacacs-ack-log")), Integer.parseInt(o.get("nas-id")), exported, where);
+        report.lost().stream().limit(20).forEach(line -> out.println("lost " + line));
+        out.println("records=" + report.sessions());
+        out.println("lost=" + report.lost().size());
+        return report.ok() ? EXIT_OK : EXIT_FAILED;
     }
 
     private static int report(AckVerifier.Report report, PrintStream out) {
@@ -335,6 +361,9 @@ public final class AdminMain {
         }
         try (ExportedSessions exported = opened) {
             String where = sink.type() + " sink " + name;
+            if (o.containsKey("tacacs-ack-log")) {
+                return tacacsReport(o, exported, where, out);
+            }
             AckVerifier.Report report;
             if (o.containsKey("members")) {
                 try (AdminClient admin = cluster(o)) {
@@ -394,6 +423,8 @@ public final class AdminMain {
                                             --nas-id <id> [--members ...]   (sessions in the database vs. acks/cluster)
                                             | --config <members' file> --sink <name> --ack-log ... --nas-id ...
                                             (a sink read back through its plug-in, e.g. Kafka)
+                                            | ... --tacacs-ack-log <acks.csv> --nas-id <device id>
+                                            (TACACS+ records of radclient tacacs load: acknowledged ones exported once)
                        verify-acks/verify-export: [--identity nas-identifier] when the NAS entry identifies devices
                        admin disconnect     --server http://<server>:<management port> [--token t] --user <name>
                                             | --nas <entry> --session <Acct-Session-Id>   (Disconnect-Request, RFC 5176)

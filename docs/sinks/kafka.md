@@ -43,6 +43,8 @@ plug-in directory from the members' configuration and loads the plug-in itself:
 ```bash
 radiusward admin verify-export --config /etc/radiusward/cluster.properties --sink kafka \
     --ack-log acks.csv --nas-id 1001 [--members m0,m1,m2]      # --members: also equal to the replicated sessions
+radiusward admin verify-export --config /etc/radiusward/cluster.properties --sink kafka \
+    --tacacs-ack-log tacacs-acks.csv --nas-id 1001               # TACACS+ records, once per event id
 ```
 
 ## Rules for consumers

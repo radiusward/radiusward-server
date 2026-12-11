@@ -23,8 +23,10 @@ import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.serialization.StringDeserializer;
 
 /**
- * The sessions topic read back as a consumer must (ADR 0069): read committed, to its end, keeping the newest version of
- * every session. The records are the sink's own {@code ExportJson} sessions, so two fields are taken by pattern.
+ * The topics read back as a consumer must (ADR 0069): read committed, to their end. Sessions keep the newest version of
+ * every session; TACACS+ records (ADR 0070) count once per event id. Each topic is read on its first question, so a
+ * check of one kind needs only its own topic. The records are the sink's own {@code ExportJson}, so the few fields
+ * needed are taken by name.
  */
 final class KafkaExportedSessions implements ExportedSessions {
 
@@ -34,10 +36,18 @@ final class KafkaExportedSessions implements ExportedSessions {
 
     private record Newest(long version, Stored stored) {}
 
-    private final Map<UUID, Newest> sessions = new HashMap<>();
+    private record Tacacs(long position, String type) {}
+
+    private final SinkContext context;
+    private Map<UUID, Newest> sessions;
+    private Map<String, Map<String, Tacacs>> tacacs; // "device:<id>:<task_id>" → event id → record
 
     KafkaExportedSessions(SinkContext context) {
-        String topic = context.setting("topic.sessions", "radiusward.sessions");
+        this.context = context;
+    }
+
+    /** Every committed record of {@code topic}, from its beginning to its end as it was when asked. */
+    private void read(String topic, java.util.function.Consumer<ConsumerRecord<String, String>> each) {
         Properties p = new Properties();
         p.putAll(KafkaSink.clientProperties(context));
         p.put(ConsumerConfig.CLIENT_ID_CONFIG, p.getProperty(ConsumerConfig.CLIENT_ID_CONFIG) + "-verify");
@@ -63,18 +73,22 @@ final class KafkaExportedSessions implements ExportedSessions {
                     throw new IllegalStateException("could not read " + topic + " to its end");
                 }
                 for (ConsumerRecord<String, String> r : consumer.poll(Duration.ofMillis(500))) {
-                    add(r);
+                    each.accept(r);
                 }
             }
         }
     }
 
-    private void add(ConsumerRecord<String, String> r) {
+    private static long version(ConsumerRecord<String, String> r) {
         Header h = r.headers().lastHeader(KafkaSink.VERSION_HEADER);
-        if (r.key() == null || r.value() == null || h == null) {
+        return h == null ? -1 : Long.parseLong(new String(h.value(), StandardCharsets.US_ASCII));
+    }
+
+    private void addSession(ConsumerRecord<String, String> r) {
+        long version = version(r);
+        if (r.key() == null || r.value() == null || version < 0) {
             return;
         }
-        long version = Long.parseLong(new String(h.value(), StandardCharsets.US_ASCII));
         UUID key = UUID.fromString(r.key());
         Newest held = sessions.get(key);
         if (held != null && held.version() >= version) {
@@ -87,14 +101,48 @@ final class KafkaExportedSessions implements ExportedSessions {
         sessions.put(key, new Newest(version, new Stored(stopped, s)));
     }
 
+    private void addTacacs(ConsumerRecord<String, String> r) {
+        Header id = r.headers().lastHeader(KafkaSink.EVENT_ID_HEADER);
+        if (r.key() == null || r.value() == null || id == null) {
+            return;
+        }
+        String marker = "\"record\":\"";
+        int at = r.value().indexOf(marker);
+        if (at < 0) {
+            return;
+        }
+        at += marker.length();
+        String type = r.value().substring(at, r.value().indexOf('"', at));
+        tacacs.computeIfAbsent(r.key(), k -> new HashMap<>())
+                .putIfAbsent(new String(id.value(), StandardCharsets.US_ASCII), new Tacacs(version(r), type));
+    }
+
     @Override
     public Stored session(UUID sessionKey) {
+        if (sessions == null) {
+            sessions = new HashMap<>();
+            read(context.setting("topic.sessions", "radiusward.sessions"), this::addSession);
+        }
         Newest n = sessions.get(sessionKey);
         return n == null ? null : n.stored();
     }
 
+    /** The tacacs topic's records keyed {@code device:<id>:<task_id>}, as the sink keys them. */
+    @Override
+    public List<String> tacacsRecords(int deviceId, String taskId) {
+        if (tacacs == null) {
+            tacacs = new HashMap<>();
+            read(context.setting("topic.tacacs", "radiusward.tacacs"), this::addTacacs);
+        }
+        return tacacs.getOrDefault("device:" + deviceId + ":" + taskId, Map.of()).values().stream()
+                .sorted(java.util.Comparator.comparingLong(Tacacs::position))
+                .map(Tacacs::type)
+                .toList();
+    }
+
     @Override
     public void close() {
-        sessions.clear();
+        sessions = null;
+        tacacs = null;
     }
 }

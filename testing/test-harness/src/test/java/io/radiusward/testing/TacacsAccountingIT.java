@@ -67,8 +67,8 @@ class TacacsAccountingIT {
         return TacacsClient.plain("127.0.0.1", server.tacacsPort(false), KEY).timeout(Duration.ofSeconds(30));
     }
 
-    @Test
-    void recordsAreCommittedOnceAndGoOnAcrossALeaderFailover() throws Exception {
+    /** Three members exporting to a file sink each, in sessions-only mode, and one RADIUS server. */
+    private void exportingCluster() {
         cluster = LocalCluster.builder(dir.resolve("cluster").toFile())
                 .members(3)
                 .radiusServers(1) // its accounting starts the log the members report their versions on
@@ -94,8 +94,10 @@ class TacacsAccountingIT {
                         null,
                         null))
                 .start();
-        RadiusServer a = server(2);
-        RadiusServer b = server(3);
+    }
+
+    /** Once the members run state version 10: TACACS+ accounting is recorded from then on. */
+    private void awaitVersion10() throws Exception {
         cluster.awaitLeader();
         cluster.awaitServersConnected();
         try (FakeNas nas = new FakeNas()) {
@@ -107,6 +109,14 @@ class TacacsAccountingIT {
                     "state version 10 activated",
                     () -> admin.state().activeVersion() >= AccountingStateMachine.STATE_VERSION);
         }
+    }
+
+    @Test
+    void recordsAreCommittedOnceAndGoOnAcrossALeaderFailover() throws Exception {
+        exportingCluster();
+        RadiusServer a = server(2);
+        RadiusServer b = server(3);
+        awaitVersion10();
         try (TacacsClient first = client(a);
                 TacacsClient second = client(b)) {
             String[] start = {"task_id=7", "start_time=1765400000", "service=shell"};
@@ -155,6 +165,88 @@ class TacacsAccountingIT {
                         "radiusward_server_tacacs_total{server=\"3\",transport=\"plain\",result=\"accounting_duplicates\"} 1");
     }
 
+    /**
+     * {@code radclient tacacs load} through the cluster while its leader is stopped (ADR 0070, T7b): every record is
+     * acknowledged in the end, and {@code verify-export}'s check finds each acknowledged one exported, none twice.
+     */
+    @Test
+    void aLoadAcrossALeaderFailoverIsExportedOnce() throws Exception {
+        exportingCluster();
+        RadiusServer server = server(2);
+        awaitVersion10();
+        Path acks = dir.resolve("tacacs-acks.csv");
+        io.radiusward.tools.radclient.TacacsLoad load =
+                new io.radiusward.tools.radclient.TacacsLoad(new io.radiusward.tools.radclient.TacacsLoad.Settings(
+                        () -> client(server).timeout(Duration.ofSeconds(5)),
+                        "load",
+                        "failover",
+                        100,
+                        1,
+                        4,
+                        100,
+                        10,
+                        acks));
+        java.util.concurrent.CompletableFuture<io.radiusward.tools.radclient.TacacsLoad.Result> running =
+                java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                    try {
+                        return load.run();
+                    } catch (java.io.IOException e) {
+                        throw new java.io.UncheckedIOException(e);
+                    }
+                });
+        Await.until(Duration.ofSeconds(30), "the load under way", () -> lineCount(acks) > 50);
+        cluster.stopNode(cluster.awaitLeader().config().nodeId());
+
+        io.radiusward.tools.radclient.TacacsLoad.Result result = running.get(5, java.util.concurrent.TimeUnit.MINUTES);
+        assertThat(result.failed()).as("every record acknowledged in the end").isZero();
+        assertThat(result.acknowledged()).isEqualTo(300);
+        assertThat(result.attempts()).as("some sent again across the failover").isGreaterThanOrEqualTo(300);
+        Await.until(
+                Duration.ofSeconds(60),
+                "every acknowledged record exported",
+                () -> verified(acks).ok());
+        io.radiusward.tools.admin.AckVerifier.Report report = verified(acks);
+        assertThat(report.sessions()).as("acknowledged records").isEqualTo(300);
+        assertThat(report.lost()).isEmpty();
+    }
+
+    private static long lineCount(Path file) {
+        try (java.util.stream.Stream<String> lines = java.nio.file.Files.lines(file)) {
+            return lines.count();
+        } catch (java.io.IOException | java.io.UncheckedIOException e) {
+            return 0;
+        }
+    }
+
+    /** The ack log against the file sinks' TACACS+ lines, as {@code verify-export} checks a store. */
+    private io.radiusward.tools.admin.AckVerifier.Report verified(Path acks) {
+        java.util.List<String> lines = tacacsLines();
+        io.radiusward.export.ExportedSessions files = new io.radiusward.export.ExportedSessions() {
+            @Override
+            public Stored session(java.util.UUID sessionKey) {
+                return null;
+            }
+
+            @Override
+            public java.util.List<String> tacacsRecords(int deviceId, String taskId) {
+                return lines.stream()
+                        .filter(l -> field(l, "device_id").equals(Integer.toString(deviceId))
+                                && field(l, "task_id").equals(taskId))
+                        .map(l -> field(l, "record"))
+                        .toList();
+            }
+
+            @Override
+            public void close() {}
+        };
+        try {
+            return io.radiusward.tools.admin.TacacsExportVerifier.verify(
+                    acks, LocalCluster.NAS_ID, files, "the file sinks");
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** The TACACS+ lines the file sinks wrote, from whichever member exported (one holds the lease at a time). */
     private java.util.List<String> tacacsLines() {
         java.util.List<String> lines = new java.util.ArrayList<>();
@@ -174,7 +266,9 @@ class TacacsAccountingIT {
             }
         }
         lines.sort(java.util.Comparator.comparingLong(l -> Long.parseLong(field(l, "log_position"))));
-        return lines.stream().distinct().toList();
+        java.util.Map<String, String> byEventId = new java.util.LinkedHashMap<>();
+        lines.forEach(l -> byEventId.putIfAbsent(field(l, "event_id"), l)); // two members may export one record
+        return java.util.List.copyOf(byEventId.values());
     }
 
     /** A field's value in a JSON line, a string's without its quotes: found by name, no regular expression. */

@@ -28,7 +28,7 @@ Gradle: `compileOnly("io.radiusward:radiusward-export-api")` for a plug-in (vers
 |---|---|
 | `AccountingSink` | `open`, `checkpointStyle`, `storedPosition` (-1 if none), `write(Batch)` (durable when it returns), `close`; `AccountingSink.of(batch -> ...)` makes one from a function for tests |
 | `SinkProvider` | `type()` (what `sink.<name>.type` names) and `create()`; `SinkProvider.of(type, factory)` makes one in code; optionally `exportedSessions(context)` to read back what the sink stored |
-| `ExportedSessions` | a sink's stored sessions read back (`session(key)`: stopped, session seconds), for `radiusward admin verify-export` |
+| `ExportedSessions` | a sink's stored sessions read back (`session(key)`: stopped, session seconds), and optionally its TACACS+ records (`tacacsRecords(device, task)`: their types in log order, one per event id), for `radiusward admin verify-export` |
 | `Batch` | the log range (`fromPosition`, `toPosition`], the lease `epoch`, the applied events, at most one snapshot per session, and the TACACS+ accounting records (the 7-argument constructor without them stays) |
 | `TacacsRecord` | one committed TACACS+ accounting record ([ADR 0070](../docs/adr/0070-tacacs-plus.md)): its record key as `eventId`, position, device, record type, user, port, remote address and arguments; exported in every storage mode |
 | `ExportEvent`, `SessionSnapshot` | an accounting event with its outcome, keys and raw attributes; a session's state with its `projectionVersion` |
