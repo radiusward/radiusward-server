@@ -29,7 +29,10 @@ class SnapshotFixtureTest {
 
     private static final Path DIR = Path.of("src/test/resources/snapshots");
 
-    /** The state every fixture records: the same events in every release. */
+    /**
+     * The state every fixture records: the same events in every release, and what a release added since; from 0.5.0
+     * TACACS+ accounting records (ADR 0070), whose keys the exact-key window keeps.
+     */
     private static AccountingStateMachine state() {
         AccountingStateMachine sm = DuplicatesPropertyTest.run(DuplicatesPropertyTest.cleanStream(new Random(7), 300));
         MachineEvents.apply(sm, 0, 0, 11, 12, 1, AccountingStateMachine.STATUS_ACCOUNTING_ON, 0, 0, 0, 0, 0, 5_000_000);
@@ -38,6 +41,9 @@ class SnapshotFixtureTest {
             sm.reportMemberVersion(m, AccountingStateMachine.STATE_VERSION, 3, false);
         }
         sm.activateVersion(AccountingStateMachine.STATE_VERSION);
+        sm.tacacsAccounting(0x7ac0_0000_0000_0001L, 0xa1, 1, 6_000_000);
+        sm.tacacsAccounting(0x7ac0_0000_0000_0001L, 0xa2, 2, 6_000_500);
+        sm.tacacsAccounting(0x7ac0_0000_0000_0001L, 0xa1, 2, 6_001_000); // sent again: a duplicate
         sm.timerScheduled(true);
         return sm;
     }
