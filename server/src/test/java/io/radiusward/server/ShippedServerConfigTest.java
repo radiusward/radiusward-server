@@ -57,6 +57,7 @@ class ShippedServerConfigTest {
         CoaConfig.from(shipped);
         ProxyConfig.from(shipped);
         RadiusServer.rejectDelay(shipped);
+        TacacsConfig.from(shipped, server.listenHost());
 
         Map<String, String> here = new HashMap<>(env);
         here.put("RADIUSWARD_SERVER_LISTEN_HOST", "127.0.0.1");
@@ -73,7 +74,9 @@ class ShippedServerConfigTest {
                 "RADSEC_DTLS_PORT",
                 "RADIUS_TCP_AUTH_PORT",
                 "RADIUS_TCP_ACCT_PORT",
-                "PROXY_COA_PORT")) {
+                "PROXY_COA_PORT",
+                "TACACS_TLS_PORT",
+                "TACACS_PLAIN_PORT")) {
             here.put("RADIUSWARD_" + port, "0");
         }
         Config local = Config.load(files, here);
@@ -105,6 +108,27 @@ class ShippedServerConfigTest {
                 started -> {
                     assertThat(started.radsecPort()).as("RadSec listening").isPositive();
                     assertThat(started.dtlsPort()).as("DTLS listening").isPositive();
+                });
+    }
+
+    @Test
+    void theComposeServersStartWithTacacs() throws Exception {
+        Path etc = compose();
+        Map<String, String> env = ShippedConfig.composeEnv(etc, "compose.yaml", "compose.tacacs.yaml");
+        assertThat(env.get("TACACS_KEY")).as("the overlay's default key").isEqualTo("tac_plus_key");
+        starts(
+                List.of(
+                        etc.resolve("server.properties"),
+                        etc.resolve("nas-clients.properties"),
+                        etc.resolve("tacacs.properties")),
+                env,
+                started -> {
+                    assertThat(started.tacacsPort(false))
+                            .as("plain TACACS+ listening")
+                            .isPositive();
+                    assertThat(started.tacacsPort(true))
+                            .as("no device uses TLS in the overlay")
+                            .isEqualTo(-1);
                 });
     }
 

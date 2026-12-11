@@ -202,7 +202,7 @@ nas.ap-cloud.dtls.identity = controller.ap-cloud.example
 
 ## TACACS+ (server)
 
-TACACS+ for device administration ([ADR 0070](adr/0070-tacacs-plus.md), being built: [plan](plans/tacacs-plus.md)).
+TACACS+ for device administration ([ADR 0070](adr/0070-tacacs-plus.md); for operators: [tacacs.md](tacacs.md)).
 A device is a NAS entry that allows it: over TLS 1.3 (RFC 9887) with a client certificate, or over plain TACACS+
 (RFC 8907) with a shared key, which only obfuscates the body and is meant for a protected management network. Each
 listener opens only when some device uses it.
@@ -310,8 +310,9 @@ The devices are read at start: adding one, or changing its `tacacs`, `tacacs.ide
 secret, needs a restart, as for RadSec, DTLS and TCP clients; so do the `tacacs.*` keys. SIGHUP and `POST /reload`
 read the rules file again (above).
 
-Ports 300 and 49 are below 1024: on Linux the RADIUS server needs `CAP_NET_BIND_SERVICE` for them, or other ports
-that a load balancer or a NAT rule maps them to.
+Ports 300 and 49 are below 1024: on Linux the RADIUS server needs `CAP_NET_BIND_SERVICE` for them (the systemd
+drop-in `radiusward-server.service.d/tacacs.conf`), or other ports that a Service, a published port or a NAT rule maps
+them to (the Helm chart and Compose listen on 3300 and 4949; [tacacs.md](tacacs.md#ports-on-each-deployment)).
 
 ```properties
 server.auth.enabled    = true                         # logins decided by the identity stores

@@ -47,7 +47,10 @@ a Helm chart, the Kafka sink plug-in and the libraries for developers. Documenta
 - **Proxying**: realms to pools of home servers over UDP, TLS, TCP or DTLS with failover and load balancing, RFC 7585
   discovery, per-realm rewriting, inner-tunnel proxying, CoA relay.
 - **CoA and Disconnect**: by user or session through an HTTP API, disconnect-oldest for Simultaneous-Use.
-- **Operations**: Prometheus metrics with five Grafana dashboards and alert rules
+- **TACACS+** for device administration, over TLS 1.3 (RFC 9887) or plain (RFC 8907): logins with the same identity
+  stores, command authorization by a rules file, accounting committed by the cluster and exported like RADIUS
+  accounting ([docs/tacacs.md](docs/tacacs.md)).
+- **Operations**: Prometheus metrics with six Grafana dashboards and alert rules
   ([monitoring](docs/operations/monitoring.md)), per-request traces, an authentication log, delayed rejects,
   configuration reload on SIGHUP; public multi-arch container images, a Helm chart and systemd units.
 - **Recovery**: a member that lost its disk reseeds itself from the others
@@ -241,7 +244,7 @@ class NasTest {
 | [`radius-dictionary-freeradius`](radius-dictionary-freeradius/README.md) | Bundled FreeRADIUS dictionaries (CC BY 4.0) |
 | [`radius-codegen`](radius-codegen/README.md) | Generates constants and the hot-attribute extractor |
 | [`radius-codec`](radius-codec/README.md) | Zero-allocation RADIUS packet codec |
-| [`tacacs-codec`](tacacs-codec/README.md) | Zero-allocation TACACS+ packet codec (RFC 8907), for the TACACS+ server being built |
+| [`tacacs-codec`](tacacs-codec/README.md) | Zero-allocation TACACS+ packet codec (RFC 8907), for the TACACS+ server ([docs/tacacs.md](docs/tacacs.md)) |
 | [`tools/radclient`](tools/radclient/README.md) | Command-line test client: accounting and Access-Requests (PAP, CHAP, MS-CHAPv2), replays, decoding, load |
 | [`tools/admin-cli`](tools/admin-cli/README.md) | replicated state, sinks, export checks against PostgreSQL or a sink's plug-in (Kafka), resync, CoA/Disconnect, state versions |
 | [`testing/test-harness`](testing/test-harness/README.md) | in-JVM local cluster, dev mode |

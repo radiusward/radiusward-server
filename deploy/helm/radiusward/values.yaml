@@ -118,6 +118,10 @@ server:
   #    secret: change-me
   #    vendor: cisco
   #    id: 1001
+  #    # TACACS+ (server.tacacs): over TLS with a certificate of server.tacacs.tls's CA, and/or plain with a key
+  #    tacacs: true
+  #    tacacsIdentity: core-sw-1.mgmt.example   # a name the certificate must carry; unset: any certificate of the CA
+  #    tacacsKey: change-me                      # plain TACACS+; or tacacsKeyExistingSecret/tacacsKeyExistingSecretKey
   auth:
     enabled: false                 # true needs at least one store
     # identity stores, asked in order
@@ -145,6 +149,23 @@ server:
     enabled: false
     port: 2083
     existingSecret: ""             # tls.crt, tls.key, ca.crt
+  # TACACS+ for device administration (docs/tacacs.md): logins with the identity stores above (needs auth.enabled),
+  # command authorization by the rules, accounting through the cluster. The Services publish the well-known ports;
+  # the container listens on unprivileged ones, so it needs no capability. Devices are NAS entries with tacacs or
+  # tacacsKey.
+  tacacs:
+    enabled: false
+    tls:
+      port: 300
+      containerPort: 3300
+      existingSecret: ""           # tls.crt, tls.key, ca.crt (the CA device certificates chain to)
+    plain:                         # only on a protected management network: the key obfuscates, it does not encrypt
+      port: 49
+      containerPort: 4949
+    # the authorization rules file; without it authorization requests get ERROR. Changes reach the running RADIUS
+    # servers without a restart (they reload the file when it changes).
+    rules: ""
+    existingRulesConfigMap: ""     # or a ConfigMap of your own with the key tacacs.rules
   # more properties for the RADIUS servers
   config: {}
   extraEnv: []

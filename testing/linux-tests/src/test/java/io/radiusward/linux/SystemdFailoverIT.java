@@ -17,7 +17,8 @@ import org.junit.jupiter.api.Test;
  * The systemd units of {@code deploy/systemd}, unchanged, with systemd as PID 1 in every container
  * ({@code docs/operations/bare-metal.md}): under load the leader's member is killed and {@code Restart=on-failure}
  * brings it back, a follower is stopped and started, a RADIUS server is reloaded (SIGHUP) and another one drains before it
- * stops. No acknowledged event is lost and every unit ends {@code active}.
+ * stops. No acknowledged event is lost and every unit ends {@code active}. With the TACACS+ drop-in, a RADIUS server
+ * binds port 49 although its user may not bind ports below 1024 otherwise.
  */
 @Epic("Fault injection")
 @Feature("systemd units")
@@ -26,8 +27,27 @@ class SystemdFailoverIT {
     @Test
     void unitsRestartReloadAndDrainWithoutLosingAcknowledgedEvents() {
         try (ContainerCluster cluster = new ContainerCluster(
-                "systemd-failover", ContainerCluster.Options.defaults().systemd(true))) {
+                "systemd-failover",
+                ContainerCluster.Options.defaults().systemd(true).tacacs())) {
             cluster.start();
+
+            // 0. TACACS+ on port 49 as the unprivileged user: the drop-in radiusward-server.service.d/tacacs.conf
+            // grants CAP_NET_BIND_SERVICE, and the containers keep Linux's limit of 1024 (docs/tacacs.md)
+            ContainerCluster.Member serverA = cluster.radiusServers().getFirst();
+            String login = cluster.radiusward(
+                            "radclient",
+                            "tacacs",
+                            "login",
+                            "--server",
+                            serverA.ip() + ":49",
+                            "--key",
+                            ContainerCluster.TACACS_KEY,
+                            "--user",
+                            "alice",
+                            "--password",
+                            "secret")
+                    .getStdout();
+            assertThat(login).as("a TACACS+ login on port 49").startsWith("PASS");
             CompletableFuture<LoadResult> load = CompletableFuture.supplyAsync(
                     () -> cluster.load(10, 3_000, 300, Duration.ofSeconds(100), "/tmp/acks.csv"));
 

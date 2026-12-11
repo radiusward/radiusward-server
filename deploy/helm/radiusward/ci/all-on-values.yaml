@@ -33,6 +33,12 @@ server:
       secret: ci-only
       vendor: cisco
       id: 1001
+    - name: core-switches
+      address: 10.30.0.0/24
+      secret: ci-only
+      tacacs: true
+      tacacsIdentity: core-sw-1.mgmt.example
+      tacacsKey: ci-only-tacacs
   auth:
     enabled: true
     stores:
@@ -57,6 +63,13 @@ server:
   radsec:
     enabled: true
     existingSecret: radsec-tls
+  tacacs:
+    enabled: true
+    tls:
+      existingSecret: tacacs-tls
+    rules: |
+      devices core core-switches
+      group:NetOps  devices=core  priv-lvl=15  commands=all
   config:
     server.auth.workers: 8
 networkPolicy:

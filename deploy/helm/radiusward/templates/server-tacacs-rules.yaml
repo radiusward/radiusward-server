@@ -1,0 +1,17 @@
+{{- /*
+Copyright 2026 The radiusward Authors
+SPDX-License-Identifier: Apache-2.0
+The TACACS+ authorization rules (docs/tacacs.md), apart from the server configuration: they are mounted as a directory,
+so a change reaches the running RADIUS servers, which reload the file, instead of restarting them.
+*/ -}}
+{{- $g := .Values.server -}}
+{{- if and $g.tacacs.enabled $g.tacacs.rules (not $g.tacacs.existingRulesConfigMap) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "radiusward.fullname" . }}-tacacs-rules
+  labels: {{- include "radiusward.labels" . | nindent 4 }}
+data:
+  tacacs.rules: |
+{{ $g.tacacs.rules | trimSuffix "\n" | indent 4 }}
+{{- end }}

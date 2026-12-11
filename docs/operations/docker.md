@@ -135,6 +135,20 @@ radclient load --server 127.0.0.1:2083 --secret radsec --transport radsec \
     --tls-cert certs/client.pem --tls-key certs/client.key --tls-ca certs/ca.pem --rate 500 --duration 30s
 ```
 
+## TACACS+
+
+[`compose.tacacs.yaml`](../../deploy/compose/compose.tacacs.yaml) turns on TACACS+ ([tacacs.md](../tacacs.md)) on both
+RADIUS servers: plain TACACS+ for the compose network's devices with the key `$TACACS_KEY` (default `tac_plus_key`),
+logins with the demo users, the rules of [config/tacacs.rules](../../deploy/compose/config/tacacs.rules), accounting
+through the cluster into PostgreSQL's `tacacs_accounting`. The containers listen on 4949; port 49 of this machine
+leads to server-a, 1049 to server-b.
+
+```bash
+docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.tacacs.yaml up -d --wait
+docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.tacacs.yaml run --rm tools \
+    tacacs login --server server-a:4949 --key tac_plus_key --user alice --password secret
+```
+
 ## EAP
 
 [`compose.eap.yaml`](../../deploy/compose/compose.eap.yaml) turns on the TLS-based EAP methods (EAP-TLS, PEAP, TTLS,

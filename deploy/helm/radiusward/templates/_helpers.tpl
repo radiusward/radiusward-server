@@ -133,4 +133,17 @@ prometheus.io/path: /metrics
 {{- if .radsec.enabled }}
 - {name: radsec, port: {{ .radsec.port }}, targetPort: radsec, protocol: TCP}
 {{- end }}
+{{- if .tacacs.enabled }}
+{{- if .tacacs.tls.existingSecret }}
+- {name: tacacs-tls, port: {{ .tacacs.tls.port }}, targetPort: tacacs-tls, protocol: TCP}
+{{- end }}
+{{- if include "radiusward.tacacsPlain" . }}
+- {name: tacacs-plain, port: {{ .tacacs.plain.port }}, targetPort: tacacs-plain, protocol: TCP}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/* "true" when a NAS entry has a plain TACACS+ key: the plain listener opens only then */}}
+{{- define "radiusward.tacacsPlain" -}}
+{{- range .nas }}{{ if or .tacacsKey .tacacsKeyExistingSecret }}true{{ break }}{{ end }}{{ end -}}
 {{- end -}}

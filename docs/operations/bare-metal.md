@@ -35,6 +35,15 @@ sudo install -m 0644 deploy/systemd/radiusward-server.service /etc/systemd/syste
 sudo systemctl daemon-reload && sudo systemctl enable --now radiusward-server
 ```
 
+With TACACS+ ([tacacs.md](../tacacs.md)) on its ports 300 and 49, also the drop-in that grants the unit
+`CAP_NET_BIND_SERVICE` and nothing else:
+
+```bash
+sudo install -D -m 0644 deploy/systemd/radiusward-server.service.d/tacacs.conf \
+     /etc/systemd/system/radiusward-server.service.d/tacacs.conf
+sudo systemctl daemon-reload && sudo systemctl restart radiusward-server
+```
+
 ## Configuration
 
 - `cluster.members` lists the three member hosts in member-id order, the same on every member and RADIUS server. Use IP
@@ -49,7 +58,8 @@ sudo systemctl daemon-reload && sudo systemctl enable --now radiusward-server
   scale as in [docker.md](docker.md). `/dev/shm` is a tmpfs of half the RAM by default, which is enough.
 - Disks: the member's data directory needs a file system that honours fsync; local SSDs are recommended.
 - Firewall: members talk to each other on `cluster.base.port + 100 × id + 0…5` (UDP); RADIUS servers reach the members'
-  ingress ports; NAS devices reach the RADIUS servers on 1812/1813 UDP (and 2083 TCP for RadSec).
+  ingress ports; NAS devices reach the RADIUS servers on 1812/1813 UDP (and 2083 TCP for RadSec, 300 and 49 TCP for
+  TACACS+).
 
 ## Backup
 
@@ -68,7 +78,8 @@ RADIUS server host, never on a member. Restoring after a lost quorum: [backup.md
 - Logs go to the journal (`journalctl -u radiusward-node`); metrics on the management port (`/metrics`,
   [monitoring.md](monitoring.md)).
 
-The units are hardened (`ProtectSystem=strict`, no capabilities, only the data directory and `/dev/shm` writable);
+The units are hardened (`ProtectSystem=strict`, no capabilities but the TACACS+ drop-in's, only the data directory and
+`/dev/shm` writable);
 `systemd-analyze security` rates the member unit 4.5 ("OK"). `SystemdFailoverIT` (nightly `linux-tests`) runs the
 units unchanged with systemd as PID 1 in containers: a killed member is restarted by `Restart=on-failure`, a stopped
 one ends `inactive` (the JVM's exit status 143 after SIGTERM counts as success, `SuccessExitStatus=143`), reload and

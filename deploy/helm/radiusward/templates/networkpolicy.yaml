@@ -54,6 +54,17 @@ spec:
         {{- if .Values.server.radsec.enabled }}
         - {port: {{ .Values.server.radsec.port }}, protocol: TCP}
         {{- end }}
+        {{- with .Values.server.tacacs }}
+        {{- if .enabled }}
+        {{- /* the pods' ports: the Services map 300 and 49 to them */}}
+        {{- if .tls.existingSecret }}
+        - {port: {{ .tls.containerPort }}, protocol: TCP}
+        {{- end }}
+        {{- if include "radiusward.tacacsPlain" $.Values.server }}
+        - {port: {{ .plain.containerPort }}, protocol: TCP}
+        {{- end }}
+        {{- end }}
+        {{- end }}
 {{- if .Values.backup.enabled }}
 ---
 apiVersion: networking.k8s.io/v1
