@@ -79,6 +79,10 @@ Choices made while building, within the decisions above; details in the [plan](.
 - **Not implemented:** change-password, since identity stores only look users up (a write operation per store would
   need an ADR of its own); and SENDAUTH, which RFC 8907 §10.5.3 says servers should not implement. Both are answered
   with FAIL (§5.4.2). An MS-CHAPv2 PASS carries no authenticator response, for which RFC 8907 has no place.
+- **The header minor version is checked strictly** (§5.4.2: 1 for PAP, CHAP and MS-CHAP, 0 for ASCII); a mismatch is
+  answered with ERROR, not accepted (decided again 2026-12-11, after the interop test found a client library that
+  sends PAP with 0). The ERROR's server message and a rate-limited WARN naming the device say why, so the operator of
+  a device that fails this way finds the reason without a packet capture.
 - **The rules file (D2)** has device groups, command sets of permit and deny patterns over the whole command line, and
   rules naming users, store groups or everyone; the first match decides, none denies. It is decided on workers of its
   own, since a user's groups come from the identity stores; groups' check items, conditions on RADIUS requests, do

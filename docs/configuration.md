@@ -222,6 +222,13 @@ no authenticator response (the `S=` string a RADIUS Access-Accept carries in MS-
 place for it, so a device that insists on verifying the server (mutual authentication) fails such a login; use PAP or
 MS-CHAPv1 with it, or TACACS+ over TLS, which authenticates the server by its certificate.
 
+PAP, CHAP and MS-CHAP logins must come with header minor version 1 and ASCII logins with 0 (RFC 8907 §5.4.2); a
+login with the other is answered with ERROR, whose server message says so (*PAP, CHAP and MS-CHAP logins need TACACS+
+minor version 1 (RFC 8907 section 5.4.2)*), and counted as `bad_version`. The log says which device sent it, from
+where, the login type and both versions: a WARN at the first such login of a device, then at most one a minute with
+the count since, and every one at DEBUG (`TacacsAgent`). Some TACACS+ client libraries send PAP with minor version 0;
+such a device logs in with ASCII instead, or after an update of its client.
+
 **Command authorization** (RFC 8907 §6) is decided by the rules file `tacacs.rules`, on workers of its own: who may
 start a shell on which devices with which privilege, and which commands they may run there. Without the file,
 authorization requests are answered with ERROR, so a device goes on to its next method (its local users, say).
