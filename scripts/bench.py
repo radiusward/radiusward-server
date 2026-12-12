@@ -395,6 +395,12 @@ def expires_within(directory, seconds):
     return not os.path.exists(pem) or run(["openssl", "x509", "-checkend", str(seconds), "-noout", "-in", pem]).returncode != 0
 
 
+def certificates_dir(out):
+    """Where a run makes its throwaway certificates: beside the results, never in them, since CI uploads the results
+    directory as an artifact and a private key, even a throwaway one, has no place there."""
+    return os.path.abspath(out).rstrip(os.sep) + "-certificates"
+
+
 def certificates(directory):
     """A throwaway CA, the RADIUS servers' certificate and a NAS client certificate (P-256, two days), PEM, the keys
     PKCS#8 and readable by the containers' user. Returns the directory."""
@@ -915,7 +921,7 @@ def main():
         if given and expires_within(given, 86_400):  # the throwaway ones last two days: a stale one fails every TLS step
             sys.exit(f"RADSEC_CERTS={given}: the servers' certificate is missing or expires within a day; make new ones"
                      f" with scripts/bench.py --certificates {given}")
-        args.radsec_certs = os.path.abspath(given or certificates(os.path.join(args.out, "radsec")))
+        args.radsec_certs = os.path.abspath(given or certificates(certificates_dir(args.out)))
         os.environ["RADSEC_CERTS"] = args.radsec_certs
         if any(w in RADSEC_WORKLOADS for w in workloads):
             EXTRA_FILES.append(RADSEC_FILE)

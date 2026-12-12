@@ -341,6 +341,14 @@ class RadsecTest(unittest.TestCase):
         self.assertFalse(limited)
 
     @unittest.skipUnless(subprocess.run(["openssl", "version"], capture_output=True).returncode == 0, "no openssl")
+    def test_the_certificates_are_made_beside_the_results_not_in_them(self):
+        out = os.path.join("testing", "benchmarks", "target", "bench")
+        made = bench.certificates_dir(out)
+        self.assertEqual(made, os.path.abspath(out) + "-certificates")
+        self.assertFalse(os.path.commonpath([made, os.path.abspath(out)]) == os.path.abspath(out),
+                         "the results directory is uploaded as an artifact: no key may be under it")
+        self.assertEqual(bench.certificates_dir(out + os.sep), made)
+
     def test_throwaway_certificates_last_two_days_and_a_stale_directory_is_recognised(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:

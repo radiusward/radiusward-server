@@ -98,8 +98,9 @@ and the harness waits until every member is ready again.
 - **RadSec** (`radsec`, `radsec-access`): the accounting and authentication ladders over long-lived TLS connections
   (RFC 6614, `radclient load --transport radsec`), against the stack with
   [`compose.radsec.yaml`](../../deploy/compose/compose.radsec.yaml) and throwaway certificates (a CA, the servers'
-  and a NAS certificate, made with `openssl` in `<out>/radsec`, or `RADSEC_CERTS`). A request is not resent on its
-  connection (RFC 6613 §2.6.1): one without an answer within the timeout fails the step. The RADIUS server's RadSec
+  and a NAS certificate, made with `openssl` in `<out>-certificates`, beside the results and never uploaded with
+  them, or `RADSEC_CERTS`). A request is not resent on its connection (RFC 6613 §2.6.1): one without an answer within
+  the timeout fails the step. The RADIUS server's RadSec
   agent does its record encryption on one thread, so its ceiling may lie below UDP's; these ladders say where.
 - **TCP and DTLS** (`tcp`, `dtls`): the accounting ladder over long-lived plain TCP connections to ports 1813 (RFC 6613,
   `--transport tcp`, the NAS's secret) and over DTLS 1.2 associations to UDP port 2083 (RFC 7360, `--transport dtls`,
