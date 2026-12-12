@@ -33,17 +33,17 @@ class TacacsVersionWarningsTest {
 
     @Test
     void loginTypesByTheirRfcNames() {
-        assertThat(TacacsAgent.loginName(io.radiusward.tacacs.codec.Tacacs.AUTHEN_TYPE_PAP))
+        assertThat(TacacsLogins.loginName(io.radiusward.tacacs.codec.Tacacs.AUTHEN_TYPE_PAP))
                 .isEqualTo("PAP");
-        assertThat(TacacsAgent.loginName(io.radiusward.tacacs.codec.Tacacs.AUTHEN_TYPE_CHAP))
+        assertThat(TacacsLogins.loginName(io.radiusward.tacacs.codec.Tacacs.AUTHEN_TYPE_CHAP))
                 .isEqualTo("CHAP");
-        assertThat(TacacsAgent.loginName(io.radiusward.tacacs.codec.Tacacs.AUTHEN_TYPE_MSCHAP))
+        assertThat(TacacsLogins.loginName(io.radiusward.tacacs.codec.Tacacs.AUTHEN_TYPE_MSCHAP))
                 .isEqualTo("MS-CHAP");
-        assertThat(TacacsAgent.loginName(io.radiusward.tacacs.codec.Tacacs.AUTHEN_TYPE_MSCHAPV2))
+        assertThat(TacacsLogins.loginName(io.radiusward.tacacs.codec.Tacacs.AUTHEN_TYPE_MSCHAPV2))
                 .isEqualTo("MS-CHAPv2");
-        assertThat(TacacsAgent.loginName(io.radiusward.tacacs.codec.Tacacs.AUTHEN_TYPE_ASCII))
+        assertThat(TacacsLogins.loginName(io.radiusward.tacacs.codec.Tacacs.AUTHEN_TYPE_ASCII))
                 .isEqualTo("ASCII");
-        assertThat(TacacsAgent.loginName(0x7f)).isEqualTo("unknown type");
+        assertThat(TacacsLogins.loginName(0x7f)).isEqualTo("unknown type");
     }
 
     @Test

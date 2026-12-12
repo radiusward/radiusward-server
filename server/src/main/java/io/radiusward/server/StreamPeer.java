@@ -73,6 +73,32 @@ abstract class StreamPeer implements EngineLoop.Stream {
     /** Every handshake thread is busy and their queue full: counted by the subclass, the connection then closed. */
     abstract void handshakePoolFull();
 
+    /** Whole packets from the plaintext, each to the agent; the input grown or the connection paused as needed. */
+    abstract void dispatch() throws IOException;
+
+    /**
+     * Reads what arrived and acts on it: handshake steps, then packets to the agent; then writes what that produced.
+     * Nothing while reads are held ({@link #holdReads}): what is unread stays on the socket.
+     *
+     * @return {@code false} if the peer closed the connection
+     * @throws IOException on a broken connection, a failed handshake or a malformed packet (close)
+     */
+    final boolean read(long now) throws IOException {
+        if (holdReads()) {
+            return true; // not asked for reads meanwhile
+        }
+        if (engine == null) {
+            if (channel.read(appIn) < 0) {
+                return false;
+            }
+            lastActivity = now;
+            dispatch();
+            flush();
+            return true;
+        }
+        return readTls(now);
+    }
+
     /**
      * Reads TLS records and drives the engine over them, then writes what that produced.
      *

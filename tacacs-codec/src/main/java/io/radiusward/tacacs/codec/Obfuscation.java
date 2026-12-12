@@ -54,6 +54,25 @@ public final class Obfuscation {
                 key);
     }
 
+    /**
+     * Hides or reveals, in place, the body of the whole packet of {@code length} bytes at {@code offset}, by the fields
+     * of its own header, whatever its flags say: for a reply just written, or a packet read from a socket, whose header
+     * has not been checked. A packet shorter than a header is left alone.
+     */
+    public void apply(MutableDirectBuffer buffer, int offset, int length, byte[] key) {
+        if (length < Tacacs.HEADER_LENGTH) {
+            return;
+        }
+        apply(
+                buffer,
+                offset + Tacacs.HEADER_LENGTH,
+                length - Tacacs.HEADER_LENGTH,
+                buffer.getInt(offset + 4, java.nio.ByteOrder.BIG_ENDIAN),
+                buffer.getByte(offset) & 0xFF,
+                buffer.getByte(offset + 2) & 0xFF,
+                key);
+    }
+
     /** As above, from the header's fields: for a packet being written, before its header is read back. */
     public void apply(
             MutableDirectBuffer buffer,

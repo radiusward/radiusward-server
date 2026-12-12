@@ -17,7 +17,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import org.agrona.DirectBuffer;
-import org.agrona.concurrent.Agent;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -28,7 +27,7 @@ import org.apache.logging.log4j.Logger;
  * an ERROR, so it goes on to its next method. On a worker thread: it may wait for a directory, and it allocates (the
  * user's name, groups and command as strings), like the RADIUS rules and stores do.
  */
-final class TacacsAuthorizer implements Agent {
+final class TacacsAuthorizer extends SlotWorker {
 
     private static final Logger LOG = LogManager.getLogger(TacacsAuthorizer.class);
     private static final byte[] NOT_AUTHORIZED = "not authorized".getBytes(StandardCharsets.US_ASCII);
@@ -61,7 +60,6 @@ final class TacacsAuthorizer implements Agent {
         };
     }
 
-    private final int index;
     private final TacacsAuthorizations slots;
     private final TacacsRulesFile rules;
     private final Groups groups;
@@ -69,41 +67,27 @@ final class TacacsAuthorizer implements Agent {
     private final TacacsPacket header = new TacacsPacket();
     private final AuthorRequest request = new AuthorRequest();
     private final TacacsEncoder encoder = new TacacsEncoder();
-    private long errors;
 
     /** @param devices the devices' NAS entry names by index */
     TacacsAuthorizer(int index, TacacsAuthorizations slots, TacacsRulesFile rules, Groups groups, String[] devices) {
-        this.index = index;
+        super(index, slots.work, slots.done, slots.replyLength);
         this.slots = slots;
         this.rules = rules;
         this.groups = groups;
         this.devices = devices;
     }
 
+    /** A rule or a store failed in a way it should not: ERROR, so the device goes on to its next method. */
     @Override
-    public int doWork() {
-        Integer id = slots.work.poll();
-        if (id == null) {
-            return 0;
+    int failed(int slot, RuntimeException e) {
+        if (logFailure()) {
+            LOG.warn("TACACS+ authorization failed ({} times on worker {}): {}", failures(), index, e.toString());
         }
-        int slot = id;
-        int length;
-        try {
-            length = decide(slot);
-        } catch (RuntimeException e) { // a rule or a store failing in a way it should not
-            if (errors++ % 1000 == 0) { // never a log line per request
-                LOG.warn("TACACS+ authorization failed ({} times on worker {}): {}", errors, index, e.toString());
-            }
-            length = error(slot, UNAVAILABLE);
-        }
-        slots.replyLength[slot] = length;
-        while (!slots.done.offer(id)) {
-            Thread.onSpinWait(); // the done queue has a place for every slot: only momentarily contended
-        }
-        return 1;
+        return error(slot, UNAVAILABLE);
     }
 
-    private int decide(int slot) {
+    @Override
+    int decide(int slot) {
         int offset = slots.requestOffset(slot);
         if (header.wrapRequest(slots.requests, offset, slots.requestLength[slot], Integer.MAX_VALUE) != TacacsStatus.OK
                 || request.wrap(slots.requests, header.bodyOffset(), header.bodyLength()) != TacacsStatus.OK) {

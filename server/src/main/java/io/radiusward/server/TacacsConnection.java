@@ -87,25 +87,6 @@ final class TacacsConnection extends StreamPeer {
         return engine != null;
     }
 
-    /**
-     * Reads what arrived and acts on it: handshake steps, then packets to the agent; then writes what that produced.
-     *
-     * @return {@code false} if the peer closed the connection
-     * @throws IOException on a broken connection, a failed handshake or a malformed packet (close)
-     */
-    boolean read(long now) throws IOException {
-        if (engine == null) {
-            if (channel.read(appIn) < 0) {
-                return false;
-            }
-            lastActivity = now;
-            dispatch();
-            flush();
-            return true;
-        }
-        return readTls(now);
-    }
-
     @Override
     boolean holdReads() {
         return closing;
@@ -130,7 +111,8 @@ final class TacacsConnection extends StreamPeer {
     }
 
     /** Whole TACACS+ packets from the plaintext, each to the agent; the input grown for a longer one on its way. */
-    private void dispatch() throws IOException {
+    @Override
+    void dispatch() throws IOException {
         ByteBuffer in = appIn;
         int waiting = 0; // the length of a packet not all here yet
         in.flip();

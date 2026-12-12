@@ -226,7 +226,7 @@ PAP, CHAP and MS-CHAP logins must come with header minor version 1 and ASCII log
 login with the other is answered with ERROR, whose server message says so (*PAP, CHAP and MS-CHAP logins need TACACS+
 minor version 1 (RFC 8907 section 5.4.2)*), and counted as `bad_version`. The log says which device sent it, from
 where, the login type and both versions: a WARN at the first such login of a device, then at most one a minute with
-the count since, and every one at DEBUG (`TacacsAgent`). Some TACACS+ client libraries send PAP with minor version 0;
+the count since, and every one at DEBUG (`TacacsLogins`). Some TACACS+ client libraries send PAP with minor version 0;
 such a device logs in with ASCII instead, or after an update of its client.
 
 **Command authorization** (RFC 8907 §6) is decided by the rules file `tacacs.rules`, on workers of its own: who may
