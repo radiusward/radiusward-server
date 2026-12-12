@@ -34,7 +34,7 @@ final class TacacsSessions {
     private static final int FIELD = 255;
 
     /** The longest RADIUS State (RFC 2865 §5.24): one attribute's value. */
-    private static final int STATE = 253;
+    private static final int MAX_RADIUS_STATE = 253;
 
     private final int[] id;
     private final int[] type;
@@ -78,7 +78,7 @@ final class TacacsSessions {
         remote = new byte[capacity][FIELD];
         remoteLength = new int[capacity];
         loginType = new int[capacity];
-        radiusState = new byte[capacity][STATE];
+        radiusState = new byte[capacity][MAX_RADIUS_STATE];
         radiusStateLength = new int[capacity];
     }
 
