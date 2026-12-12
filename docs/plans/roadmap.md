@@ -25,6 +25,11 @@ Alongside the phases: benchmarks, weekly on GitHub and on demand on AWS ([plan](
 Kubernetes suites ([plan](test-reports.md), [ADR 0064](../adr/0064-test-reports.md)); the documentation for operators
 and developers at [radiusward.com](https://radiusward.com/docs/).
 
+**Watching:** EAP-FIDO, logins to Wi‑Fi and wired 802.1X with a passkey or FIDO2 key instead of a password
+([draft-ietf-emu-eap-fido](https://datatracker.ietf.org/doc/draft-ietf-emu-eap-fido/)). The draft has had no revision
+since March 2025 and has expired, and no mainstream operating system has a supplicant for it; it becomes a plan when
+there is a client to use it. Until then, logins without a password are EAP-TLS with client certificates (done).
+
 State-machine versions are gated since 2026-11-09 ([ADR 0005](../adr/0005-log-determinism-versioning.md)): version 5 is
 the baseline of the first release; every later rule change gets a new version and `atLeast(n)`, activated by the
 cluster once all members run it. Version 10 is current (TACACS+ accounting and the export-lag guard).
