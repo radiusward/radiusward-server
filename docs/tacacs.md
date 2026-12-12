@@ -7,7 +7,8 @@ done. Design and decisions: [ADR 0070](adr/0070-tacacs-plus.md); every setting:
 
 - **Authentication**: PAP, CHAP, MS-CHAPv1/v2 and the interactive ASCII login, and `enable` to a privilege level.
   Decided by the same identity stores, verifiers and check items as RADIUS logins: a TACACS+ login is an
-  Access-Request inside the RADIUS server.
+  Access-Request inside the RADIUS server. Users with a one-time code as a second factor log in too
+  ([below](#one-time-codes)).
 - **Authorization**: a rules file says who may start a shell on which devices, at which privilege, and which
   commands they may run there.
 - **Accounting**: each record is committed by the cluster before the device gets SUCCESS, like RADIUS accounting; a
@@ -142,6 +143,25 @@ radclient tacacs load --server server-a:49 --key ... --tasks 1000 --rate 100 --a
 radiusward admin verify-export --jdbc-url jdbc:postgresql://db/radius --tacacs-ack-log tacacs-acks.csv --nas-id 1001
 ```
 
+## One-time codes
+
+A user with `TOTP-Secret` in an identity store needs a code from an authenticator app after the password
+([ADR 0053](adr/0053-totp.md), `auth.totp.*` in [configuration.md](configuration.md)), on TACACS+ as on RADIUS:
+
+| `auth.totp.mode` | Interactive (ASCII) login | PAP | CHAP, MS-CHAP |
+|---|---|---|---|
+| `challenge` (default) | after the right password the device is asked for data (GETDATA, not echoed) with `auth.totp.prompt` as the message; the code the user types is checked, then PASS or FAIL | FAIL: a single-round login cannot be asked for more; its message says to log in interactively or append the code | FAIL |
+| `append` | the code typed after the password | the code after the password | FAIL |
+
+Most devices log administrators in with the interactive login and show the prompt as it comes, so `challenge` needs
+nothing on the device. A wrong password is never asked for a code, and a code is accepted once per user. Both rounds of
+a login stay on one connection, so they reach the same RADIUS server as a challenge must.
+
+```bash
+radclient tacacs login --server 127.0.0.1:49 --key tac_plus_key --user bob --password secret \
+               --method ascii --code 123456
+```
+
 ## Monitoring and troubleshooting
 
 The **radiusward · TACACS+** dashboard and four alert rules ([monitoring.md](operations/monitoring.md)) cover
@@ -163,5 +183,6 @@ Every login is also in the authentication log, and every authorization decision 
 
 Interop with two independent clients over TLS and plain (`TacacsInteropIT`); the leader killed under accounting load
 and every acknowledged record exported once (`TacacsFailoverIT`, nightly); records refused without a majority, sent
-again and kept once (`TacacsAccountingIT`); the minor-version rule, every login method and the rules
+again and kept once (`TacacsAccountingIT`); the minor-version rule, every login method, one-time codes in both modes
+(`TacacsAuthenticationIT`) and the rules
 ([testing strategy](testing/strategy.md)).

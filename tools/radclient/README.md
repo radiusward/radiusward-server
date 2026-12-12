@@ -58,7 +58,7 @@ radclient auth --server 127.0.0.1:1812 --secret testing123 --user alice --passwo
 
 # a TACACS+ login, authorization or accounting request; exit 0 on PASS (or PASS_ADD, PASS_REPL, SUCCESS)
 radclient tacacs login --server 127.0.0.1:49 --key tac_plus_key --user alice --password secret \
-               [--method pap|chap|mschap|mschapv2|ascii] [--enable 15]
+               [--method pap|chap|mschap|mschapv2|ascii [--code 123456]] [--enable 15]
 radclient tacacs author --server 127.0.0.1:300 --tls-ca ca.pem --tls-cert device.pem --tls-key device.key \
                --user alice --arg service=shell --arg cmd=show --arg cmd-arg=running-config
 radclient tacacs acct --server 127.0.0.1:49 --key tac_plus_key --user alice --acct start --arg task_id=1

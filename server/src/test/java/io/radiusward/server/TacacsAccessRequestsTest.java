@@ -51,7 +51,9 @@ class TacacsAccessRequestsTest {
                 b("tty1"),
                 4,
                 b("192.0.2.9"),
-                9);
+                9,
+                null,
+                0);
     }
 
     private void wrap(int length) {
@@ -194,10 +196,51 @@ class TacacsAccessRequestsTest {
                 longField,
                 255,
                 longField,
-                255);
+                255,
+                null,
+                0);
         wrap2(length);
         assertThat(packet.findAttribute(Ietf.NAS_PORT_ID)).isNegative();
         assertThat(packet.findAttribute(Ietf.CALLING_STATION_ID)).isNegative();
+    }
+
+    @Test
+    void theCodeThatAnswersAChallengeCarriesItsState() {
+        byte[] u = b("alice");
+        byte[] code = b("123456");
+        byte[] state = new byte[16];
+        java.util.Arrays.fill(state, (byte) 0x5A);
+        int length = requests.write(
+                out,
+                3,
+                SECRET,
+                false,
+                u,
+                u.length,
+                Tacacs.AUTHEN_TYPE_ASCII,
+                new UnsafeBuffer(code),
+                0,
+                code.length,
+                null,
+                0,
+                null,
+                0,
+                state,
+                state.length);
+        wrap2(length);
+        int at = packet.findAttribute(Ietf.STATE);
+        assertThat(at).as("State of the challenge").isNotNegative();
+        byte[] sent = new byte[packet.valueLength(at)];
+        packet.buffer().getBytes(packet.valueOffset(at), sent);
+        assertThat(sent).isEqualTo(state);
+        assertThat(packet.findAttribute(Ietf.USER_PASSWORD))
+                .as("the code as the password")
+                .isNotNegative();
+
+        wrap2(write(false, "alice", Tacacs.AUTHEN_TYPE_PAP, b("pw")));
+        assertThat(packet.findAttribute(Ietf.STATE))
+                .as("no State without a challenge")
+                .isNegative();
     }
 
     private void wrap2(int length) {
@@ -226,6 +269,8 @@ class TacacsAccessRequestsTest {
                         new UnsafeBuffer(b("p")),
                         0,
                         1,
+                        null,
+                        0,
                         null,
                         0,
                         null,
