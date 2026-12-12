@@ -72,8 +72,8 @@
 | [0068](0068-embedded-radiusward-and-maven-central.md) | An embedded radiusward (one member, one RADIUS server) for development and tests, published on Maven Central under `io.radiusward` | Accepted |
 | [0069](0069-kafka-sink.md) | A Kafka sink: one Kafka transaction per batch with its checkpoint, fenced by `transactional.id` and epoch, topics keyed by session | Accepted |
 | [0070](0070-tacacs-plus.md) | TACACS+ for device administration: an agent in the RADIUS server, TLS 1.3 (RFC 9887), command authorization, accounting through the cluster | Accepted |
-| [0072](0072-bounded-sweep.md) | Bounded sweep: at most 10,000 idle sessions closed per sweep, the next one 100 ms later (state version 9), and exporter batches bounded by their rows plus one log entry | Accepted |
 | [0071](0071-exporter-allocation.md) | Exporter allocation: the PostgreSQL sink writes its COPY data as bytes straight from the attributes (X2), the attribute JSON and export records as bytes for PostgreSQL, File and Kafka (X4); decode-once (X1) and attribute views instead of copies (X3) measured and dropped | Accepted |
+| [0072](0072-bounded-sweep.md) | Bounded sweep: at most 10,000 idle sessions closed per sweep, the next one 100 ms later (state version 9), and exporter batches bounded by their rows plus one log entry | Accepted |
 | [0073](0073-http-identity-store.md) | An HTTP identity store and credential verifier: a fixed JSON contract with every request attribute (canonical JSON version 2, vendor-specific and unknown ones included), reply items for any attribute, bounded waiting, HTTPS by default | Accepted |
 
 Format: context, decision, consequences. A superseded ADR stays and links to its replacement.

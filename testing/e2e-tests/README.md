@@ -24,6 +24,8 @@ logs in the message, since the temp directory is not kept in CI.
 | `AccountingOnOffIT` | Accounting-On closes the NAS's sessions |
 | `RollingUpgradeIT` | members restarted one by one with a release knowing a newer state version: activated automatically when the last one runs it, same digest everywhere; a member rolled back afterwards stops |
 | `DevicesBehindNatIT` | NAS entry with `identity = nas-identifier`: two access points with the same Acct-Session-Id are two sessions; an Accounting-On stops only the rebooted one's |
-| `VendorFixturesIT` | all 21 vendor fixtures acknowledged and replicated |
+| `VendorFixturesIT` | all 33 vendor fixtures acknowledged and replicated |
+| `ConfigReloadIT` | SIGHUP to a RADIUS server whose NAS entry named the wrong address and now names the right one: the NAS is answered after the reload, the process keeps running |
+| `KafkaPluginIT` | the release's Kafka plug-in zip in `export.plugins.dir` of members started from `radiusward.jar`: the sink type is found and opened, the Kafka client logs into the member's log (no broker needed) |
 
 Process logs of failed tests stay in their temp directory (path in the failure message).

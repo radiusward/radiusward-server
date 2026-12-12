@@ -42,6 +42,8 @@ guest   Cleartext-Password := "guest", Expiration := "Dec 31 2026"
 - A changed file with errors is logged with its line number and the previous users stay in use.
 - Stored password formats (cleartext, SHA-crypt, bcrypt, yescrypt, …) are checked by the RADIUS server
   ([ADR 0048](../../docs/adr/0048-password-formats.md)).
+- The same users log in over TACACS+ ([TACACS+](../../docs/tacacs.md)); having no groups, they are named in the
+  TACACS+ rules by user name.
 
 ## Configuration
 

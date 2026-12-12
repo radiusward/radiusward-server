@@ -6,7 +6,7 @@
 # radiusward:dev, the test image radiusward-test:dev (LazyFS, iptables) and radiusward-systemd:dev (systemd as PID 1
 # with the units of deploy/systemd, SystemdFailoverIT), then runs the tests.
 #
-#   scripts/linux-tests.sh                       all tests (~15 min)
+#   scripts/linux-tests.sh                       all tests (about 2 hours)
 #   scripts/linux-tests.sh PowerLossIT           one test class (comma-separated list works too)
 #   SKIP_BUILD=1 scripts/linux-tests.sh ...      reuse the images
 #   LINUX_TESTS_ARGS="-Dradiusward.outage.minutes=3 -Dradiusward.purge.minutes=8" scripts/linux-tests.sh

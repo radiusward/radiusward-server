@@ -41,7 +41,8 @@ once on a fresh channel (the next server), then the request is not answered. The
 MS-CHAPv2 logons (Samba: `ntlm auth = mschapv2-and-ntlmv2-only`; Windows allows them with `MSV1_0_ALLOW_MSVCHAPV2`).
 
 **Tunnels.** PEAP (inner MS-CHAPv2 or GTC) and TTLS (inner MS-CHAPv2 or PAP) use this verifier for their inner
-credential; tested against Samba AD end to end (`TunnelNetlogonIT`).
+credential; tested against Samba AD end to end (`TunnelNetlogonIT`). TACACS+ logins of the users who reach it, which the
+RADIUS server decides as Access-Requests, are checked by it too ([TACACS+](../../docs/tacacs.md)).
 
 **Outages.** Tested with a domain controller that does not answer (failover to the next one) and one frozen mid-way
 (no answers meanwhile, a fresh channel afterwards, no RADIUS server restart).

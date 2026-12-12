@@ -73,17 +73,17 @@ and friends, E3), so a class written for a test runs unchanged as a plug-in. The
 |---|---|
 | `authPort()`, `accountingPort()`, `host()` | where to send requests |
 | `client()`, `accountingClient()` | a `RadiusClient` of either port with the first NAS entry's secret |
-| `accounting()`, `awaitAccounting(n)` | the committed events, as every sink gets them |
+| `accounting()`, `awaitAccounting(n)`, `awaitAccounting(n, timeout)` | the committed events, as every sink gets them (waiting up to 10 s, or `timeout`) |
 | `session(acctSessionId)`, `session(nas, acctSessionId)`, `activeSessions(user)` | the replicated state, as the CoA API reads it |
-| `authPort(i)`, `accountingPort(i)`, `client(i)`, `server(i)` | the same for RADIUS server `i` |
+| `authPort(i)`, `accountingPort(i)`, `client(i)`, `accountingClient(i)`, `server(i)` | the same for RADIUS server `i` |
 | `stopMember(i)`, `startMember(i)`, `stopLeader()`, `leader()`, `awaitLeader()` | members stop by closing (a crash is what the process-based e2e tests cover); with three, losing one keeps acknowledging, losing two stops it until one is back |
 | `stopServer(i)`, `startServer(i)` | a RADIUS server goes away and comes back on the same ports |
 | `ca()`, `clientCertificate(name)` | the throwaway CA for `EapLogin.trust(...)`, and EAP-TLS client certificates it signs |
 | `coa(user, items...)`, `disconnect(user)` | CoA and Disconnect-Requests to the NAS of each of the user's active sessions, through the server's CoA path; the NAS's answers as `CoaResult` |
-| `tacacsPort()`, `tacacsTlsPort()`, `tacacsClient()`, `tacacsTlsClient(device)` | the TACACS+ ports, and a device's `TacacsClient` of either (over TLS with a certificate of the throwaway CA) |
+| `tacacsPort()`, `tacacsTlsPort()`, `tacacsClient()`, `tacacsTlsClient(device)` | the TACACS+ ports, and a device's `TacacsClient` of either (over TLS with a certificate of the throwaway CA); `tacacsPort(i)`, `tacacsTlsPort(i)`, `tacacsClient(i)`, `tacacsTlsClient(i, device)` for RADIUS server `i` |
 | `tacacsAccounting()`, `awaitTacacsAccounting(n)` | the committed TACACS+ accounting records, as every sink gets them |
 | `pauseCluster()`, `resumeCluster()` | stops and restarts every member: no Accounting-Response meanwhile, the NAS has to resend; what it resends is applied once |
-| `server()`, `member()`, `config()` | the RADIUS server, the member and the settings, for everything else |
+| `server()`, `member()`, `config()`, `directory()` | the RADIUS server, the member, the settings and where they keep their files, for everything else |
 
 ## EAP
 
@@ -153,7 +153,8 @@ resident.
   or Failsafe's `argLine`, Gradle's `jvmArgs`, the IDE's run configuration. `start()` fails with that text when it is
   missing.
 - Runtime dependencies: the radiusward server, a cluster member and the exporter (Aeron, Agrona, Log4j 2, all
-  Apache-2.0), and Bouncy Castle (`bcpkix`, `bcprov`, MIT) for the throwaway CA.
+  Apache-2.0); `radiusward-client`, `radiusward-admin-cli`, `radiusward-export-api` and `radiusward-auth-api`; and
+  Bouncy Castle (`bcpkix`, `bcprov`, MIT) for the throwaway CA.
 
 ## Learn more
 

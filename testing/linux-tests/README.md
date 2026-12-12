@@ -10,7 +10,7 @@ units of `deploy/systemd` ([docker/Dockerfile.systemd](docker/Dockerfile.systemd
 and only add the jar, so a run installs no packages. In CI, *Run workflow* on `linux-tests` takes a `tests` input to run single classes.
 
 ```bash
-scripts/linux-tests.sh                    # builds jar + images, runs everything (~15 min)
+scripts/linux-tests.sh                    # builds jar + images, runs everything (about 2 hours)
 scripts/linux-tests.sh PowerLossIT        # one class
 SKIP_BUILD=1 scripts/linux-tests.sh ...   # reuse the images
 LINUX_TESTS_ARGS="-Dradiusward.outage.minutes=3 -Dradiusward.purge.minutes=8" scripts/linux-tests.sh   # shorter
@@ -36,11 +36,13 @@ LINUX_TESTS_ARGS="-Dradiusward.outage.minutes=3 -Dradiusward.purge.minutes=8" sc
 | `UpgradeFromReleaseIT` | members, RADIUS servers and the PostgreSQL export on the previous release's image (`radiusward.previous.image`, now 0.5.0) with sessions, snapshots and rows; each member replaced in turn by the build under test (followers first, the leader last, same data volume), then each RADIUS server, under load | nothing acknowledged before or during the upgrade missing from the state or PostgreSQL; the release's events sent again are duplicates; the new state version active |
 | `SystemdFailoverIT` | systemd as PID 1, the shipped units: leader's member SIGKILLed, a follower stopped and started, a RADIUS server reloaded, another stopped (drain) | `Restart=on-failure` brings the member back, a stop ends `inactive`, the draining RADIUS server is not ready, nothing acknowledged missing, every unit `active` again |
 
-`ContainerCluster` is the harness: static addresses, `kill`, `restart`, `powerLoss`, `isolate`/`heal`,
-`tacacsLoad` and `verifyTacacsExport` (with `Options.tacacs()`),
-`memory` (cgroup), `state`, `load`, `verifyAcks`; with `Options.systemd(true)` the containers boot systemd and the
-harness enables the units (`systemctl`, `unitState`, `unitRestarts`; logs from the journal). Clients run in a tools container inside the network.
-Container logs end up in `target/container-logs/<test>/`.
+`ContainerCluster` is the harness: static addresses, `kill`, `restart`, `powerLoss`, `isolate`/`heal`, `upgrade` (a
+release container replaced by the build under test), `awaitLeader`, `awaitConverged`, `tacacsLoad` and
+`verifyTacacsExport` (with `Options.tacacs()`), `stopPostgres`/`startPostgres`, `psql`, `sinks`,
+`awaitExportCaughtUp`/`awaitExportLagBelow`, `verifyExport`, `verifyKafkaExport`, `memory` (cgroup), `oomKilled`,
+`metrics`, `state`, `load`, `verifyAcks`; with `Options.systemd(true)` the containers boot systemd and the harness
+enables the units (`systemctl`, `unitState`, `unitRestarts`; logs from the journal). Clients run in a tools container
+inside the network. Container logs end up in `target/container-logs/<test>/`.
 
 Needs privileged containers and `/dev/fuse` (Linux, Colima, GitHub runners). The compose stack uses the same
 subnet; stop it first.

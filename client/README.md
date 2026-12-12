@@ -3,7 +3,8 @@
 A RADIUS client for development and tests that behaves as a NAS and as the devices behind it. It sends
 Access-Requests (PAP, CHAP, MS-CHAPv2, and whole EAP logins with a built-in supplicant), Accounting-Requests from Start
 to Stop, and Status-Server; retransmits as a NAS does; and accepts only answers whose authenticators verify. It also
-listens for CoA and Disconnect-Requests. `radiusward-client` works against any RADIUS server, not only radiusward.
+listens for CoA and Disconnect-Requests. `TacacsClient` is the TACACS+ side of a network device: logins, `enable`,
+authorization and accounting. `radiusward-client` works against any RADIUS or TACACS+ server, not only radiusward.
 
 **Stability:** Public API: kept compatible within a minor version (until 1.0, a minor version may change it, with a
 note in the release).
@@ -112,17 +113,33 @@ r.serverProved();  card.sqn();                                    // the network
 | `EapSupplicant`, `EapTlsPeer` (module `eap`) | the conversation; the JDK's TLS client in RFC 5216 framing, which the server's tests use too |
 | `PeapInner`, `TtlsInner`, `TeapInner`, `PwdPeer`, `SimPeer` | one method's side of the conversation each, inside the tunnel or on its own (package-private) |
 
+## TACACS+
+
+```java
+try (TacacsClient device = TacacsClient.plain("127.0.0.1", 49, "tac_plus_key")) {   // or tls(host, port, sslContext)
+    device.pap("alice", "arctangent").passed();                                     // PASS
+    device.authorize("alice", "service=shell", "cmd=show", "cmd-arg=version").passed();   // PASS_ADD or PASS_REPL
+    device.account(Tacacs.ACCT_FLAG_START, "alice", "task_id=1", "service=shell").passed();   // SUCCESS
+}
+```
+
+Each call returns a `Reply` (type, status, server message, an authorization's arguments). Logins: `pap`, `chap`,
+`msChap`, `msChapV2`, `login` (the interactive ASCII exchange) and `enable(user, level, password)`;
+`line(port, remoteAddress)` sets what the requests name (`tty0` and empty by default), `timeout(duration)` how long
+to wait for each answer (5 s by default). `Tacacs` (module `tacacs-codec`) holds the protocol's numbers.
+
 ## Requirements
 
 Java 25 and the JVM option `--add-exports java.base/jdk.internal.misc=ALL-UNNAMED` (the client and the codec read
 packets with Agrona's buffers): Surefire's or Failsafe's `argLine`, Gradle's `jvmArgs`. Depends on `radiusward-codec`,
-`radiusward-eap` and `radiusward-auth-api`.
+`radiusward-tacacs-codec`, `radiusward-eap` and `radiusward-auth-api`.
 
 ## Learn more
 
 - [radiusward-embedded](../embedded/README.md) and [radiusward-junit](../junit/README.md): a server to point it at, in the same JVM
 - [ADR 0068: embedded radiusward and Maven Central](../docs/adr/0068-embedded-radiusward-and-maven-central.md)
 - [Packets in tests](../docs/testing/strategy.md#packets-in-tests) and the vendor fixtures it replays
+- [TACACS+](../docs/tacacs.md): the server `TacacsClient` talks to
 
 ## License
 

@@ -18,7 +18,7 @@ two classes as an example.
 | Type | Role |
 |---|---|
 | `FileSinkProvider` | the `SinkProvider` for `type = file`, registered in `META-INF/services` |
-| `FileSink` | writes `{"type":"event",…}`, `{"type":"session",…}` and, in every mode, `{"type":"tacacs",…}` lines (`ExportJson` from `export-api`, the records the Kafka sink will send too) to `<dir>/<sink>-m<member>-<position>.jsonl`, rotated at `max.file.size` |
+| `FileSink` | writes `{"type":"event",…}`, `{"type":"session",…}` and, in every mode, `{"type":"tacacs",…}` lines (`ExportJson` from `export-api`, the records the Kafka sink sends too) to `<dir>/<sink>-m<member>-<position>.jsonl`, rotated at `max.file.size` |
 
 - **Transactional per member** (`CheckpointStyle.TRANSACTIONAL`): after the data is fsynced, `<sink>.position`
   records position, epoch, file and length (written to a temporary file, fsynced, renamed). On open the active file is
@@ -58,7 +58,7 @@ Java 25. Depends only on `radiusward-export-api`.
 - [Writing a sink](../../docs/sinks/writing-a-sink.md)
 - [ADR 0007: sink SPI and lag policy](../../docs/adr/0007-sink-spi-lag-policy.md), [ADR 0017: exporter](../../docs/adr/0017-exporter.md)
 - [`radiusward-export-api`](../../export-api/README.md), [`radiusward-sink-postgres`](../postgres/README.md),
-  [`radiusward-sink-radius`](../radius/README.md)
+  [`radiusward-sink-radius`](../radius/README.md), [`radiusward-sink-kafka`](../kafka/README.md)
 
 ## License
 

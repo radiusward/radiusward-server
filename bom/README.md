@@ -15,7 +15,7 @@ note in the release).
         <dependency>
             <groupId>io.radiusward</groupId>
             <artifactId>radiusward-bom</artifactId>
-            <version>0.1.0-SNAPSHOT</version>
+            <version>0.5.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -31,16 +31,20 @@ note in the release).
 </dependencies>
 ```
 
-Gradle: `testImplementation(platform("io.radiusward:radiusward-bom:0.1.0-SNAPSHOT"))`, then the artifacts without a
+Gradle: `testImplementation(platform("io.radiusward:radiusward-bom:0.5.0"))`, then the artifacts without a
 version.
 
 ## What's inside
 
 | Artifacts | For |
 |---|---|
-| `radiusward-embedded`, `radiusward-junit`, `radiusward-client` | testing against radiusward in your JVM, and a RADIUS client with an EAP supplicant |
+| `radiusward-embedded`, `radiusward-junit`, `radiusward-client` | testing against radiusward in your JVM, and a RADIUS client with an EAP supplicant and a TACACS+ client |
 | `radiusward-auth-api`, `radiusward-export-api` | your own identity stores, credential verifiers and accounting sinks |
-| the server, cluster, codec, stores, sinks and tools | the internals the public artifacts depend on (internal; may change in any release) |
+| `radiusward-units`, `radiusward-dictionary`, `radiusward-dictionaries`, `radiusward-codec`, `radiusward-tacacs-codec`, `radiusward-eap` | settings values, dictionaries, the RADIUS and TACACS+ codecs and the EAP primitives (internal; may change in any release) |
+| `radiusward-protocol`, `radiusward-common`, `radiusward-cluster-service`, `radiusward-cluster-node`, `radiusward-exporter`, `radiusward-server` | the cluster, the exporter and the RADIUS server (internal) |
+| `radiusward-store-file`, `radiusward-store-sql`, `radiusward-store-ldap`, `radiusward-verifier-netlogon` | the built-in identity stores and verifier (internal) |
+| `radiusward-sink-file`, `radiusward-sink-postgres`, `radiusward-sink-radius`, `radiusward-sink-kafka` | the built-in sinks (internal) |
+| `radiusward-radclient`, `radiusward-admin-cli` | the tools (internal) |
 
 ## Requirements
 

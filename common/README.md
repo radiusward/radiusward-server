@@ -17,11 +17,12 @@ bring it. Plug-ins get their own settings from the context they are created with
 
 | Type | Role |
 |---|---|
-| `config.Config`, `ConfigArgs`, `ConfigException` | properties files (later files win) + `RADIUSWARD_*` environment overrides + `${env:NAME}` / `${env:NAME:-default}` secrets; typed accessors that fail naming the key; durations, sizes and lists through [radiusward-units](../units/README.md) ([ADR 0010](../docs/adr/0010-configuration.md)) |
+| `config.Config`, `ConfigArgs`, `ConfigException` | properties files (later files win) + `RADIUSWARD_*` environment overrides + `${env:NAME}` / `${env:NAME:-default}` secrets; typed accessors that fail naming the key, with checked readers `integer(key, default, min, max)`, `atLeast`, `port`, `positive`, `choice`, `choices` and `namesWhere`; durations, sizes and lists through [radiusward-units](../units/README.md) ([ADR 0010](../docs/adr/0010-configuration.md)) |
 | `Profile` | `SMALL` (the default, a member in 1 GiB), `STANDARD`, `LARGE`: Aeron term lengths, media driver threading, idle strategy, logging ring, session capacity, in-flight requests ([ADR 0004](../docs/adr/0004-memory-budget.md)) |
 | `management.ManagementServer`, `Health`, `JsonWriter` | `/health`, `/ready`, `/state` and `/metrics` on the JDK HTTP server; more paths through `handle(path, handler)` ([ADR 0013](../docs/adr/0013-operational-endpoints-logging.md)) |
 | `management.PrometheusWriter`, `JvmMetrics` | `/metrics` in the Prometheus text format without a client library; the JVM metrics every process exposes |
 | `logging.NonBlockingQueueFullPolicy`, `Logging` | Log4j2 async loggers that drop an event instead of blocking when the ring is full, whatever its level (`dropped()` counts them, shown in `/state`); per-profile settings |
+| `ClusterPorts` | where a member listens: a block of `PER_MEMBER` (100) ports per member from `cluster.base.port`, the client ingress first (`INGRESS_OFFSET` 0); `ingressEndpoints(members, basePort)` for members, RADIUS servers and the admin tool alike |
 | `net.DnsCache` | `shortLived()`: a 1 s name cache and no negative cache, so members and RADIUS servers follow pods to new addresses ([ADR 0062](../docs/adr/0062-members-and-gateways-on-kubernetes.md)) |
 
 **Resources.** `log4j2.xml` (console; a rolling file with `-Dradiusward.log.dir`) and `log4j2.component.properties`

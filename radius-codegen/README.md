@@ -9,7 +9,7 @@ Generated into `io.radiusward.radius.codec.attributes`:
 | Class | Content |
 |---|---|
 | `Ietf` | top-level attribute numbers and `VALUE` constants (`ACCT_STATUS_TYPE`, `ACCT_STATUS_TYPE_START`, ...) |
-| `Cisco`, `Juniper`, `Unisphere` (Juniper ERX, 4874), `Mikrotik`, `Huawei`, `Meraki`, `Ruckus` | `VENDOR_ID`, vendor attribute numbers, values |
+| `Cisco`, `Juniper`, `Unisphere` (Juniper ERX, 4874), `Mikrotik`, `Huawei`, `Meraki`, `Ruckus`, `Microsoft` | `VENDOR_ID`, vendor attribute numbers, values |
 | `AccountingFields` | reusable holder for the hot attributes of one packet (primitives + offsets) |
 | `AccountingAttributeExtractor` | one allocation-free pass over a packet that fills `AccountingFields` |
 

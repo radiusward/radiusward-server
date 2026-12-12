@@ -46,6 +46,8 @@ CREATE INDEX ON radusergroup (username);
   longer than `timeout` for a connection or a query, or any SQL error, makes the store unavailable for that
   request: the request is not answered, and the NAS retries.
 - radiusward only reads these tables; it never creates or changes them.
+- The same users log in over TACACS+, and the TACACS+ rules' `group:` entries match their `radusergroup` groups
+  ([TACACS+](../../docs/tacacs.md)).
 
 ## Configuration
 

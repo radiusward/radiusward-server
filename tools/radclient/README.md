@@ -2,7 +2,8 @@
 
 A command-line RADIUS client for testing radiusward or any RADIUS server: it sends accounting and Access-Requests and
 verifies the answers, replays and decodes recorded packets, and generates load from many simulated NAS with an
-acknowledgement log that `radiusward admin` checks against the cluster. `radiusward-radclient` is shipped in
+acknowledgement log that `radiusward admin` checks against the cluster. As a TACACS+ device it sends logins,
+authorization and accounting requests, and TACACS+ accounting under load. `radiusward-radclient` is shipped in
 `radiusward.jar` (the distribution) and the container image as `radclient`.
 
 **Stability:** Internal: published as a dependency of the distribution (`radiusward.jar`); it may change in any release.
@@ -28,10 +29,18 @@ java -jar tools/radclient/target/radclient.jar --help
 | `replay` | re-signs and sends a recorded packet (a fixture or a hex file) |
 | `decode` | pretty-prints a packet with dictionary names, or turns a capture into a vendor fixture (`--fixture`) |
 | `load` | sessions over simulated NAS, Start/Interim/Stop, paced, retransmitting, with an ack log; optionally Access-Requests beside them |
-| `tacacs` | one TACACS+ login (PAP, CHAP, MS-CHAP, MS-CHAPv2, ASCII, `enable`), authorization or accounting request, over TLS or plain TACACS+, and its answer |
+| `tacacs` | one TACACS+ login (PAP, CHAP, MS-CHAP, MS-CHAPv2, ASCII, `enable`), authorization or accounting request, over TLS or plain TACACS+, and its answer; `tacacs load`: accounting tasks under load with an ack log |
 
-The classes behind them: `RadClient` (the command line), `PacketBuilder` and `PacketPrinter`, `UdpExchange`,
-`LoadGenerator` and `AccessLoad` over `RequestPorts`, `FixtureWriter`.
+The classes behind them:
+
+| Class | Role |
+|---|---|
+| `RadClient`, `Options` | the command line; a minimal `--key value` / `--flag` parser |
+| `PacketBuilder`, `PacketPrinter`, `UdpExchange`, `FixtureWriter` | `acct`, `auth`, `replay` and `decode` |
+| `LoadCommand` | `load`: accounting, Access-Requests or EAP logins at a rate, over UDP or long-lived links |
+| `LoadGenerator`, `AccessLoad`, `EapLoad` over `RequestPorts` | the sessions; the Access-Requests beside them; whole EAP logins with the TLS-based methods |
+| `Transport`, `StreamLink` | how load travels: UDP, or long-lived links (TCP, RadSec, DTLS); one such link to one server, as a NAS keeps it |
+| `TacacsCommand`, `TacacsLoad` | `tacacs login\|author\|acct` over TLS or plain TACACS+; `tacacs load`, accounting tasks with an ack log |
 
 ## Example
 
@@ -53,6 +62,9 @@ radclient tacacs login --server 127.0.0.1:49 --key tac_plus_key --user alice --p
 radclient tacacs author --server 127.0.0.1:300 --tls-ca ca.pem --tls-cert device.pem --tls-key device.key \
                --user alice --arg service=shell --arg cmd=show --arg cmd-arg=running-config
 radclient tacacs acct --server 127.0.0.1:49 --key tac_plus_key --user alice --acct start --arg task_id=1
+# every tacacs request also takes [--port tty0] [--remote-address addr] (the device's line and the user's address
+# the request names) and [--timeout 5s]; --acct start|stop|watchdog (default start); --server's port defaults to 49
+# with --key, 300 with --tls-ca
 
 # TACACS+ accounting under load: tasks of START, WATCHDOGs and STOP, each with its own task_id, over
 # --connections connections; a record answered ERROR or not at all is sent again unchanged, as a device does.
@@ -159,7 +171,8 @@ connection was open again: the reconnect storm.
 - Retransmissions resend the identical datagram, like a NAS, which is what radiusward's deduplication has to handle.
 - `--dictionary-dir` adds operator dictionaries.
 - Exit codes: `0` verified Accounting-Response or Access-Accept, `1` no response, `2` invalid or unauthentic
-  response, `3` Access-Reject or Access-Challenge, `64` usage error.
+  response, `3` Access-Reject or Access-Challenge, `64` usage error. For `tacacs`: `0` PASS, PASS_ADD, PASS_REPL or
+  SUCCESS, `3` any other answer.
 
 The optional interop test (`./mvnw -Pinterop verify`) replays every vendor fixture against a locally installed
 `radiusd`; it is skipped when `radiusd` is not installed.
@@ -178,6 +191,7 @@ The optional interop test (`./mvnw -Pinterop verify`) replays every vendor fixtu
   [benchmarks](../../docs/testing/benchmarks.md)
 - [Local cluster](../../docs/operations/local-cluster.md)
 - [ADR 0019: NAS device identity](../../docs/adr/0019-nas-device-identity.md)
+- [TACACS+](../../docs/tacacs.md), [ADR 0070: TACACS+](../../docs/adr/0070-tacacs-plus.md)
 - [`radiusward-admin-cli`](../admin-cli/README.md), [`radiusward-client`](../../client/README.md),
   [`distribution`](../../distribution/README.md)
 

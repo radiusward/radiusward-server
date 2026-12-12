@@ -24,7 +24,8 @@ below. In the embedded server, `setting("export.sinks", "partner")` runs it besi
 
 A home server that is down makes the exporter keep the batch and try again: nothing is lost, and the NAS was never
 kept waiting. One exporter at a time forwards (the sink's lease); after a failover the last batch may reach the home
-server again, as RADIUS accounting allows.
+server again, as RADIUS accounting allows. TACACS+ accounting records
+([ADR 0070](../../docs/adr/0070-tacacs-plus.md)) are not RADIUS accounting and never go to a home server.
 
 ## Configuration
 

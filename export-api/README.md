@@ -88,7 +88,8 @@ Java 25. Depends on `radiusward-units`, `radiusward-codec` and `radiusward-dicti
 
 - [Writing a sink](../docs/sinks/writing-a-sink.md): the contract, checkpoints, how common stores map
 - [ADR 0017: the exporter](../docs/adr/0017-exporter.md), [ADR 0018: the storage model](../docs/adr/0018-storage-model.md)
-- The built-in sinks as examples: [file](../sinks/file/README.md), [PostgreSQL](../sinks/postgres/README.md)
+- The sinks radiusward ships as examples: [file](../sinks/file/README.md), [PostgreSQL](../sinks/postgres/README.md),
+  [Kafka](../sinks/kafka/README.md) (a plug-in)
 
 ## License
 

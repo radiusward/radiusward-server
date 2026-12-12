@@ -1,10 +1,10 @@
 # radiusward-admin-cli
 
 The administration commands of a radiusward cluster: the replicated state, the sinks and their checkpoints, export
-checks, state-machine versions, and CoA and Disconnect-Requests through a RADIUS server. Cluster queries go through
-the cluster log (`StateQuery`, `SessionQuery`, `SinkQuery`), so every answer includes everything committed before
-it. `radiusward-admin-cli` is shipped in `radiusward.jar` (the distribution) and the container image as
-`radiusward admin`.
+checks, state-machine versions, CoA and Disconnect-Requests through a RADIUS server, and for TACACS+ the export check of
+its accounting records and a dry run of its authorization rules. Cluster queries go through the cluster log
+(`StateQuery`, `SessionQuery`, `SinkQuery`), so every answer includes everything committed before it.
+`radiusward-admin-cli` is shipped in `radiusward.jar` (the distribution) and the container image as `radiusward admin`.
 
 **Stability:** Internal: published as a dependency of the distribution (`radiusward.jar`) and `radiusward-embedded`; it may change in any release.
 
@@ -55,6 +55,8 @@ radiusward admin disconnect     --server http://server-a:9190 --user alice      
 radiusward admin coa            --server http://server-a:9190 --user alice --attributes 'Session-Timeout = 600'
 radiusward admin tacacs-check   --rules /etc/radiusward/tacacs.rules --user dave --groups Helpdesk \
                                 --device access-1 --command 'configure terminal'      # DENY denied by show-only of line 16
+radiusward admin tacacs-check   --rules /etc/radiusward/tacacs.rules --user alice --device core-sw-1 \
+                                [--service shell]                   # no --command: may alice start a shell there
 ```
 
 - `verify-export --config … --sink …` reads the sink's type, settings and `export.plugins.dir` from the members'
@@ -67,15 +69,17 @@ radiusward admin tacacs-check   --rules /etc/radiusward/tacacs.rules --user dave
   container address inside Docker.
 - `disconnect` and `coa` need `coa.api.token` set on the RADIUS server
   ([configuration.md](../../docs/configuration.md#coa-and-disconnect-server)).
-- Exit codes: `0` ok, `1` something missing or no answer, `64` usage.
+- `verify-export --tacacs-ack-log` takes neither `--members` nor `--ack-log`: the cluster keeps no TACACS+ records.
+- Exit codes: `0` ok (`tacacs-check`: permitted), `1` something missing or no answer, `3` denied (`tacacs-check`),
+  `64` usage.
 
 ## Requirements
 
 - Java 25.
 - `--add-exports java.base/jdk.internal.misc=ALL-UNNAMED` for Agrona and Aeron; `radiusward.jar` sets it in its
   manifest.
-- Depends on `radiusward-protocol`, `radiusward-server` and `radiusward-sink-postgres` (with the PostgreSQL JDBC
-  driver, BSD-2-Clause); Aeron and Agrona (Apache-2.0).
+- Depends on `radiusward-protocol`, `radiusward-server`, `radiusward-exporter` and `radiusward-sink-postgres` (with
+  the PostgreSQL JDBC driver, BSD-2-Clause); Aeron and Agrona (Apache-2.0).
 
 ## Learn more
 
