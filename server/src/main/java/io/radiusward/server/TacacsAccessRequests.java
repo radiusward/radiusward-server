@@ -9,6 +9,7 @@ import static io.radiusward.radius.codec.attributes.Ietf.CHAP_CHALLENGE;
 import static io.radiusward.radius.codec.attributes.Ietf.CHAP_PASSWORD;
 import static io.radiusward.radius.codec.attributes.Ietf.NAS_PORT_ID;
 import static io.radiusward.radius.codec.attributes.Ietf.SERVICE_TYPE;
+import static io.radiusward.radius.codec.attributes.Ietf.STATE;
 import static io.radiusward.radius.codec.attributes.Ietf.USER_NAME;
 import static io.radiusward.radius.codec.attributes.Ietf.USER_PASSWORD;
 
@@ -81,7 +82,10 @@ final class TacacsAccessRequests {
      *
      * @param user the user name, or the {@code enable} user
      * @param type the TACACS+ authentication type: PAP or ASCII (a password), CHAP, MS-CHAP, MS-CHAPv2
-     * @param data a PAP or ASCII password, or the CHAP or MS-CHAP data of the START
+     * @param data a PAP or ASCII password, or the CHAP or MS-CHAP data of the START; the one-time code that answers
+     *     an Access-Challenge
+     * @param state the State of the Access-Challenge the request answers (RFC 2865 §5.24); {@code stateLength} 0 for
+     *     none
      * @return the request's length, or {@link #TOO_LONG} or {@link #BAD_DATA}
      */
     int write(
@@ -98,7 +102,9 @@ final class TacacsAccessRequests {
             byte[] port,
             int portLength,
             byte[] remote,
-            int remoteLength) {
+            int remoteLength,
+            byte[] state,
+            int stateLength) {
         if (userLength == 0 || userLength > MAX_VALUE) {
             return TOO_LONG;
         }
@@ -126,6 +132,10 @@ final class TacacsAccessRequests {
             encoder.attribute(CALLING_STATION_ID, scratch, 0, remoteLength);
         }
         encoder.uint32(SERVICE_TYPE, enable ? ADMINISTRATIVE_USER : LOGIN_USER);
+        if (stateLength > 0 && stateLength <= MAX_VALUE) {
+            scratch.putBytes(0, state, 0, stateLength);
+            encoder.attribute(STATE, scratch, 0, stateLength);
+        }
         int length = encoder.finish();
         authenticator.signAccessRequest(out, 0, length, messageAuthenticator, secret);
         return length;

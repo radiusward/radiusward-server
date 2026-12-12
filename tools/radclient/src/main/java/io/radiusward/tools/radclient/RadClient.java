@@ -33,7 +33,7 @@ import org.agrona.concurrent.UnsafeBuffer;
  * radclient replay &lt;file.fixture|file.hex&gt; --server host:port --secret s [--id N] [--retries N] [--timeout 3s]
  * radclient decode &lt;file.fixture|file.hex|hex&gt;
  * radclient tacacs login|author|acct|load --server host[:port] (--key k | --tls-ca ca.pem [--tls-cert c --tls-key k])
- *                  --user name [--password p] [--method pap|chap|mschap|mschapv2|ascii] [--enable 15] [--arg a=v]...
+ *                  --user name [--password p] [--method pap|chap|mschap|mschapv2|ascii [--code c]] [--enable 15] [--arg a=v]...
  * </pre>
  *
  * <p>Exit codes: 0 verified Accounting-Response or Access-Accept (TACACS+: PASS, PASS_ADD, PASS_REPL, SUCCESS),
@@ -355,7 +355,7 @@ public final class RadClient {
                                     [--reconnect-at 30s]]  (every connection closed and reopened at once: a storm)
                   radclient tacacs login|author|acct --server host[:port] --user name
                                    (--key k  (plain TACACS+, port 49) | --tls-ca ca.pem [--tls-cert c.pem --tls-key k.pem]  (TLS, port 300))
-                                   [--password p [--method pap|chap|mschap|mschapv2|ascii] [--enable level]]  (login)
+                                   [--password p [--method pap|chap|mschap|mschapv2|ascii [--code 123456]] [--enable level]]  (login)
                                    [--arg name=value]...  (author, acct)  [--acct start|stop|watchdog]
                                    [--port tty0] [--remote-address addr] [--timeout 5s]
                   radclient tacacs load    --server host[:port] (--key k | --tls-ca ...) [--tasks 100] [--watchdogs 1]

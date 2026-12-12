@@ -24,8 +24,17 @@ final class TacacsSessions {
     /** Its Access-Request is with the workers; the answer comes from the auth agent. */
     static final int IN_FLIGHT = 3;
 
+    /**
+     * Asked for data (GETDATA) after the workers answered with an Access-Challenge, a one-time code (ADR 0053): the
+     * next packet is a CONTINUE with it, sent to the workers with the challenge's State.
+     */
+    static final int AWAIT_DATA = 4;
+
     /** A TACACS+ user, port or remote address field: its length is one byte. */
     private static final int FIELD = 255;
+
+    /** The longest RADIUS State (RFC 2865 §5.24): one attribute's value. */
+    private static final int STATE = 253;
 
     private final int[] id;
     private final int[] type;
@@ -43,6 +52,12 @@ final class TacacsSessions {
     final int[] portLength;
     final byte[][] remote;
     final int[] remoteLength;
+    /** The login's authentication type (ASCII, PAP, CHAP, MS-CHAP): only ASCII can be asked for more. */
+    final int[] loginType;
+    /** The State of the workers' Access-Challenge, returned with the CONTINUE that answers it. */
+    final byte[][] radiusState;
+
+    final int[] radiusStateLength;
     private int open;
 
     TacacsSessions(int capacity) {
@@ -62,6 +77,9 @@ final class TacacsSessions {
         portLength = new int[capacity];
         remote = new byte[capacity][FIELD];
         remoteLength = new int[capacity];
+        loginType = new int[capacity];
+        radiusState = new byte[capacity][STATE];
+        radiusStateLength = new int[capacity];
     }
 
     int capacity() {
@@ -103,6 +121,8 @@ final class TacacsSessions {
                 userLength[s] = 0;
                 portLength[s] = 0;
                 remoteLength[s] = 0;
+                loginType[s] = 0;
+                radiusStateLength[s] = 0;
                 open++;
                 return s;
             }

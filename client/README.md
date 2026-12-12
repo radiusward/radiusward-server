@@ -47,7 +47,7 @@ try (RadiusClient client = RadiusClient.udp("127.0.0.1", 1812, "testing123")) {
 | `RecordedPacket` | packets recorded as hex (vendor fixtures, `radclient decode --fixture`), replayed with `RadiusClient.replay` under the client's secret |
 | `CoaListener`, `CoaRequest` | the NAS side of CoA and Disconnect (RFC 5176): verifies requests with the secret, answers ACK, NAK with an Error-Cause, or nothing, and keeps what came |
 | `ReceivedPacket` | what `Response` and `CoaRequest` share: code and attributes |
-| `TacacsClient` | a TACACS+ device (RFC 8907, [ADR 0070](../docs/adr/0070-tacacs-plus.md)): logins with PAP, CHAP, MS-CHAPv1, MS-CHAPv2 or the interactive ASCII exchange, `enable`, authorization and accounting requests, over TLS 1.3 (RFC 9887) or plain TCP with a key; single-connection mode while the server agrees, a new connection per session otherwise |
+| `TacacsClient` | a TACACS+ device (RFC 8907, [ADR 0070](../docs/adr/0070-tacacs-plus.md)): logins with PAP, CHAP, MS-CHAPv1, MS-CHAPv2 or the interactive ASCII exchange (with a one-time code when the server asks for one), `enable`, authorization and accounting requests, over TLS 1.3 (RFC 9887) or plain TCP with a key; single-connection mode while the server agrees, a new connection per session otherwise |
 
 ```java
 AccountingSession s = new AccountingSession("s-1").user("alice").callingStationId("aa-bb-cc-dd-ee-ff");
@@ -124,9 +124,10 @@ try (TacacsClient device = TacacsClient.plain("127.0.0.1", 49, "tac_plus_key")) 
 ```
 
 Each call returns a `Reply` (type, status, server message, an authorization's arguments). Logins: `pap`, `chap`,
-`msChap`, `msChapV2`, `login` (the interactive ASCII exchange) and `enable(user, level, password)`;
-`line(port, remoteAddress)` sets what the requests name (`tty0` and empty by default), `timeout(duration)` how long
-to wait for each answer (5 s by default). `Tacacs` (module `tacacs-codec`) holds the protocol's numbers.
+`msChap`, `msChapV2`, `login` (the interactive ASCII exchange; `login(user, password, code)` answers a server that asks
+for a one-time code after the password) and `enable(user, level, password)`; `line(port, remoteAddress)` sets what
+the requests name (`tty0` and empty by default), `timeout(duration)` how long to wait for each answer (5 s by
+default). `Tacacs` (module `tacacs-codec`) holds the protocol's numbers.
 
 ## Requirements
 

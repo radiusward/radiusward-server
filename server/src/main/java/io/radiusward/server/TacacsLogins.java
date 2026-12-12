@@ -44,6 +44,14 @@ final class TacacsLogins {
     private static final byte[] NO_SESSION = "too many sessions on this connection".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] NONE = new byte[0];
 
+    /**
+     * The FAIL of a single-round login (PAP, CHAP, MS-CHAP) whose user needs a one-time code (ADR 0053): it cannot be
+     * asked for in that login, only in an interactive one or appended to the password.
+     */
+    private static final byte[] CODE_NEEDED =
+            "this user needs a one-time code: log in interactively, or append the code to the password"
+                    .getBytes(StandardCharsets.US_ASCII);
+
     /** The ERROR's message for a login with the wrong header minor version (RFC 8907 §5.4.2), shown by the device. */
     private static final byte[] MINOR_VERSION_ONE_NEEDED =
             "PAP, CHAP and MS-CHAP logins need TACACS+ minor version 1 (RFC 8907 section 5.4.2)"
@@ -192,6 +200,7 @@ final class TacacsLogins {
             return;
         }
         TacacsSessions table = c.sessions;
+        table.loginType[s] = type;
         if (enable) { // the credential is the level's, whoever is logged in
             System.arraycopy(enableUser, 0, table.user[s], 0, enableUser.length);
             table.userLength[s] = enableUser.length;
@@ -219,7 +228,7 @@ final class TacacsLogins {
 
     /**
      * A packet of a session that has started, of any service: the CONTINUE an authentication session asked for, with
-     * a user name or a password; anything else is out of sequence and ends the session with ERROR.
+     * a user name, a password or a one-time code; anything else is out of sequence and ends the session with ERROR.
      *
      * @throws IOException on a malformed CONTINUE, which closes the connection
      */
@@ -286,7 +295,9 @@ final class TacacsLogins {
                 table.port[s],
                 table.portLength[s],
                 table.remote[s],
-                table.remoteLength[s]);
+                table.remoteLength[s],
+                table.radiusState[s],
+                table.state(s) == TacacsSessions.AWAIT_DATA ? table.radiusStateLength[s] : 0);
         if (written < 0) {
             c.counters.increment(TacacsAgent.Counter.FAILED);
             finish(
@@ -310,7 +321,12 @@ final class TacacsLogins {
         c.counters.increment(TacacsAgent.Counter.LOGINS);
     }
 
-    /** The workers' decision on a login: Access-Accept is PASS, anything else FAIL, with its Reply-Message. */
+    /**
+     * The workers' decision on a login: Access-Accept is PASS, anything else FAIL, with its Reply-Message. An
+     * Access-Challenge asks for a one-time code (ADR 0053): an interactive login gets GETDATA with the challenge's
+     * Reply-Message as its prompt, and the CONTINUE that answers goes back to the workers with the challenge's State; a
+     * single-round login cannot be asked and gets FAIL.
+     */
     private void onAnswer(int msgTypeId, org.agrona.DirectBuffer buffer, int index, int length) {
         long route = buffer.getLong(index);
         TacacsConnection c = agent.waiting(route);
@@ -318,26 +334,50 @@ final class TacacsLogins {
             return;
         }
         int s = TacacsLink.session(route);
-        boolean accepted = (buffer.getByte(index + 8) & 0xFF) == RadiusCode.ACCESS_ACCEPT;
-        c.counters.increment(accepted ? TacacsAgent.Counter.PASSED : TacacsAgent.Counter.FAILED);
+        int code = buffer.getByte(index + 8) & 0xFF;
+        boolean accepted = code == RadiusCode.ACCESS_ACCEPT;
         int messageOffset = 0;
         int messageLength = 0;
+        int stateAt = -1;
         if (answer.wrap(buffer, index + 8, length - 8) == DecodeStatus.OK) {
             int at = answer.findAttribute(Ietf.REPLY_MESSAGE);
             if (at >= 0) {
                 messageOffset = answer.valueOffset(at);
                 messageLength = answer.valueLength(at);
             }
+            stateAt = code == RadiusCode.ACCESS_CHALLENGE ? answer.findAttribute(Ietf.STATE) : -1;
         }
+        TacacsSessions table = c.sessions;
         try {
-            int seq = c.sessions.sequence(s) + 1;
+            int seq = table.sequence(s) + 1;
+            encoder.header(table.minorVersion(s), seq, TacacsAgent.flags(c), table.id(s));
+            if (stateAt >= 0 && table.loginType[s] == Tacacs.AUTHEN_TYPE_ASCII) {
+                int stateLength = answer.valueLength(stateAt);
+                buffer.getBytes(answer.valueOffset(stateAt), table.radiusState[s], 0, stateLength);
+                table.radiusStateLength[s] = stateLength;
+                c.counters.increment(TacacsAgent.Counter.PROMPTS);
+                agent.send(
+                        c,
+                        replyView,
+                        reply,
+                        encoder.authenReply(
+                                replyView,
+                                0,
+                                Tacacs.AUTHEN_STATUS_GETDATA,
+                                Tacacs.REPLY_FLAG_NOECHO,
+                                buffer,
+                                messageOffset,
+                                messageLength));
+                table.waitFor(s, TacacsSessions.AWAIT_DATA, seq, agent.now());
+                c.flush();
+                return;
+            }
+            c.counters.increment(accepted ? TacacsAgent.Counter.PASSED : TacacsAgent.Counter.FAILED);
             int status = accepted ? Tacacs.AUTHEN_STATUS_PASS : Tacacs.AUTHEN_STATUS_FAIL;
-            encoder.header(c.sessions.minorVersion(s), seq, TacacsAgent.flags(c), c.sessions.id(s));
-            agent.send(
-                    c,
-                    replyView,
-                    reply,
-                    encoder.authenReply(replyView, 0, status, 0, buffer, messageOffset, messageLength));
+            int written = code == RadiusCode.ACCESS_CHALLENGE
+                    ? encoder.authenReply(replyView, 0, status, 0, CODE_NEEDED, null)
+                    : encoder.authenReply(replyView, 0, status, 0, buffer, messageOffset, messageLength);
+            agent.send(c, replyView, reply, written);
             agent.end(c, s);
             c.flush();
             agent.closeIfDone(c);

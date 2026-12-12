@@ -82,7 +82,7 @@ final class TacacsCommand {
             case "chap" -> client.chap(user, password);
             case "mschap" -> client.msChap(user, password);
             case "mschapv2" -> client.msChapV2(user, password);
-            case "ascii" -> client.login(user, password);
+            case "ascii" -> client.login(user, password, o.value("code", null));
             default -> throw new UsageException("--method: pap, chap, mschap, mschapv2 or ascii");
         };
     }

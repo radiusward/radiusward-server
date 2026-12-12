@@ -45,6 +45,28 @@ class TacacsAuthenticationIT {
     private static final String KEY = "tac_plus_key";
     private static final int SINGLE = Tacacs.FLAG_SINGLE_CONNECT;
 
+    /** The TOTP secret of {@code bob} and {@code dave} (ADR 0053): base32 of 20 bytes. */
+    private static final String TOTP_SECRET = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+
+    /** The code an authenticator app shows now for {@link #TOTP_SECRET}. */
+    private static String code() {
+        return Totp.code(Totp.base32(TOTP_SECRET), System.currentTimeMillis() / 1000 / 30, 6);
+    }
+
+    /** A code of the right form that is not the current one, nor its neighbours in the window. */
+    private static String wrongCode() {
+        long step = System.currentTimeMillis() / 1000 / 30;
+        byte[] key = Totp.base32(TOTP_SECRET);
+        java.util.Set<String> valid =
+                java.util.Set.of(Totp.code(key, step - 1, 6), Totp.code(key, step, 6), Totp.code(key, step + 1, 6));
+        for (int n = 0; ; n++) {
+            String candidate = "%06d".formatted(n);
+            if (!valid.contains(candidate)) {
+                return candidate;
+            }
+        }
+    }
+
     @TempDir
     static Path dir;
 
@@ -73,9 +95,11 @@ class TacacsAuthenticationIT {
     private void start(Map<String, String> extra, AccessHandler handler) throws Exception {
         Path users = Files.writeString(dir.resolve("users"), """
                 alice     Cleartext-Password := "arctangent"
+                bob       Cleartext-Password := "arctangent", TOTP-Secret := "%s"
+                dave      Cleartext-Password := "arctangent", TOTP-Secret := "%s"
                 expired   Cleartext-Password := "arctangent", Expiration := "Jan 01 2020 00:00:00"
                 $enab15$  Cleartext-Password := "enable-secret"
-                """);
+                """.formatted(TOTP_SECRET, TOTP_SECRET));
         Map<String, String> settings = new HashMap<>(Map.ofEntries(
                 Map.entry("auth.stores", "local"),
                 Map.entry("auth.store.local.type", "file"),
@@ -154,6 +178,80 @@ class TacacsAuthenticationIT {
                 Tacacs.AUTHEN_SVC_LOGIN,
                 user,
                 ascii(password));
+    }
+
+    /** An interactive login of {@code user} with {@code password}: GETUSER skipped (in the START), then GETPASS. */
+    private static void asciiToPassword(TacacsTestClient device, int session, String user, String password)
+            throws Exception {
+        device.send(device.authenStart(
+                session,
+                SINGLE,
+                0,
+                Tacacs.AUTHEN_LOGIN,
+                1,
+                Tacacs.AUTHEN_TYPE_ASCII,
+                Tacacs.AUTHEN_SVC_LOGIN,
+                user,
+                null));
+        assertThat(reply(device.receive(), session, 2).status()).isEqualTo(Tacacs.AUTHEN_STATUS_GETPASS);
+        device.send(device.authenContinue(session, SINGLE, 0, 3, password, false));
+    }
+
+    @Test
+    void anInteractiveLoginIsAskedForTheOneTimeCodeAfterTheRightPassword() throws Exception {
+        start(Map.of());
+        try (TacacsTestClient device = plain()) {
+            asciiToPassword(device, 31, "bob", "arctangent");
+            Reply asked = reply(device.receive(), 31, 4);
+            assertThat(asked.status()).as("GETDATA: the challenge").isEqualTo(Tacacs.AUTHEN_STATUS_GETDATA);
+            assertThat(asked.message()).isEqualTo("Enter the code from your authenticator app");
+            assertThat(asked.flags() & Tacacs.REPLY_FLAG_NOECHO)
+                    .as("not echoed")
+                    .isNotZero();
+            device.send(device.authenContinue(31, SINGLE, 0, 5, code(), false));
+            assertThat(reply(device.receive(), 31, 6).status()).isEqualTo(Tacacs.AUTHEN_STATUS_PASS);
+
+            asciiToPassword(device, 32, "dave", "arctangent");
+            assertThat(reply(device.receive(), 32, 4).status()).isEqualTo(Tacacs.AUTHEN_STATUS_GETDATA);
+            device.send(device.authenContinue(32, SINGLE, 0, 5, wrongCode(), false));
+            assertThat(reply(device.receive(), 32, 6).status())
+                    .as("a wrong code")
+                    .isEqualTo(Tacacs.AUTHEN_STATUS_FAIL);
+
+            asciiToPassword(device, 33, "dave", "wrong");
+            assertThat(reply(device.receive(), 33, 4).status())
+                    .as("a wrong password is never asked for a code")
+                    .isEqualTo(Tacacs.AUTHEN_STATUS_FAIL);
+
+            device.send(pap(device, 34, "dave", "arctangent"));
+            Reply pap = reply(device.receive(), 34, 2);
+            assertThat(pap.status()).as("PAP cannot be asked for more").isEqualTo(Tacacs.AUTHEN_STATUS_FAIL);
+            assertThat(pap.message())
+                    .isEqualTo(
+                            "this user needs a one-time code: log in interactively, or append the code to the password");
+        }
+        try (io.radiusward.client.TacacsClient client =
+                io.radiusward.client.TacacsClient.plain("127.0.0.1", radiusServer.tacacsPort(false), KEY)) {
+            assertThat(client.login("dave", "arctangent", code()).passed())
+                    .as("the client answers GETDATA with the code")
+                    .isTrue();
+        }
+        assertThat(agent.get(false, Counter.PASSED)).isEqualTo(2);
+    }
+
+    @Test
+    void inAppendModeAPapLoginCarriesTheCodeAfterThePassword() throws Exception {
+        start(Map.of("auth.totp.mode", "append"));
+        try (TacacsTestClient device = plain()) {
+            device.send(pap(device, 41, "bob", "arctangent" + code()));
+            assertThat(reply(device.receive(), 41, 2).status()).isEqualTo(Tacacs.AUTHEN_STATUS_PASS);
+            device.send(pap(device, 42, "dave", "arctangent" + wrongCode()));
+            assertThat(reply(device.receive(), 42, 2).status()).isEqualTo(Tacacs.AUTHEN_STATUS_FAIL);
+            device.send(pap(device, 43, "dave", "arctangent"));
+            assertThat(reply(device.receive(), 43, 2).status())
+                    .as("no code after the password")
+                    .isEqualTo(Tacacs.AUTHEN_STATUS_FAIL);
+        }
     }
 
     @Test

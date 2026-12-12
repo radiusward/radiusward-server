@@ -179,15 +179,25 @@ public final class TacacsClient implements AutoCloseable {
      * when asked for it.
      */
     public Reply login(String user, String password) throws IOException {
-        return ascii(Tacacs.AUTHEN_SVC_LOGIN, 1, user, password);
+        return ascii(Tacacs.AUTHEN_SVC_LOGIN, 1, user, password, null);
+    }
+
+    /**
+     * The interactive login of a user with a second factor: the user name and the password as {@link #login(String,
+     * String)}, then {@code code} when the server asks for data (GETDATA), as a server asks for a one-time code after
+     * the right password.
+     */
+    public Reply login(String user, String password, String code) throws IOException {
+        return ascii(Tacacs.AUTHEN_SVC_LOGIN, 1, user, password, code);
     }
 
     /** {@code enable} to a privilege level, for the user logged in, with the level's password. */
     public Reply enable(String user, int level, String password) throws IOException {
-        return ascii(Tacacs.AUTHEN_SVC_ENABLE, level, user, password);
+        return ascii(Tacacs.AUTHEN_SVC_ENABLE, level, user, password, null);
     }
 
-    private Reply ascii(int service, int level, String user, String password) throws IOException {
+    /** @param code the answer to GETDATA; {@code null}: the password, as a terminal that knows only one secret */
+    private Reply ascii(int service, int level, String user, String password, String code) throws IOException {
         int session = random.nextInt();
         encoder.header(Tacacs.MINOR_VERSION_DEFAULT, 1, flags(), session);
         int length = encoder.authenStart(
@@ -212,7 +222,12 @@ public final class TacacsClient implements AutoCloseable {
             }
             int seq = (answer[2] & 0xFF) + 1;
             encoder.header(Tacacs.MINOR_VERSION_DEFAULT, seq, flags(), session);
-            byte[] typed = ascii(asked == Tacacs.AUTHEN_STATUS_GETUSER ? user : password);
+            byte[] typed = ascii(
+                    switch (asked) {
+                        case Tacacs.AUTHEN_STATUS_GETUSER -> user;
+                        case Tacacs.AUTHEN_STATUS_GETDATA -> code != null ? code : password;
+                        default -> password;
+                    });
             answer = exchange(encoder.authenContinue(out, 0, typed, null, false));
         }
         throw new IOException("TACACS+ server kept asking");
