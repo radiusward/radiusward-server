@@ -36,9 +36,10 @@ One batch, one transaction:
 6. store position and epoch in `sink_checkpoint`; commit.
 
 A batch with a data error is written again row by row under savepoints; rows that still fail go to `quarantine`.
-Every hour the sink creates the partitions of today and the next two days, drops expired ones and removes closed sessions past
-`sessions.retention`. The schema is in `src/main/resources/io/radiusward/sink/postgres/migrations` (`V1__init.sql`
-to `V5__tacacs_accounting.sql`); `radiusward admin export-schema` prints it for DBAs.
+Every hour the sink creates the partitions of today and the next two days, drops expired ones and removes closed
+sessions past `sessions.retention` and TACACS+ records past `tacacs.retention`, both in chunks of 10,000 rows. The
+schema is in `src/main/resources/io/radiusward/sink/postgres/migrations` (`V1__init.sql` to
+`V5__tacacs_accounting.sql`); `radiusward admin export-schema` prints it for DBAs.
 
 ## Configuration
 
@@ -75,6 +76,8 @@ The general sink keys (`required`, `max.lag`, `on.max.lag`, `batch.rows`, …) a
 - Java 25; PostgreSQL 16 or newer.
 - PostgreSQL JDBC driver (pgjdbc, BSD-2-Clause), and `radiusward-export-api`.
 - Tests: `PostgresSinkTest` uses Testcontainers; it is skipped without Docker and required in CI.
+  `ReleasedMigrationsTest` pins the checksum of every released migration (`V1` to `V5`) in
+  `released-migrations.txt`, so a change to one fails the build before it fails an upgrade.
 
 ## Learn more
 

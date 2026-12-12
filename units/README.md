@@ -1,8 +1,8 @@
 # radiusward-units
 
-`radiusward-units` reads the values that settings hold: durations, sizes, lists, hex bytes, and PEM certificates and
-keys. The main configuration, the sinks, the identity stores and the tools all parse them through this module, so
-`10s`, `64k` or a CA bundle mean the same in every key.
+`radiusward-units` reads the values that settings hold: yes or no, integers in a range, ports, durations, sizes, lists,
+hex bytes, and PEM certificates and keys. The main configuration, the sinks, the identity stores and the tools all
+parse them through this module, so `10s`, `64k` or a CA bundle mean the same in every key.
 
 **Stability:** Internal: published as a dependency of `radiusward-auth-api`, `radiusward-export-api` and the radiusward server; it may change in any release.
 
@@ -16,6 +16,8 @@ settings may call it to accept the same units as the built-in keys.
 
 | Type | Role |
 |---|---|
+| `Units.bool(text)` | `true`, `yes`, `on`, `1` or `false`, `no`, `off`, `0`, in any case; anything else is rejected, so a typo is not read as no |
+| `Units.integer(text, min, max)`, `Units.port(text)` | an integer from `min` to `max`; a port from 1 to 65535 |
 | `Units.duration(text, bare)` | `250ms`, `10s`, `5m`, `2h`, `1d`; `bare` is the unit of a number without one, or `null` to require a unit (except for `0`) |
 | `Units.bytes(text)` | `512`, `64k`, `4m`, `1g` in bytes (powers of 1024, an optional `b`) |
 | `Units.list(text)`, `Units.words(text)` | comma-separated items, trimmed, empty items left out; `words` also splits on spaces (for values such as URLs) |

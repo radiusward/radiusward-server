@@ -2,8 +2,9 @@
 
 The RADIUS server is the process that faces the NAS devices. It takes accounting over UDP and hands it to the cluster,
 answering only after the commit; it decides Access-Requests from identity stores, with EAP; and it speaks RadSec, DTLS
-and plain TCP, proxies realms to home servers and sends CoA and Disconnect-Requests. The replicated state lives in the
-cluster. `radiusward-server` is what `radiusward.jar server` and the container image run, and what
+and plain TCP, proxies realms to home servers and sends CoA and Disconnect-Requests. It is also the TACACS+ server
+for device administration: logins, command authorization and accounting committed by the cluster. The replicated
+state lives in the cluster. `radiusward-server` is what `radiusward.jar server` and the container image run, and what
 `radiusward-embedded` starts inside a JVM.
 
 **Stability:** Internal: published as a dependency of `radiusward-embedded` and the distribution (`radiusward.jar`); it may change in any release.
@@ -28,13 +29,14 @@ java -jar distribution/target/radiusward.jar server --config config/local/server
 | Authentication | `AuthAgent`, `AccessWorker`, `AuthStores`: Access-Requests decided on worker threads from identity stores and credential verifiers ([ADR 0020](../docs/adr/0020-authentication-path.md)) |
 | EAP | `EapAuthenticator`: MD5, TLS, PEAP, TTLS, TEAP, pwd, SIM, AKA and AKA′ ([ADR 0026](../docs/adr/0026-eap-framework.md)) |
 | RadSec, DTLS, TCP | `RadsecAgent`, `DtlsServer`: RADIUS over TLS, DTLS 1.2 and plain TCP ([ADR 0034](../docs/adr/0034-radsec.md)) |
-| TACACS+ | `TacacsAgent`: TACACS+ over TLS 1.3 and plain TCP for device administration, being built ([ADR 0070](../docs/adr/0070-tacacs-plus.md)) |
+| TACACS+ | `TacacsAgent`, `TacacsLogins`, `TacacsAccounting`: TACACS+ over TLS 1.3 and plain TCP for device administration: logins through the authentication workers, command authorization by a rules file, accounting answered after the commit ([ADR 0070](../docs/adr/0070-tacacs-plus.md), [docs/tacacs.md](../docs/tacacs.md)) |
 | Proxying | `Proxy`, `HomeServers`, `RealmDiscovery`: realms sent to home servers, with failover ([ADR 0037](../docs/adr/0037-proxying.md)) |
 | CoA and Disconnect | `DynamicAuthorization`, `CoaService`, `CoaApi`: RFC 5176 requests to the NAS, through an HTTP API ([ADR 0036](../docs/adr/0036-coa-and-session-identity.md)) |
 
-It never blocks and never allocates per packet (`ServerAllocationIT`, 100k accounting packets over UDP
-and over TCP, and 100k Access-Requests). A retransmit of a request pending for over 1 s (`server.retransmit.resubmit.after`) is resubmitted,
-so commands lost with a failed leader are recovered.
+It never blocks and never allocates per packet (`ServerAllocationIT`, 100k accounting packets over UDP and over TCP,
+100k Access-Requests, and TACACS+ packets, logins, authorizations and accounting records). A retransmit of a request
+pending for over 1 s (`server.retransmit.resubmit.after`) is resubmitted, so commands lost with a failed leader are
+recovered.
 
 ### Classes
 
@@ -53,7 +55,7 @@ so commands lost with a failed leader are recovered.
 | `DynamicClients` | NAS entries looked up on demand in SQL for unknown addresses, off the packet path, copy-on-write table ([ADR 0046](../docs/adr/0046-dynamic-clients.md)) |
 | **Authentication** | |
 | `AuthAgent` | Access-Requests ([ADR 0020](../docs/adr/0020-authentication-path.md)): its own non-blocking socket; validate, NAS lookup, Message-Authenticator (required by default), reply cache, hand-off to the workers, send the replies; delayed rejects ([ADR 0057](../docs/adr/0057-reject-delay.md)) |
-| `AccessWorker`, `AccessSlots`, `AccessHandler`, `AccessContext` | bounded hand-off to worker threads that decide a request (`AccessHandler`) and build the signed reply |
+| `AccessWorker`, `AccessSlots`, `AccessHandler`, `AccessContext`, `SlotWorker` | bounded hand-off to worker threads that decide a request (`AccessHandler`) and build the signed reply; `SlotWorker` is the poll–decide–hand-back loop over a slot table that `AccessWorker` and `TacacsAuthorizer` share |
 | `ReplyCache`, `AuthConfig`, `AuthStats`, `AuthMetrics`, `StoreLookups`, `EnumCounters` | RFC 5080 reply cache with in-flight marks; `server.auth.*`; counters, store look-ups and EAP outcomes for `/metrics`; `EnumCounters` holds every counter by enum value, labelled once |
 | `StoreAccessHandler`, `AuthRequest`, `AccessPolicies` | the store handler: one request's state on a worker, and the settings it takes once per request so a reload never mixes them |
 | `AuthStores`, `UserDirectory`, `CheckItems`, `ValueComparison` | identity stores from `auth.*` ([ADR 0021](../docs/adr/0021-identity-stores.md)); the user found and authorized: stores in order, check items, groups |
@@ -70,11 +72,12 @@ so commands lost with a failed leader are recovered.
 | `EapPwd` | EAP-pwd with group 19 ([ADR 0042](../docs/adr/0042-eap-pwd.md)) |
 | `EapSim`, `EapAka`, `SimIdentities`, `SimSubscriber`, `SimConfig` | EAP-SIM, EAP-AKA and EAP-AKA′ with MILENAGE, sequence numbers from the cluster, pseudonyms and fast re-authentication ([ADR 0061](../docs/adr/0061-eap-sim-aka.md)) |
 | **RadSec, DTLS, TCP** | |
-| `RadsecAgent`, `StreamConnection`, `StreamPeer`, `DtlsServer`, `PeerSlots`, `EngineLoop`, `RadsecPeers`, `RadsecLink`, `RadsecConfig` | RadSec: TLS over TCP with `SSLEngine`, NAS by address and certificate, packets to the auth and accounting agents and replies back through rings by connection and generation, the socket, TLS records, handshake tasks and output of a stream connection, RADIUS or TACACS+, in `StreamPeer`, the slots and generations of either transport in `PeerSlots`, the `SSLEngine` loops of these and of the TLS and DTLS home server clients once in `EngineLoop` ([ADR 0034](../docs/adr/0034-radsec.md)); RADIUS over DTLS 1.2 on the same agent ([ADR 0038](../docs/adr/0038-dtls.md)); RADIUS over plain TCP ([ADR 0045](../docs/adr/0045-radius-over-tcp.md)) |
+| `RadsecAgent`, `StreamConnection`, `StreamPeer`, `DtlsServer`, `PeerSlots`, `EngineLoop`, `RadsecPeers`, `RadsecLink`, `RadsecConfig`, `HandshakeTasks` | RadSec: TLS over TCP with `SSLEngine`, NAS by address and certificate, packets to the auth and accounting agents and replies back through rings by connection and generation, the socket, TLS records, handshake tasks and output of a stream connection, RADIUS or TACACS+, in `StreamPeer`, the slots and generations of either transport in `PeerSlots`, the `SSLEngine` loops of these and of the TLS and DTLS home server clients once in `EngineLoop` ([ADR 0034](../docs/adr/0034-radsec.md)); RADIUS over DTLS 1.2 on the same agent ([ADR 0038](../docs/adr/0038-dtls.md)); RADIUS over plain TCP ([ADR 0045](../docs/adr/0045-radius-over-tcp.md)); certificate checks and OCSP of TLS and DTLS handshakes on a small pool of their own (`HandshakeTasks`), a full pool refusing the handshake ([ADR 0033](../docs/adr/0033-client-certificates.md)) |
 | **TACACS+** | |
 | `TacacsAgent`, `TacacsConnection`, `TacacsConfig` | TACACS+ ([ADR 0070](../docs/adr/0070-tacacs-plus.md)): TLS 1.3 and plain listeners on one thread, devices bound by certificate or address and key through `RadsecPeers.bind`, each packet checked whole with `radiusward-tacacs-codec`, single-connection mode, limits in total and per device |
 | `TacacsRules`, `TacacsRulesFile`, `TacacsAuthorizations`, `TacacsAuthorizer` | TACACS+ command authorization: the rules file (device groups, command sets, rules; first match, deny by default) read again when it changes, and the slots through which the agent hands requests to workers of their own that look up the user's groups in the identity stores and decide |
-| `TacacsSessions`, `TacacsAccessRequests`, `TacacsLink` | TACACS+ authentication: the sessions of a connection (prompts, sequence numbers, timeouts), each login written as a signed Access-Request (PAP, CHAP, MS-CHAPv1/v2, ASCII, `enable` as `$enab<level>$`) and decided by the `AuthAgent`'s workers through a ring, its answer routed back by connection, session and their generations |
+| `TacacsLogins`, `TacacsSessions`, `TacacsAccessRequests`, `TacacsLink`, `TacacsVersionWarnings` | TACACS+ authentication (`TacacsLogins`): the START checked, ASCII prompts and CONTINUEs, a login with the wrong header minor version refused with ERROR and logged at most once a minute per device; the sessions of a connection (prompts, sequence numbers, timeouts), each login written as a signed Access-Request (PAP, CHAP, MS-CHAPv1/v2, ASCII, `enable` as `$enab<level>$`) and decided by the `AuthAgent`'s workers through a ring, its answer routed back by connection, session and their generations |
+| `TacacsAccounting`, `TacacsAccountingPending`, `TacacsClusterLink` | TACACS+ accounting: each record to the cluster as a `TacacsAccounting` command and answered SUCCESS only after its commit, as for RADIUS; kept until then and sent again after a new leader; without a cluster ERROR |
 | **Proxying** | |
 | `Proxy`, `ProxyCodec`, `ProxyConfig`, `SaltedValues`, `HomeServers`, `HomeState` | proxying realms to home servers on the auth thread: the rewritten request and answer with re-encryption and Proxy-State, home server pools, health and failover ([ADR 0037](../docs/adr/0037-proxying.md)) |
 | `HomeConnection`, `TlsClient`, `HomeTcpClient`, `HomeDtlsClient`, `ProxyRewrite`, `InnerProxy` | home servers over TLS, TCP and DTLS beside UDP, per-realm pre-/post-proxy rewriting, inner credentials to a home server ([ADR 0044](../docs/adr/0044-inner-tunnel-proxying.md), [0055](../docs/adr/0055-proxy-transports-and-rewriting.md)) |
@@ -127,9 +130,9 @@ SIGHUP or `POST /reload` ([ADR 0054](../docs/adr/0054-config-reload.md)); everyt
 - Java 25 (EAP key material uses the TLS exporter API of Java 25, [ADR 0027](../docs/adr/0027-java-25-baseline.md)).
 - `--add-exports java.base/jdk.internal.misc=ALL-UNNAMED` for Agrona and Aeron (`radiusward.jar` sets it in its
   manifest).
-- Runtime dependencies: Aeron and Agrona (Apache-2.0), Apache Log4j 2 with the LMAX Disruptor (Apache-2.0), and
-  the radiusward modules `protocol`, `common`, `radius-codec`, the bundled dictionaries, `eap` and `auth-api`. JDBC drivers for SQL features go
-  on the class path or in `auth.plugins.dir`.
+- Runtime dependencies: Aeron and Agrona (Apache-2.0), Apache Log4j 2 with the LMAX Disruptor (Apache-2.0), and the
+  radiusward modules `protocol`, `common`, `radius-codec`, `tacacs-codec`, the bundled dictionaries, `eap` and
+  `auth-api`. JDBC drivers for SQL features go on the class path or in `auth.plugins.dir`.
 
 ## Learn more
 

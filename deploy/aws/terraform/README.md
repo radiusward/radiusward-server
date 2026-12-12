@@ -28,10 +28,14 @@ module "radiusward" {
 ```
 
 After `apply`, set the secret in `nas_secret_arn` to what your NAS devices use and restart the RADIUS server services;
-configure the NAS devices with both `server_addresses` as primary and secondary RADIUS servers.
+configure the NAS devices with both `server_addresses` as primary and secondary RADIUS servers. The load balancers
+expose RADIUS over UDP 1812 and 1813 only: no TACACS+, RadSec or CoA.
+
+Requires Terraform or OpenTofu 1.6 or newer and the `hashicorp/aws` provider 6.x ([versions.tf](versions.tf)).
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `name` | `radiusward` | prefix of every resource name |
 | `vpc_id`, `vpc_cidr` | — | the VPC and its CIDR (health checks, management port) |
 | `member_subnet_ids` | — | exactly three private subnets in three zones; member *i* runs in subnet *i*, pinned to its zone |
 | `server_subnet_ids` | — | subnets of the RADIUS servers and their load balancers |
@@ -39,8 +43,17 @@ configure the NAS devices with both `server_addresses` as primary and secondary 
 | `nas_cidrs` | — | where NAS devices send from |
 | `server_properties` | one NAS entry | the RADIUS servers' properties file (NAS entries, identity stores; [configuration.md](../../../docs/configuration.md)) |
 | `server_users` | a comment | a users file, written to `/tmp/users` in each RADIUS server task (a secret; a store with `type=file` and that `path` uses it) |
-| `image` | `ghcr.io/radiusward/radiusward-server:0.1.0-rc.1` | the image (the latest release) |
+| `image` | `ghcr.io/radiusward/radiusward-server:0.5.0` | the image (the latest release) |
 | `profile` | `small` | `small` or `standard`: `RADIUSWARD_PROFILE` and the task sizes ([aws-ecs.md](../../../docs/operations/aws-ecs.md#sizes-per-profile-on-graviton)) |
 | `member_instance_type` | by profile | Graviton instance for the members: `small` c7g.large, `standard` m7g.large |
 | `member_volume_gib` | `100` | each member's EBS volume |
 | `namespace` | `radiusward.local` | Cloud Map namespace of `node-0`…`node-2` |
+
+| Output | Meaning |
+|---|---|
+| `server_addresses` | the load balancers' DNS names: primary and secondary RADIUS servers for the NAS devices |
+| `nas_secret_arn` | the secret holding the NAS shared secret |
+| `server_users_secret_arn` | the secret holding the RADIUS servers' users file (`server_users`) |
+| `cluster_name` | the ECS cluster |
+| `backup_bucket` | the S3 bucket of the nightly backup copy |
+| `backup_file_system_id` | the EFS file system of the backup |

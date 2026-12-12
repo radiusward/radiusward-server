@@ -27,13 +27,17 @@ Gradle: `compileOnly("io.radiusward:radiusward-auth-api")` for a plug-in (versio
 |---|---|
 | `IdentityStore` | `lookup(userName)`: the user, empty if unknown, `StoreUnavailableException` if it cannot tell now (the request is then left unanswered, so an outage never becomes an Accept or a Reject); called from several worker threads at once |
 | `IdentityStoreProvider` | `type()` (what `auth.store.<name>.type` names) and `create(StoreContext)`; settings errors as `IllegalArgumentException`; `IdentityStoreProvider.of(type, factory)` makes one in code |
-| `StoreContext` | the store's name, its `auth.store.<name>.*` settings, the number of worker threads (size pools to it) |
+| `StoreContext` | the store's name, its `auth.store.<name>.*` settings, the number of worker threads (size pools to it), `replyCheck` (what is wrong with a reply item, for a store that loads its users up front); the checked readers `setting`, `duration`, `bool`, `integer` and `required`, which report a bad value with its key |
 | `UserRecord`, `AttributeItem` | check items, reply items and groups, each as attribute name, operator and text value |
-| `CredentialVerifier`, `CredentialVerifierProvider` | check a PAP password or an MS-CHAP response elsewhere for users whose store holds no password ([ADR 0025](../docs/adr/0025-credential-verifiers-and-ldap.md)); `ACCEPTED`, `REJECTED` or `UNSUPPORTED` |
+| `CredentialVerifier`, `CredentialVerifierProvider` | check a PAP password or an MS-CHAP response elsewhere for users whose store holds no password ([ADR 0025](../docs/adr/0025-credential-verifiers-and-ldap.md)); `ACCEPTED`, `REJECTED` or `UNSUPPORTED`; `counters()` for the verifier's own `/metrics` events |
 | `ItemParser` | reads items in the users-file syntax (`Class := gold, Session-Timeout = 3600`) |
+| `Md4` | MD4 (RFC 1320), which the JDK does not offer: the NT password hash of MS-CHAP, nothing new |
 
 Stores hold no RADIUS logic: the RADIUS server verifies passwords (cleartext, hashes, CHAP, MS-CHAP, EAP), evaluates
 check items, applies groups and encodes reply items.
+
+The same stores and verifiers decide TACACS+ logins; `enable` to a level checks the user `$enab<level>$` (`$enab15$`),
+and the groups a store reports are what TACACS+ command authorization rules match ([TACACS+](../docs/tacacs.md)).
 
 ## Example
 
@@ -82,7 +86,7 @@ Java 25. Depends only on `radiusward-units`.
 ## Learn more
 
 - [ADR 0021: identity stores](../docs/adr/0021-identity-stores.md), [ADR 0025: credential verifiers](../docs/adr/0025-credential-verifiers-and-ldap.md)
-- [Configuration: identity stores](../docs/configuration.md#identity-stores)
+- [Configuration: identity stores](../docs/configuration.md#identity-stores), [TACACS+](../docs/tacacs.md)
 - The built-in stores as examples: [file](../stores/file/README.md), [SQL](../stores/sql/README.md), [LDAP](../stores/ldap/README.md)
 
 ## License

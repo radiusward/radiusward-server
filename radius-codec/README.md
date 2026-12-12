@@ -5,7 +5,8 @@ walks its attributes (vendor ones included), verifies and signs authenticators, 
 one pass, decrypts and verifies PAP and CHAP credentials, and builds Accounting-Responses and Access replies. The
 RADIUS server's receive path, the client and the tools all use it.
 
-**Stability:** Internal: published as a dependency of `radiusward-client`, `radiusward-export-api` and the radiusward server; it may change in any release.
+**Stability:** Internal: published as a dependency of `radiusward-client`, `radiusward-eap`, `radiusward-export-api`,
+`radiusward-sink-radius`, `radiusward-radclient` and the radiusward server; it may change in any release.
 
 ## Use it
 

@@ -7,7 +7,7 @@ RADIUS servers. Its design and the measurements behind it: [ADR 0062](../adr/006
 ## Install
 
 ```bash
-helm install radiusward oci://ghcr.io/radiusward/charts/radiusward --version 0.1.0-rc.1 \
+helm install radiusward oci://ghcr.io/radiusward/charts/radiusward --version 0.5.0 \
      -n radius --create-namespace -f my-values.yaml          # a released chart (docs/operations/release.md)
 helm install radiusward deploy/helm/radiusward -n radius --create-namespace -f my-values.yaml   # from a checkout
 kubectl -n radius get pods -l app.kubernetes.io/instance=radiusward

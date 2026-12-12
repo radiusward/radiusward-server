@@ -31,6 +31,8 @@ with the keys below. To write an identity store or credential verifier of your o
 - The verifier checks PAP only; MS-CHAP cannot be checked over LDAP and needs the
   [Netlogon verifier](../../verifiers/netlogon/README.md).
 - Domain controllers refuse simple binds without TLS: use `ldaps://`.
+- The same users log in over TACACS+, and the TACACS+ rules' `group:` entries match their groups
+  ([TACACS+](../../docs/tacacs.md)).
 
 ## Configuration
 
@@ -73,7 +75,7 @@ Keys under `auth.store.<name>.` and `auth.verifier.<name>.`:
 | `group.attribute` | `memberOf` | attribute with the user's group DNs |
 | `group.nested` | `false` | groups of groups too (Active Directory's in-chain rule) |
 | `require.groups` | none | comma-separated; outside all of them the user is rejected |
-| `policy.<id>.group` / `.check` / `.reply` | — | items for members of a group, in id order, in the users file item syntax |
+| `policy.<id>.group` / `.check` / `.reply` | — | items for members of a group, in the string order of the ids (`10` before `9`), in the users file item syntax |
 | `check.<attribute>` / `reply.<attribute>` | — | RADIUS item from an LDAP attribute (several values: `+=`) |
 | `timeout` | `1500ms` | connect, read and search time limit; beyond it the store is unavailable |
 | `pool` | `server.auth.workers` | service-account connections |

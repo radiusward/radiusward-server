@@ -1,10 +1,10 @@
 # radiusward-cluster-service
 
 `radiusward-cluster-service` is the deterministic accounting state machine that runs inside Aeron Cluster on every
-member. It applies each committed accounting event once, deduplicating retransmissions per session, keeps the
-replicated sessions, simultaneous-use reservations, EAP-AKA sequence numbers and export checkpoints, answers queries
-from that state, and writes and restores snapshots. Because every member applies the same log the same way, all
-replicas stay identical.
+member. It applies each committed accounting event once, deduplicating retransmissions per session, and each TACACS+
+accounting record once, deduplicated by its content; keeps the replicated sessions, simultaneous-use reservations,
+EAP-AKA sequence numbers and export checkpoints, answers queries from that state, and writes and restores snapshots.
+Because every member applies the same log the same way, all replicas stay identical.
 
 **Stability:** Internal: published as a dependency of `radiusward-embedded` and the radiusward server (through `radiusward-cluster-node` and `radiusward-exporter`); it may change in any release.
 
@@ -20,8 +20,8 @@ outcomes as events and sessions through `radiusward-export-api`.
 |---|---|
 | `AccountingService` | the `ClusteredService`: decodes commands from the log, applies them, replies over egress, runs the housekeeping timer, takes and loads snapshots |
 | `LogApplier` | the one place that turns log entries into state changes: the service runs it, and the exporter runs a second instance over the committed log ([ADR 0017](../docs/adr/0017-exporter.md)) |
-| `AccountingStateMachine`, `Outcomes` | pure dedup rules and per-session progress, one `apply` per event ([ADR 0012](../docs/adr/0012-session-store-dedup.md)); reservations and the next SQN per SIM subscriber (state version 8, [ADR 0061](../docs/adr/0061-eap-sim-aka.md)); its results |
-| `StateVersions` | which rule version the cluster applies (`BASELINE` 5 up to `STATE_VERSION` 8), activated once every member supports it ([ADR 0005](../docs/adr/0005-log-determinism-versioning.md)) |
+| `AccountingStateMachine`, `Outcomes` | pure dedup rules and per-session progress, one `apply` per event ([ADR 0012](../docs/adr/0012-session-store-dedup.md)); reservations and the next SQN per SIM subscriber (state version 8, [ADR 0061](../docs/adr/0061-eap-sim-aka.md)); at most `SWEEP_MAX_IDLE` (10,000) idle sessions closed per sweep, the rest at the next one (state version 9, [ADR 0072](../docs/adr/0072-bounded-sweep.md)); TACACS+ accounting records, deduplicated by their record key in the exact-key window and refused while a required sink is over its lag (state version 10, [ADR 0070](../docs/adr/0070-tacacs-plus.md)); its results |
+| `StateVersions` | which rule version the cluster applies (`BASELINE` 5 up to `STATE_VERSION` 10), activated once every member supports it ([ADR 0005](../docs/adr/0005-log-determinism-versioning.md)) |
 | `SessionStore`, `SessionIdentity` | sessions in off-heap records: a 72-byte core record and a 4-byte index slot each, plus a 32-byte member record and 64 bytes of the attributes that name a session to its NAS for CoA once a chunk uses them ([ADR 0036](../docs/adr/0036-coa-and-session-identity.md)) |
 | `ExactKeyWindow` | time-bounded exact keys for events without progress values |
 | `Reservations` | places held under a simultaneous-use limit until the device's Accounting-Start ([ADR 0023](../docs/adr/0023-simultaneous-use.md)) |
@@ -37,8 +37,9 @@ outcomes as events and sessions through `radiusward-export-api`.
   keeps the old rule behind `machine.atLeast(n)`; the cluster activates the new version once every member runs it.
 - **No allocation in steady state** (`StateMachineAllocationIT`).
 
-Tests: every rule, a jqwik property (duplicates never change the result), snapshot round trip, replay determinism, and
-the footprint of 2,000,000 sessions (`StateFootprintIT`).
+Tests: every rule, a jqwik property (duplicates never change the result), snapshot round trip, replay determinism, the
+snapshots that released versions wrote restored by this one (`SnapshotFixtureTest`, `src/test/resources/snapshots/`),
+and the footprint of 2,000,000 sessions (`StateFootprintIT`).
 
 ## Configuration
 

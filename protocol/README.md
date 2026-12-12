@@ -2,7 +2,7 @@
 
 `radiusward-protocol` holds the SBE messages that RADIUS servers, cluster members, the exporter and the admin tools
 exchange through Aeron Cluster, and the snapshot format of the replicated state. The schema is
-`src/main/resources/sbe/radiusward-schema.xml` (schema id 7101, version 8, little endian); `sbe-tool` generates the
+`src/main/resources/sbe/radiusward-schema.xml` (schema id 7101, version 9, little endian); `sbe-tool` generates the
 Java codecs into `io.radiusward.protocol` at `generate-sources`, so the runtime needs only Agrona.
 
 **Stability:** Internal: published as a dependency of `radiusward-embedded` and the radiusward server; it may change in any release.
@@ -21,6 +21,7 @@ stores and verifiers work through `radiusward-auth-api`.
 | `AuthReservation`, `SqnNext` and their results | simultaneous-use reservations (v6) and the next EAP-AKA sequence number of a SIM subscriber (v8) |
 | `ExportCheckpoint`, `ExportCheckpointAck`, `MemberLogPosition` | the exporter's sink lease and checkpoint (v2); a member's log position for purging and its supported state version |
 | `ActivateVersion`, `SinkQuery`, `SinkResync`, `SinkReport` | admin commands: activate a state version, sink status and resync |
+| `TacacsAccounting`, `TacacsAccountingResult`, `TacacsAccountingOutcome` | a TACACS+ accounting record from a RADIUS server, and its outcome after the commit: applied, duplicate, not active yet, or refused for export lag (v9) |
 | `StateQuery`, `SessionQuery`, `UserSessionsQuery`, `SessionPageQuery` and their reports | read-only questions answered from the replicated state |
 | `SnapshotHeader` … `SnapshotFooter` | the snapshot: sessions, exact keys, sinks, member positions, reservations, sequence numbers |
 | `MessageHeaderDecoder`, `MessageHeaderEncoder` | the SBE header (`schemaId`, `templateId`, version) in front of every message |
