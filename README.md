@@ -67,7 +67,7 @@ operators and developers: [radiusward.com](https://radiusward.com/docs/); where 
 
 ## Architecture in short
 
-[![radiusward architecture: NAS → RADIUS servers A and B → a three-member Aeron Cluster → exporter and sinks](docs/architecture.png)](docs/architecture.png)
+[![radiusward architecture: NAS and network devices → RADIUS servers A and B (RADIUS and TACACS+) → a three-member Aeron Cluster → exporter and sinks](docs/architecture.png)](docs/architecture.png)
 
 <sub>Click the diagram to open it full size.</sub>
 
