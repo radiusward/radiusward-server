@@ -45,4 +45,8 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: results-bench
-          path: testing/benchmarks/target/bench/
+          # the results only: the throwaway certificates live in target/bench-certificates, and no key is
+          # uploaded should one land here anyway
+          path: |
+            testing/benchmarks/target/bench/
+            !testing/benchmarks/target/bench/**/*.key
