@@ -81,4 +81,21 @@ row inserts.
 | Elasticsearch / OpenSearch | later | document id = `event_id` | bulk API; for search and dashboards |
 | Object storage (S3, GCS, Azure Blob) as Parquet / JSON lines | later | file names by log position range | archive and data lakes |
 
+## Mobile networks
+
+radiusward's place in a mobile network: the RADIUS server of a private LTE or 5G network, and SIM logins to Wi‑Fi.
+
+| Piece | Status | Notes |
+|---|---|---|
+| EAP-SIM, EAP-AKA and EAP-AKA′ with local SIM keys (Wi‑Fi offload) | ✅ done (5.37–5.41, [ADR 0061](../adr/0061-eap-sim-aka.md)) | MILENAGE computed locally, the sequence number replicated in the cluster |
+| RADIUS from mobile data gateways: GGSN (3G), P-GW on SGi (LTE), SMF on N6 (5G), 3GPP TS 29.061 and TS 29.561 | works as with any RADIUS client; candidate: fixtures and a guide | the 3GPP and 3GPP2 dictionaries are bundled; next are vendor fixtures of a gateway's Access-Request and accounting (IMSI, MSISDN, Charging-Id, RAT type) and an operators' page for a private LTE/5G core |
+| Policy per APN or DNN (`Called-Station-Id`) | candidate | allowed users and reply items per APN; today replies are per user |
+| SIM keys from an external HSS or UDM: a Diameter SWx client (LTE) or the 5G UDM's HTTP API | candidate, when a user needs it | today the keys live in radiusward's identity stores; a mobile operator keeps them in its HSS |
+| PDSN (CDMA2000, 3GPP2) | works as with any RADIUS client; nothing specific planned | CDMA networks are nearly all switched off |
+
+**Not planned:** Diameter server roles, which make up an LTE core's subscriber, policy and charging systems: HSS
+(S6a, SWx, Cx), PCRF (Gx, Rx) and online and offline charging (Gy, Ro, Rf). Open-source cores already provide them,
+and 5G replaces most of them with HTTP services. Nor billing for virtual mobile operators (MVNO): rating of data,
+voice and SMS, roaming charging, SMPP and USSD.
+
 Open questions: cloud load balancers verified only in a cloud account (MetalLB is tested nightly, [ADR 0062](../adr/0062-members-and-gateways-on-kubernetes.md)); Maven Central publishing (E7 above).
