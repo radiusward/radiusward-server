@@ -30,6 +30,8 @@ The image is `radiusward:dev` (`--image` or `RADIUSWARD_IMAGE` for another). Res
 | `--storm-connections` | `16` | reconnect storm: TLS connections per generator and RADIUS server (with 4 generators and 2 servers: 128) |
 | `--no-storm` | | skip the reconnect storm |
 | `--p99-limit` | `500` | ms; above it a step fails |
+| `--step-retries` | `1` | a step that failed on latency alone (every request answered, nothing restarted) runs again this often; the try after it decides |
+| `--eap-warmup` | `20` | seconds of EAP logins before an EAP ladder's first step on a fresh stack, not recorded; `0`: none |
 | `--interim` | `10` | interim interval of the accounting sessions, seconds |
 | `--pause` | `10` | seconds between steps |
 | `--where` | `local` (`BENCH_WHERE`) | the environment's label in the result and on the pages |
@@ -62,6 +64,11 @@ and the harness waits until every member is ready again.
   what the [fault-injection tests](strategy.md) check), an Access-Request times out or is answered wrongly, the p99
   latency passes `--p99-limit` (500 ms), or less than 90 % of the target rate is answered (the achieved rate counts
   answers over the step's length, not requests sent).
+- A step that failed **on latency alone** (p99 over the limit while every request was answered, the rate arrived and
+  nothing restarted) runs **once more** (`--step-retries`) before it counts: on a shared runner one noisy minute
+  otherwise sets the ceiling, as on 2026-12-13 when RadSec accounting failed at 8,000/s with p99 587 ms after holding
+  16,000/s a week before. Both tries stay in the result (the first marked `repeated`); a lost request or a restart is
+  never tried again.
 - After the first failed step the harness **bisects** between the last good and the failed rate until they are
   `--resolution` (10 %) apart; the highest rate that passed is the **ceiling**.
 - A step that only misses its rate while every request was answered and p99 stayed within the limit was held back by the load
@@ -73,8 +80,11 @@ and the harness waits until every member is ready again.
   accounting step filled the runner's 14 GB disk (every member keeps the log until the next snapshot, PostgreSQL its
   copy of every record), the cluster rightly stopped answering, and every later workload and the failover failed.
 - Per step the **free disk** where Docker keeps the volumes and the **restarts** of each member and RADIUS server; less
-  than 2 GiB free or a restart fails the step and says so. The weekly job first deletes the runner's unused toolchains
-  for more room.
+  than 2 GiB free or a restart fails the step and says so. For a restart it also keeps **why** (`restart_details`): the
+  container's exit codes and whether the kernel killed it for memory (Docker's `die` and `oom` events during the step)
+  and its last 40 log lines; the step's reason names the cause, e.g. "server-a ×1 (exit code 3; …OutOfMemoryError…)".
+  On 2026-12-13 a RADIUS server restarted at 32,000/s accounting with nothing kept to say why. The weekly job first
+  deletes the runner's unused toolchains for more room.
 - The **CPU model** and the disk's **fsync time** (milliseconds per synchronous 4 KiB write, `dd oflag=dsync` on a
   volume on the disk Docker keeps the stack's volumes on) in the result's environment and in each run's header on the
   pages. GitHub's shared runners differ in both from run to run (on 2026-12-06 the same server code reached 60,601 and
@@ -112,7 +122,11 @@ and the harness waits until every member is ready again.
   (`radclient load --auth-methods`, 32 logins at a time per generator), against the stack with
   [`compose.eap.yaml`](../../deploy/compose/compose.eap.yaml) and the RadSec certificates. A login is a TLS handshake
   and several round trips (7–9), so these ceilings are logins, not requests, and lie far below the others. A failed or
-  rejected login fails the step. `peap-resumed` makes each generator thread a device that roams back: its later logins
+  rejected login fails the step. On a fresh stack a ladder first logs in for `--eap-warmup` seconds, unrecorded: the
+  first handshakes of a cold JVM are slow, and on 2026-12-13, without a warm-up, every EAP ladder failed its first step
+  (p99 2–3 s at 48 logins/s, p50 under 10 ms). Each step also keeps the latencies' spread (`p90_ms`, `p999_ms`,
+  `max_ms`) and the logins over 500 ms: how many began in the step's first 10 s (`slow_early`, a cold server) and how
+  many took the 3 s timeout or more (`slow_resent`, a request sent again); a failed step's reason says both. `peap-resumed` makes each generator thread a device that roams back: its later logins
   resume its own session and skip the key exchange and the inner MS-CHAPv2. The load generators are JDK clients and offer the
   post-quantum hybrid key exchange (X25519MLKEM768) that JDK 25 prefers; devices that do not cost the server less.
 - **Reconnect storm**: RadSec accounting at half its ceiling over `--storm-connections` connections per generator and

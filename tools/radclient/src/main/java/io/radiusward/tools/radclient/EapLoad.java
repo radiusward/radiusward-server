@@ -109,6 +109,51 @@ final class EapLoad {
             long p50Micros,
             long p99Micros) {}
 
+    /** A login is slow above this: the benchmark's p99 limit. */
+    static final long SLOW_MICROS = 500_000;
+
+    /** Slow logins this early in the run are counted apart: a cold server (JIT, first handshakes), not a resend. */
+    static final long EARLY_MICROS = 10_000_000;
+
+    /**
+     * The spread of the latencies, to tell why a p99 is high: how many logins were slow, how many of those started in
+     * the run's first seconds, and how many took at least the timeout (so a request of theirs was sent again).
+     */
+    record Spread(long p90Micros, long p999Micros, long maxMicros, long slow, long slowEarly, long slowResent) {
+
+        static Spread of(long[] latencies, long[] startOffsets, long timeoutMicros) {
+            long[] sorted = latencies.clone();
+            java.util.Arrays.sort(sorted);
+            long slow = 0;
+            long early = 0;
+            long resent = 0;
+            for (int i = 0; i < latencies.length; i++) {
+                if (latencies[i] > SLOW_MICROS) {
+                    slow++;
+                    if (startOffsets[i] < EARLY_MICROS) {
+                        early++;
+                    }
+                    if (latencies[i] >= timeoutMicros) {
+                        resent++;
+                    }
+                }
+            }
+            return new Spread(
+                    RequestPort.percentile(sorted, 90),
+                    permille(sorted, 999),
+                    sorted.length == 0 ? 0 : sorted[sorted.length - 1],
+                    slow,
+                    early,
+                    resent);
+        }
+
+        private static long permille(long[] sorted, int p) {
+            return sorted.length == 0
+                    ? 0
+                    : sorted[Math.min(sorted.length - 1, (int) Math.ceil(p / 1000.0 * sorted.length) - 1)];
+        }
+    }
+
     private final Settings settings;
     private final PrintStream out;
 
@@ -128,7 +173,7 @@ final class EapLoad {
         for (int i = 0; i < workers.length; i++) {
             InetSocketAddress server =
                     settings.servers().get(i % settings.servers().size());
-            workers[i] = new Worker(i, server, end, gapNanos, nextStart, counter);
+            workers[i] = new Worker(i, server, start, end, gapNanos, nextStart, counter);
             threads[i] = new Thread(workers[i], "eap-load-" + i);
             threads[i].setDaemon(true);
             threads[i].start();
@@ -143,6 +188,7 @@ final class EapLoad {
         long rounds = 0;
         long resumed = 0;
         List<Long> latencies = new ArrayList<>();
+        List<Long> startOffsets = new ArrayList<>();
         String firstFailure = null;
         for (Worker w : workers) {
             if (firstFailure == null) {
@@ -155,6 +201,7 @@ final class EapLoad {
             rounds += w.rounds;
             resumed += w.resumed;
             latencies.addAll(w.latencies);
+            startOffsets.addAll(w.startOffsets);
         }
         long[] sorted = latencies.stream().mapToLong(Long::longValue).sorted().toArray();
         double seconds = (System.nanoTime() - start) / 1e9;
@@ -180,6 +227,21 @@ final class EapLoad {
                 Math.round(result.averageRounds()),
                 result.p50Micros() / 1000.0,
                 result.p99Micros() / 1000.0);
+        Spread spread = Spread.of(
+                latencies.stream().mapToLong(Long::longValue).toArray(),
+                startOffsets.stream().mapToLong(Long::longValue).toArray(),
+                settings.timeout().toNanos() / 1000);
+        out.printf(
+                "eap: latency p90 %.1f ms, p99.9 %.1f ms, max %.1f ms; over %d ms %d (%d in the first %d s, %d waited for a"
+                        + " resend)%n",
+                spread.p90Micros() / 1000.0,
+                spread.p999Micros() / 1000.0,
+                spread.maxMicros() / 1000.0,
+                SLOW_MICROS / 1000,
+                spread.slow(),
+                spread.slowEarly(),
+                EARLY_MICROS / 1_000_000,
+                spread.slowResent());
         if (firstFailure != null) {
             out.println("eap: first failure: " + firstFailure);
         }
@@ -211,11 +273,15 @@ final class EapLoad {
     private final class Worker implements Runnable {
         private final int device;
         private final InetSocketAddress server;
+        private final long runStart;
         private final long end;
         private final long gapNanos;
         private final AtomicLong nextStart;
         private final AtomicLong counter;
         final List<Long> latencies = new ArrayList<>();
+        /** When each login of {@link #latencies} began, in microseconds after the run started. */
+        final List<Long> startOffsets = new ArrayList<>();
+
         long started;
         long accepted;
         long rejected;
@@ -227,12 +293,14 @@ final class EapLoad {
         Worker(
                 int device,
                 InetSocketAddress server,
+                long runStart,
                 long end,
                 long gapNanos,
                 AtomicLong nextStart,
                 AtomicLong counter) {
             this.device = device;
             this.server = server;
+            this.runStart = runStart;
             this.end = end;
             this.gapNanos = gapNanos;
             this.nextStart = nextStart;
@@ -273,6 +341,7 @@ final class EapLoad {
                             rounds += r.rounds();
                             resumed += r.resumed() ? 1 : 0;
                             latencies.add((System.nanoTime() - begun) / 1000);
+                            startOffsets.add((begun - runStart) / 1000);
                         }
                     } catch (RuntimeException e) {
                         failed++; // no answer within the retries, or the exchange broke off
