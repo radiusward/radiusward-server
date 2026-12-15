@@ -46,6 +46,18 @@ final class VirtualServersApi implements HttpHandler {
             HttpJson.respond(exchange, 401, "{\"error\":\"missing or wrong bearer token\"}");
             return;
         }
+        String path = exchange.getRequestURI().getPath();
+        java.util.regex.Matcher close = java.util.regex.Pattern.compile(PATH + "/([a-z0-9-]+)/ports/(\\d{1,5})/close")
+                .matcher(path);
+        if (exchange.getRequestMethod().equals("POST") && close.matches()) { // V5a: a moved-away port
+            String name = close.group(1);
+            if (!scope.reaches(name) || !server.closePort(name, Integer.parseInt(close.group(2)))) {
+                HttpJson.respond(exchange, 404, "{\"error\":\"no such virtual server\"}");
+                return;
+            }
+            HttpJson.respond(exchange, 202, "{\"closing\":" + Integer.parseInt(close.group(2)) + "}");
+            return;
+        }
         if (!exchange.getRequestMethod().equals("GET")) {
             HttpJson.respond(
                     exchange,
@@ -53,7 +65,6 @@ final class VirtualServersApi implements HttpHandler {
                     "{\"error\":\"GET expected; virtual servers come from the configuration" + " file for now\"}");
             return;
         }
-        String path = exchange.getRequestURI().getPath();
         if (path.equals(PATH) || path.equals(PATH + "/")) {
             StringBuilder json = new StringBuilder("{\"virtualServers\":[");
             boolean first = true;
@@ -88,9 +99,11 @@ final class VirtualServersApi implements HttpHandler {
                 .append(HttpJson.quote(v.host()))
                 .append(",\"ports\":[");
         port(json, "accounting", server.accountingPort(v.name()), stats.accounting(v.index()));
+        others(json, "accounting", server.ports("accounting"), v.index());
         if (v.authPort() >= 0) {
             json.append(',');
             port(json, "auth", server.authPort(v.name()), stats.access(v.index()));
+            others(json, "auth", server.ports("auth"), v.index());
         }
         RadiusServer.Authentication auth = server.authentication(v.index());
         json.append("],\"authentication\":{\"settings\":\"")
@@ -129,6 +142,27 @@ final class VirtualServersApi implements HttpHandler {
             first = false;
         }
         json.append("]}");
+    }
+
+    /** A virtual server's draining and failed sockets (V5a), after the one it listens on. */
+    private static void others(
+            StringBuilder json, String socket, java.util.List<VirtualServerSockets.Port> ports, int index) {
+        for (VirtualServerSockets.Port p : ports) {
+            if (p.virtualServer() != index || p.state() == VirtualServerSockets.State.LISTENING) {
+                continue;
+            }
+            json.append(",{\"socket\":\"")
+                    .append(socket)
+                    .append("\",\"transport\":\"udp\",\"port\":")
+                    .append(p.port())
+                    .append(",\"state\":\"")
+                    .append(p.state().name().toLowerCase(java.util.Locale.ROOT))
+                    .append('"');
+            if (p.error() != null) {
+                json.append(",\"error\":").append(HttpJson.quote(p.error()));
+            }
+            json.append('}');
+        }
     }
 
     private static void port(StringBuilder json, String socket, int port, long requests) {

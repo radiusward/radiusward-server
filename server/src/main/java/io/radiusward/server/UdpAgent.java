@@ -70,11 +70,11 @@ final class UdpAgent implements Agent {
 
     private VirtualServerStats virtualServerStats;
     /** By virtual server: what its users' keys mix in (V3); and the one of the request being handled. */
-    private long[] userSalts = {0};
+    private volatile long[] userSalts = {0};
 
     private long userSalt;
     /** By virtual server: its name for the command, empty for default (V4b); and the request's virtual server. */
-    private UnsafeBuffer[] virtualServerNames = {new UnsafeBuffer(new byte[0])};
+    private volatile UnsafeBuffer[] virtualServerNames = {new UnsafeBuffer(new byte[0])};
 
     private int requestVirtualServer;
     private final ByteBuffer sendBuffer = BufferUtil.allocateDirectAligned(RadiusPacket.MAX_LENGTH, 64);
@@ -154,6 +154,33 @@ final class UdpAgent implements Agent {
      */
     void virtualServers(VirtualServers servers, VirtualServerStats counters) {
         this.virtualServerStats = counters;
+        names(servers);
+        this.sockets = VirtualServerSockets.of(
+                socket,
+                datagramHandler,
+                servers,
+                "accounting",
+                VirtualServers.VirtualServer::accountingPort,
+                (from, route, length) -> onPacket(from, null, route, length));
+    }
+
+    /** The virtual servers after a reload (V5a): their keys and names now, their sockets when the agent next receives. */
+    void virtualServersChanged(VirtualServers servers) {
+        names(servers);
+        sockets.plan(servers);
+    }
+
+    /** The sockets of every virtual server and their state, for {@code /state} and the API; any thread. */
+    java.util.List<VirtualServerSockets.Port> ports() {
+        return sockets.ports();
+    }
+
+    /** Closes a port a virtual server moved away from (V5a); done when the agent next receives. */
+    void closePort(int virtualServer, int port) {
+        sockets.close(virtualServer, port);
+    }
+
+    private void names(VirtualServers servers) {
         this.userSalts = UserKeys.salts(servers);
         UnsafeBuffer[] names = new UnsafeBuffer[servers.size()];
         for (VirtualServers.VirtualServer v : servers.all()) {
@@ -163,13 +190,6 @@ final class UdpAgent implements Agent {
                             : v.name().getBytes(java.nio.charset.StandardCharsets.US_ASCII)); // a name is ASCII
         }
         this.virtualServerNames = names;
-        this.sockets = VirtualServerSockets.of(
-                socket,
-                datagramHandler,
-                servers,
-                "accounting",
-                VirtualServers.VirtualServer::accountingPort,
-                (from, route, length) -> onPacket(from, null, route, length));
     }
 
     @Override
@@ -240,7 +260,7 @@ final class UdpAgent implements Agent {
             stats.increment(Counter.MALFORMED);
             return;
         }
-        int virtualServer = radsecNas != null ? 0 : RadsecLink.udpSocket(route);
+        int virtualServer = radsecNas != null ? 0 : sockets.virtualServer(route);
         NasClient nas = radsecNas != null ? radsecNas : registry.lookup(virtualServer, from.getAddress());
         if (virtualServerStats != null) {
             virtualServerStats.accounting(virtualServer, nas == null);

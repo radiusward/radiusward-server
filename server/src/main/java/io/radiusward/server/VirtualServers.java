@@ -23,9 +23,10 @@ import java.util.regex.Pattern;
  * nas.harbour-aps.virtual-server                = harbour-guests
  * </pre>
  *
- * Index 0 is {@code default}; the others follow in name order, so every RADIUS server with the same configuration
- * numbers them alike. In V1 a virtual server has UDP ports only; its NAS entries are reached over UDP on its ports,
- * RadSec, DTLS, TCP and TACACS+ stay with {@code default}. Changing them needs a restart.
+ * Index 0 is {@code default}; the others follow in name order at start, so every RADIUS server with the same
+ * configuration numbers them alike. A virtual server has UDP ports only; its NAS entries are reached over UDP on its
+ * ports, RadSec, DTLS, TCP and TACACS+ stay with {@code default}. A reload adds, removes and moves them (V5a): a kept
+ * one keeps its index, a new one gets the next never given.
  */
 public final class VirtualServers {
 
@@ -50,13 +51,21 @@ public final class VirtualServers {
     /** {@code virtual-server.<name>.api.token} by name (V4c): what reaches that virtual server only. */
     private final java.util.Map<String, String> apiTokens;
 
+    /** One more than the highest index given since start (V5a): the length of arrays by virtual server. */
+    private final int capacity;
+
     private VirtualServers(List<VirtualServer> all) {
         this(all, java.util.Map.of());
     }
 
     private VirtualServers(List<VirtualServer> all, java.util.Map<String, String> apiTokens) {
+        this(all, apiTokens, all.stream().mapToInt(VirtualServer::index).max().orElse(0) + 1);
+    }
+
+    private VirtualServers(List<VirtualServer> all, java.util.Map<String, String> apiTokens, int capacity) {
         this.all = List.copyOf(all);
         this.apiTokens = java.util.Map.copyOf(apiTokens);
+        this.capacity = capacity;
     }
 
     /** The virtual servers' own API tokens by name (ADR 0074, V4c). */
@@ -74,6 +83,17 @@ public final class VirtualServers {
      * {@link ConfigException} naming its key.
      */
     public static VirtualServers from(Config config, String host, int accountingPort, int authPort) {
+        return from(config, host, accountingPort, authPort, null);
+    }
+
+    /**
+     * As above after a reload (V5a): a virtual server {@code previous} had keeps its index, a new one gets the next
+     * one never given, so arrays, routes and sockets by index stay right; a removed one's index is not given again
+     * until a restart.
+     */
+    public static VirtualServers from(
+            Config config, String host, int accountingPort, int authPort, VirtualServers previous) {
+        java.util.Map<String, Integer> indexes = indexes(config, previous);
         List<VirtualServer> list = new ArrayList<>();
         list.add(new VirtualServer(DEFAULT, 0, host, accountingPort, authPort));
         List<Taken> used = new ArrayList<>(); // the UDP sockets so far
@@ -105,7 +125,7 @@ public final class VirtualServers {
                 throw new ConfigException(
                         prefix + "auth.port: required while server.auth.enabled, a UDP port of its own");
             }
-            list.add(new VirtualServer(name, i, ownHost, accounting, auth));
+            list.add(new VirtualServer(name, indexes.get(name), ownHost, accounting, auth));
         }
         java.util.Map<String, String> tokens = new java.util.LinkedHashMap<>();
         java.util.Map<String, String> holders = new java.util.HashMap<>();
@@ -125,7 +145,35 @@ public final class VirtualServers {
             }
             tokens.put(names.get(i), token);
         }
-        return new VirtualServers(list, tokens);
+        int capacity = Math.max(
+                previous == null ? 0 : previous.capacity,
+                indexes.values().stream().mapToInt(Integer::intValue).max().orElse(0) + 1);
+        return new VirtualServers(list, tokens, capacity);
+    }
+
+    /**
+     * The index of every virtual server of {@code config}: {@code default} 0, one {@code previous} had its own, a new
+     * one the next one never given (in name order: every RADIUS server with the same history numbers alike).
+     */
+    static java.util.Map<String, Integer> indexes(Config config, VirtualServers previous) {
+        List<String> names = names(config);
+        java.util.Map<String, Integer> indexes = new java.util.LinkedHashMap<>();
+        int next = previous == null ? 1 : previous.capacity;
+        for (String name : names) {
+            VirtualServer known = previous == null ? null : previous.named(name);
+            if (name.equals(DEFAULT)) {
+                indexes.put(name, 0);
+            } else if (known != null) {
+                indexes.put(name, known.index());
+            } else {
+                indexes.put(name, next++);
+            }
+        }
+        if (next > MAX) {
+            throw new ConfigException("virtual-server: more than " + (MAX - 1) + " virtual servers added since the"
+                    + " RADIUS server started; restart it");
+        }
+        return indexes;
     }
 
     /**
@@ -177,12 +225,24 @@ public final class VirtualServers {
         return all;
     }
 
+    /** The length of arrays by virtual server index: one more than the highest index given since start. */
     public int size() {
-        return all.size();
+        return capacity;
     }
 
+    /** The virtual server with index {@code index}; {@code null} for an index a reload removed. */
     public VirtualServer get(int index) {
-        return all.get(index);
+        return byIndex(index);
+    }
+
+    /** The virtual server with index {@code index}, or {@code null} (none, or one a reload removed). */
+    public VirtualServer byIndex(int index) {
+        for (VirtualServer v : all) {
+            if (v.index() == index) {
+                return v;
+            }
+        }
+        return null;
     }
 
     /** The virtual server called {@code name}, or {@code null}. */

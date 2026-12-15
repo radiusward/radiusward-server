@@ -73,13 +73,15 @@ final class ServerAssembly {
             throw new IllegalArgumentException("authentication enabled without an access handler");
         }
         // ADR 0074, V2a: a virtual server with auth settings of its own decides with a handler of its own
+        // (always, with authentication: a reload may add a virtual server with settings of its own, V5a)
         VirtualServerHandlers byVirtualServer = null;
-        if (auth.enabled() && ownHandlers != null && virtualServers.any()) {
+        if (auth.enabled()) {
             AccessHandler[] handlers = new AccessHandler[virtualServers.size()];
             handlers[0] = handler;
             try {
                 for (int i = 1; i < handlers.length; i++) {
-                    AccessHandler own = ownHandlers.apply(dictionary, virtualServers.get(i));
+                    VirtualServers.VirtualServer v = virtualServers.get(i);
+                    AccessHandler own = ownHandlers == null || v == null ? null : ownHandlers.apply(dictionary, v);
                     handlers[i] = own != null ? own : handler;
                 }
             } catch (RuntimeException e) {
@@ -122,7 +124,7 @@ final class ServerAssembly {
                     stats,
                     System::nanoTime,
                     link);
-            VirtualServerStats virtualServerStats = new VirtualServerStats(virtualServers.size());
+            VirtualServerStats virtualServerStats = new VirtualServerStats(VirtualServers.MAX); // grows with reloads
             udp.virtualServers(virtualServers, virtualServerStats);
             AeronCluster.Context clusterContext = new AeronCluster.Context()
                     .aeronDirectoryName(driver.aeronDirectoryName())
@@ -178,7 +180,7 @@ final class ServerAssembly {
                     AccessWorker worker = new AccessWorker(
                             w,
                             slots,
-                            byVirtualServer != null && byVirtualServer.any() ? byVirtualServer : handler,
+                            byVirtualServer, // picks the request's virtual server's handler
                             authStats,
                             coa.disconnectOldest()
                                     ? new DisconnectOldest(
@@ -286,13 +288,12 @@ final class ServerAssembly {
                     if (coa.sweep().enabled() && handler instanceof StoreAccessHandler stores) {
                         sweep = new StoreSweep(coa.sweep(), coaService, stores);
                         VirtualServerHandlers byVs = byVirtualServer;
+                        CoaService names = coaService;
                         sweep.sweptVirtualServer(
                                 nas -> { // default's stores decide only these sessions' users
                                     int index = registry.virtualServerOf(nas);
                                     boolean own = byVs != null && byVs.forVirtualServer(index) != handler;
-                                    return own
-                                            ? null
-                                            : virtualServers.get(index).name();
+                                    return own ? null : names.virtualServerOf(nas);
                                 });
                         sweep.start();
                     }
@@ -334,7 +335,8 @@ final class ServerAssembly {
                         tacacsAgent,
                         virtualServers,
                         virtualServerStats,
-                        byVirtualServer));
+                        byVirtualServer,
+                        ownHandlers));
                 LOG.info(
                         "RADIUS server {} started: {} NAS, cluster {}, {} threads",
                         config.serverId(),

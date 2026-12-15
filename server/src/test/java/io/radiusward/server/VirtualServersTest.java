@@ -129,8 +129,9 @@ class VirtualServersTest {
 
         assertThatThrownBy(() -> registry.replace(
                         NasRegistry.configured(config("nas.core.address", "10.0.0.1", "nas.core.secret", "s"))))
-                .isInstanceOf(ConfigException.class)
-                .hasMessageContaining("needs a restart");
+                .as("a reload never gives a virtual server's index back (V5a): the registry never shrinks")
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("never given back");
     }
 
     @Test
@@ -198,6 +199,76 @@ class VirtualServersTest {
         assertThat(h.has("auth.store.staff.type")).isFalse();
         assertThat(h.string("auth.log.dir")).as("the process's log").isEqualTo("/var/log/r");
         assertThat(VirtualServerAuth.of(c, "m")).isSameAs(c);
+    }
+
+    @Test
+    void aReloadKeepsIndexesAndNeverGivesOneBack() {
+        VirtualServers start = VirtualServers.from(
+                config(
+                        "virtual-server.harbour.accounting.port", "21813",
+                        "virtual-server.marina.accounting.port", "21823"),
+                "0.0.0.0",
+                1813,
+                -1);
+        assertThat(start.size()).isEqualTo(3);
+        VirtualServers next = VirtualServers.from(
+                config(
+                        "virtual-server.anchor.accounting.port", "21833",
+                        "virtual-server.marina.accounting.port", "21824"),
+                "0.0.0.0",
+                1813,
+                -1,
+                start);
+        assertThat(next.named("marina").index()).as("kept").isEqualTo(2);
+        assertThat(next.named("marina").accountingPort()).isEqualTo(21824);
+        assertThat(next.named("anchor").index())
+                .as("new: the next never given, not harbour's 1")
+                .isEqualTo(3);
+        assertThat(next.byIndex(1)).as("harbour's index, removed").isNull();
+        assertThat(next.size()).isEqualTo(4);
+        VirtualServers again = VirtualServers.from(
+                config("virtual-server.harbour.accounting.port", "21813"), "0.0.0.0", 1813, -1, next);
+        assertThat(again.named("harbour").index())
+                .as("back again: a new number")
+                .isEqualTo(4);
+        assertThat(again.size()).as("never shrinks").isEqualTo(5);
+        assertThat(NasRegistry.configured(config("virtual-server.harbour.accounting.port", "21813"), next)
+                        .virtualServers())
+                .isEqualTo(5);
+    }
+
+    @Test
+    void aReloadedHandlerTableGrowsAndKeepsEachHandlersStateSlot() {
+        java.util.List<Object> seen = new java.util.ArrayList<>();
+        AccessHandler staff = context -> {
+            seen.add(context.handlerState());
+            context.handlerState("staff-state");
+            return AccessHandler.ACCEPT;
+        };
+        AccessHandler guests = context -> {
+            seen.add(context.handlerState());
+            context.handlerState("guest-state");
+            return AccessHandler.REJECT;
+        };
+        VirtualServerHandlers handlers = new VirtualServerHandlers(new AccessHandler[] {staff, staff});
+        assertThat(handlers.any()).isFalse();
+        AccessContext context = new AccessContext();
+        context.virtualServer(1);
+        handlers.handle(context);
+        handlers.replace(new AccessHandler[] {staff, null, staff, guests});
+        assertThat(handlers.size()).isEqualTo(4);
+        assertThat(handlers.any()).isTrue();
+        assertThat(handlers.own()).containsExactly(guests);
+        assertThat(handlers.forVirtualServer(1))
+                .as("a removed index: default's, never used")
+                .isSameAs(staff);
+        context.virtualServer(3);
+        assertThat(handlers.handle(context)).isEqualTo(AccessHandler.REJECT);
+        context.virtualServer(2);
+        handlers.handle(context);
+        assertThat(seen)
+                .as("the worker's state for default's handler survived")
+                .containsExactly(null, null, "staff-state");
     }
 
     @Test
