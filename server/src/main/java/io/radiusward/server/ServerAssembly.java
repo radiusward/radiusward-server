@@ -46,7 +46,13 @@ final class ServerAssembly {
             RadsecConfig radsec,
             CoaConfig coa,
             ProxyConfig proxy,
-            TacacsConfig tacacs) {
+            TacacsConfig tacacs,
+            VirtualServers virtualServers) {
+        if (registry.virtualServers() != virtualServers.size()) {
+            throw new IllegalArgumentException("the NAS registry has " + registry.virtualServers()
+                    + " virtual servers, the configuration " + virtualServers.size()
+                    + ": make both from the same configuration");
+        }
         if (proxy.enabled() && !auth.enabled()) {
             throw new IllegalArgumentException("proxy.enabled needs server.auth.enabled");
         }
@@ -91,6 +97,8 @@ final class ServerAssembly {
                     stats,
                     System::nanoTime,
                     link);
+            VirtualServerStats virtualServerStats = new VirtualServerStats(virtualServers.size());
+            udp.virtualServers(virtualServers, virtualServerStats);
             AeronCluster.Context clusterContext = new AeronCluster.Context()
                     .aeronDirectoryName(driver.aeronDirectoryName())
                     .ingressChannel("aeron:udp?" + config.profile().termLengthParam())
@@ -113,6 +121,7 @@ final class ServerAssembly {
             if (auth.enabled()) {
                 AccessSlots slots = new AccessSlots(auth.pending());
                 authAgent = new AuthAgent(config, auth, registry, slots, authStats, System::nanoTime, link);
+                authAgent.virtualServers(virtualServers, virtualServerStats);
                 if (proxy.enabled()) {
                     authAgent.proxy(proxy, dictionary); // the dictionary resolves rewrites (ADR 0055)
                     if (proxy.inner() && handler instanceof StoreAccessHandler stores) {
@@ -265,7 +274,9 @@ final class ServerAssembly {
                         sweep,
                         coaApi,
                         coaRelay,
-                        tacacsAgent));
+                        tacacsAgent,
+                        virtualServers,
+                        virtualServerStats));
                 LOG.info(
                         "RADIUS server {} started: {} NAS, cluster {}, {} threads",
                         config.serverId(),

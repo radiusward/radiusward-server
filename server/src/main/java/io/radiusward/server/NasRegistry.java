@@ -45,7 +45,6 @@ public final class NasRegistry {
         final Int2ObjectHashMap<NasClient> exact = new Int2ObjectHashMap<>();
         NasClient[] ranges;
         NasClient[] ranges6; // IPv6 entries, longest prefix first
-        List<NasClient> all;
         // the last IPv6 sender and its entry: the JDK hands out the same address object for a repeating sender.
         // One object, so threads looking up at once never see one sender's address with another's entry.
         volatile LastSender last6;
@@ -54,18 +53,20 @@ public final class NasRegistry {
     /** An IPv6 sender and the entry it matched ({@code null}: none). */
     private record LastSender(Inet6Address address, NasClient client) {}
 
-    private volatile Table table;
+    /** The entries by address, one table per virtual server (ADR 0074); [0] is {@code default}'s. */
+    private volatile Table[] tables;
+    /** Every entry, of every virtual server, for look-ups by name. */
+    private volatile List<NasClient> all;
+    /** The virtual server of every entry by name; absent: {@code default}. */
+    private volatile Map<String, Integer> virtualServerOf;
+
     private volatile DynamicClients dynamic; // entries looked up on demand (ADR 0046), after the configured ones
 
     private NasRegistry(List<NasClient> clients) {
-        this.table = table(clients);
+        this(clients, Map.of(), 1);
     }
 
-    private static Table table(List<NasClient> clients) {
-        Table t = new Table();
-        Int2ObjectHashMap<NasClient> exact = t.exact;
-        List<NasClient> rangeList = new ArrayList<>();
-        List<NasClient> range6List = new ArrayList<>();
+    private NasRegistry(List<NasClient> clients, Map<String, Integer> virtualServerOf, int virtualServers) {
         Map<Integer, String> ids = new HashMap<>();
         for (NasClient c : clients) {
             String other = ids.put(c.id(), c.name());
@@ -73,6 +74,26 @@ public final class NasRegistry {
                 throw new ConfigException("nas." + c.name() + ".id: id " + c.id() + " already used by nas." + other
                         + "; set nas.<name>.id explicitly");
             }
+        }
+        Table[] built = new Table[virtualServers];
+        for (int v = 0; v < virtualServers; v++) {
+            int index = v;
+            built[v] = table(clients.stream()
+                    .filter(c -> virtualServerOf.getOrDefault(c.name(), 0) == index)
+                    .toList());
+        }
+        this.tables = built;
+        this.all = List.copyOf(clients);
+        this.virtualServerOf = Map.copyOf(virtualServerOf);
+    }
+
+    /** The table of one virtual server's entries: the same address may be an entry in two virtual servers. */
+    private static Table table(List<NasClient> clients) {
+        Table t = new Table();
+        Int2ObjectHashMap<NasClient> exact = t.exact;
+        List<NasClient> rangeList = new ArrayList<>();
+        List<NasClient> range6List = new ArrayList<>();
+        for (NasClient c : clients) {
             if (c.certificateOnly()) {
                 continue; // found by certificate, never by address
             }
@@ -97,7 +118,6 @@ public final class NasRegistry {
         t.ranges = rangeList.toArray(NasClient[]::new);
         range6List.sort((a, b) -> Integer.compare(b.prefixLength(), a.prefixLength()));
         t.ranges6 = range6List.toArray(NasClient[]::new);
-        t.all = List.copyOf(clients);
         return t;
     }
 
@@ -106,7 +126,12 @@ public final class NasRegistry {
      * up on demand stay. Requests already received keep the entry they arrived with.
      */
     void replace(NasRegistry other) {
-        this.table = other.table;
+        if (other.tables.length != tables.length) {
+            throw new ConfigException("virtual-server: virtual servers were added or removed; that needs a restart");
+        }
+        this.virtualServerOf = other.virtualServerOf;
+        this.all = other.all;
+        this.tables = other.tables;
     }
 
     public static NasRegistry of(List<NasClient> clients) {
@@ -115,7 +140,9 @@ public final class NasRegistry {
 
     /** The configured entries alone, without {@code nas.dynamic.*} (a reload keeps the running lookups). */
     static NasRegistry configured(Config config) {
-        return new NasRegistry(NasConfig.entries(config));
+        List<NasClient> clients = NasConfig.entries(config);
+        List<String> names = VirtualServers.names(config);
+        return new NasRegistry(clients, NasConfig.virtualServers(config, clients, names), names.size());
     }
 
     public static NasRegistry from(Config config) {
@@ -133,7 +160,16 @@ public final class NasRegistry {
      * sending; IPv6 entries match longest prefix first.
      */
     public NasClient lookup(InetAddress address) {
-        Table t = table;
+        return lookup(0, address);
+    }
+
+    /**
+     * The NAS of virtual server {@code virtualServer} for a source address, or {@code null}: as {@link
+     * #lookup(InetAddress)}, among that virtual server's entries only; entries looked up on demand are {@code
+     * default}'s.
+     */
+    public NasClient lookup(int virtualServer, InetAddress address) {
+        Table t = tables[virtualServer];
         if (address instanceof Inet6Address v6) {
             LastSender last = t.last6;
             if (last != null && last.address() == v6) {
@@ -164,7 +200,7 @@ public final class NasRegistry {
             }
         }
         DynamicClients d = dynamic;
-        return d == null ? null : d.find(ip, System.currentTimeMillis());
+        return d == null || virtualServer != 0 ? null : d.find(ip, System.currentTimeMillis());
     }
 
     /** Entries looked up on demand for addresses no configured entry covers ({@code nas.dynamic.*}). */
@@ -186,7 +222,18 @@ public final class NasRegistry {
         }
     }
 
+    /** Every configured entry, of every virtual server. */
     public Collection<NasClient> clients() {
-        return Collections.unmodifiableCollection(table.all);
+        return Collections.unmodifiableCollection(all);
+    }
+
+    /** The index of the virtual server an entry belongs to; 0 ({@code default}) for one not configured here. */
+    public int virtualServerOf(NasClient client) {
+        return virtualServerOf.getOrDefault(client.name(), 0);
+    }
+
+    /** How many virtual servers the tables are for, {@code default} included. */
+    int virtualServers() {
+        return tables.length;
     }
 }

@@ -108,6 +108,44 @@ data directory of the member `cluster.node.id`.
 | `debug.response.delay` | `0` | hold Accounting-Responses back (tests only; requires `debug.enabled=true`) |
 | `debug.state.version.supported` | code's version | pretend the member's release knows another state version, to test upgrades (tests only; requires `debug.enabled=true`) |
 
+## Virtual servers (server)
+
+Several RADIUS services on one cluster, each on UDP ports of its own: the port a request arrives on decides which one
+answers it, with its own NAS entries ([ADR 0074](adr/0074-virtual-servers.md)). `default` is everything above
+(`server.listen.port`, `server.auth.port` and the NAS entries without `virtual-server`); a configuration without
+`virtual-server.*` works as before.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `virtual-server.<name>.accounting.port` | — | its UDP accounting port; required |
+| `virtual-server.<name>.auth.port` | — | its UDP authentication port; required while `server.auth.enabled`, refused without it |
+| `virtual-server.<name>.listen.host` | `server.listen.host` | the address its sockets listen on |
+| `config.api.token` | — | bearer token of `GET /virtual-servers` and `GET /virtual-servers/<name>` on the management port; at least 16 characters, use `${env:...}`; without it there is no API |
+
+```properties
+virtual-server.harbour-guests.accounting.port = 21813
+virtual-server.harbour-guests.auth.port       = 21812
+nas.harbour-aps.address        = 81.2.69.160/29          # the hotel's public range
+nas.harbour-aps.secret         = ${env:HARBOUR_SECRET}
+nas.harbour-aps.identity       = called-station-id
+nas.harbour-aps.virtual-server = harbour-guests
+```
+
+- **Names** are lower-case letters, digits and `-`, at most 31 characters; `default` is taken. A port, on the same
+  address or on a wildcard one, belongs to one socket: one used twice is refused, `default`'s and DTLS's included.
+- **NAS entries** are looked up within their virtual server, so the same address may be an entry in two of them, each
+  with its own secret. An entry of another virtual server needs an address and is reached over UDP on its ports;
+  RadSec, DTLS, TCP, TACACS+, `nas.dynamic.*` and CoA's look-ups by address stay with `default` for now.
+- **Still shared** for now: identity stores, EAP, rules and the cluster's sessions (a user name is the same person in
+  every virtual server); the next steps of the ADR give each its own.
+- **Reload** applies changed NAS entries, their virtual server included; adding or removing a virtual server or
+  changing its ports needs a restart (a reload that tries is refused and changes nothing).
+- **Seen in** `/state` (`virtualServers`: ports, their state, requests, packets from unknown addresses), `/metrics`
+  (`radiusward_server_virtual_server_requests_total{virtual_server, socket}`,
+  `radiusward_server_virtual_server_unknown_nas_total{virtual_server}`) and `GET /virtual-servers` with
+  `config.api.token` (the same, and each one's NAS entries by name; never a secret).
+- **On Kubernetes** a virtual server's ports are not yet in the chart's Service: add them as extra ports.
+
 ## NAS entries from a database (server)
 
 [ADR 0046](adr/0046-dynamic-clients.md): a packet from an address no `nas.<name>` entry covers, inside the dynamic
@@ -526,6 +564,7 @@ client setting except those the sink manages, e.g. `kafka.security.protocol`, `k
 | `nas.<name>.access.message-authenticator` | `required` | Message-Authenticator on Access-Requests: `required` \| `optional` \| `off` (BlastRADIUS, CVE-2024-3596; always required with EAP) |
 | `nas.<name>.idle.timeout` | cluster's `service.idle.timeout` | close a session of this NAS without an event for this long (lost Stop): about 3 × the NAS's interim interval, e.g. `15m` for 5-minute interims. Whole minutes, 1m–65535m; the latest event of a session sets it |
 | `nas.<name>.identity` | `source-ip` | devices behind this entry (NAT, cloud Wi-Fi): `nas-identifier`, `called-station-id`, `nas-ip-address`, or a list (first present wins); required for `0.0.0.0/0`. Must be identical on every RADIUS server |
+| `nas.<name>.virtual-server` | `default` | the [virtual server](#virtual-servers-server) the entry belongs to: it is found only among that virtual server's entries, on its ports |
 
 **Devices behind NAT** ([ADR 0019](adr/0019-nas-device-identity.md)). When many access points reach the RADIUS servers
 through one address, set `identity` so their sessions stay apart and an Accounting-On stops only the rebooted

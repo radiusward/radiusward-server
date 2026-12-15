@@ -49,6 +49,10 @@ final class AuthAgent implements Agent, Proxy.Replies {
     private final UdpReceiver socket = new UdpReceiver("RADIUS Access-Requests");
     private final UnsafeBuffer received = socket.received();
     private final UdpReceiver.Datagrams datagramHandler = this::onDatagram;
+    /** {@code default}'s socket, then one per further virtual server (ADR 0074). */
+    private VirtualServerSockets sockets = VirtualServerSockets.only(socket, datagramHandler);
+
+    private VirtualServerStats virtualServerStats;
     private final ByteBuffer sendBuffer = BufferUtil.allocateDirectAligned(RadiusPacket.MAX_LENGTH, 64);
     private final UnsafeBuffer sending = new UnsafeBuffer(sendBuffer);
     private final RadiusPacket packet = new RadiusPacket();
@@ -155,6 +159,21 @@ final class AuthAgent implements Agent, Proxy.Replies {
         this.tacacs = link;
     }
 
+    /**
+     * The further virtual servers' authentication sockets (ADR 0074), before the agent starts: each decides with its
+     * own NAS entries, and its replies leave from it.
+     */
+    void virtualServers(VirtualServers servers, VirtualServerStats counters) {
+        this.virtualServerStats = counters;
+        this.sockets = VirtualServerSockets.of(
+                socket,
+                datagramHandler,
+                servers,
+                "auth",
+                VirtualServers.VirtualServer::authPort,
+                (from, route, length) -> onPacket(from, null, route, length));
+    }
+
     @Override
     public void onStart() {
         try {
@@ -162,11 +181,17 @@ final class AuthAgent implements Agent, Proxy.Replies {
                 proxy.open(radiusServer.listenHost());
             }
             socket.open(radiusServer.listenHost(), config.port(), radiusServer.socketReceiveBuffer());
-            stats.bound(true);
         } catch (IOException e) {
             throw new IllegalStateException(
                     "cannot bind RADIUS authentication socket " + radiusServer.listenHost() + ":" + config.port(), e);
         }
+        sockets.openOthers(radiusServer.socketReceiveBuffer());
+        stats.bound(true);
+    }
+
+    /** The authentication port of virtual server {@code index} actually bound; -1 before the agent started. */
+    int localPort(int index) {
+        return sockets.localPort(index);
     }
 
     /** Port actually bound (useful when configured as 0). */
@@ -177,7 +202,7 @@ final class AuthAgent implements Agent, Proxy.Replies {
     @Override
     public int doWork() throws IOException {
         now = clock.nanoTime();
-        int work = socket.receive(RECEIVE_BATCH, datagramHandler);
+        int work = sockets.receive(RECEIVE_BATCH);
         if (radsec != null) {
             // a stream's request waits in the ring while every slot is taken: the RadSec agent then stops reading that
             // connection and TCP holds the NAS back, so nothing is dropped as busy (a datagram is: the NAS resends it)
@@ -232,7 +257,11 @@ final class AuthAgent implements Agent, Proxy.Replies {
             stats.increment(AuthStats.Counter.MALFORMED);
             return;
         }
-        NasClient nas = radsecNas != null ? radsecNas : registry.lookup(from.getAddress());
+        int virtualServer = radsecNas != null ? 0 : RadsecLink.udpSocket(route);
+        NasClient nas = radsecNas != null ? radsecNas : registry.lookup(virtualServer, from.getAddress());
+        if (virtualServerStats != null) {
+            virtualServerStats.access(virtualServer, nas == null);
+        }
         if (packet.code() == RadiusCode.STATUS_SERVER) {
             statusServer(nas, from, route);
             return;
@@ -350,7 +379,7 @@ final class AuthAgent implements Agent, Proxy.Replies {
         stats.increment(
                 RadsecLink.sendReply(
                                 radsec == null ? null : radsec.fromAuth,
-                                socket.channel(),
+                                sockets.channel(route),
                                 buffer,
                                 view,
                                 length,
@@ -379,7 +408,7 @@ final class AuthAgent implements Agent, Proxy.Replies {
             proxy.close();
         }
         stats.bound(false);
-        socket.close();
+        sockets.close();
     }
 
     @Override

@@ -26,7 +26,7 @@ final class TacacsLink {
 
     /**
      * At most this many connections: their index takes 16 bits of a route, and the last index is left out so that no
-     * route is ever all ones, {@link RadsecLink#UDP}.
+     * route ever has bits 16–63 all set, as the UDP routes of {@link RadsecLink#udpRoute} have.
      */
     static final int MAX_CONNECTIONS = 0xFFFF;
 
@@ -51,7 +51,7 @@ final class TacacsLink {
 
     /** Whether a route is a TACACS+ session's (not a datagram's, not a RadSec connection's). */
     static boolean tacacs(long route) {
-        return route < 0 && route != RadsecLink.UDP;
+        return route < 0 && !RadsecLink.isUdp(route);
     }
 
     static int connection(long route) {

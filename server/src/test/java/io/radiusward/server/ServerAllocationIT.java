@@ -55,7 +55,23 @@ class ServerAllocationIT {
         measure(UdpAgentTest.natRegistry(), true);
     }
 
+    /** On a virtual server's own socket (ADR 0074): its NAS look-up, counters and reply socket stay allocation-free. */
+    @Test
+    void aVirtualServersSocketDoesNotAllocate() throws Exception {
+        io.radiusward.common.config.Config settings = io.radiusward.common.config.Config.of(java.util.Map.of(
+                "virtual-server.harbour.accounting.port", "0",
+                "nas.hotel.address", "127.0.0.1",
+                "nas.hotel.secret", new String(UdpAgentTest.SECRET, java.nio.charset.StandardCharsets.US_ASCII),
+                "nas.hotel.virtual-server", "harbour"));
+        measure(NasRegistry.configured(settings), false, VirtualServers.from(settings, "127.0.0.1", 0, -1));
+    }
+
     private static void measure(NasRegistry registry, boolean devices) throws Exception {
+        measure(registry, devices, null);
+    }
+
+    /** @param virtualServers {@code null}: {@code default} only; else the packets go to the last one's socket */
+    private static void measure(NasRegistry registry, boolean devices, VirtualServers virtualServers) throws Exception {
         long[] clock = {1_000_000_000L};
         ServerStats stats = new ServerStats();
         OneToOneRingBuffer toCluster = UdpAgentTest.ring();
@@ -68,10 +84,15 @@ class ServerAllocationIT {
                 fromCluster,
                 stats,
                 () -> clock[0]);
+        if (virtualServers != null) {
+            agent.virtualServers(virtualServers, new VirtualServerStats(virtualServers.size()));
+        }
         agent.onStart();
         try (DatagramChannel client = DatagramChannel.open().bind(new InetSocketAddress("127.0.0.1", 0))) {
             client.configureBlocking(false);
-            client.connect(new InetSocketAddress("127.0.0.1", agent.localPort()));
+            client.connect(new InetSocketAddress(
+                    "127.0.0.1",
+                    virtualServers == null ? agent.localPort() : agent.localPort(virtualServers.size() - 1)));
 
             ByteBuffer[] packets = buildPackets(2 * PACKETS, devices);
             ByteBuffer response = ByteBuffer.allocateDirect(4096);

@@ -65,6 +65,10 @@ final class UdpAgent implements Agent {
     private final UdpReceiver socket = new UdpReceiver("RADIUS accounting");
     private final UnsafeBuffer received = socket.received();
     private final UdpReceiver.Datagrams datagramHandler = this::onDatagram;
+    /** {@code default}'s socket, then one per further virtual server (ADR 0074). */
+    private VirtualServerSockets sockets = VirtualServerSockets.only(socket, datagramHandler);
+
+    private VirtualServerStats virtualServerStats;
     private final ByteBuffer sendBuffer = BufferUtil.allocateDirectAligned(RadiusPacket.MAX_LENGTH, 64);
     private final UnsafeBuffer sending = new UnsafeBuffer(sendBuffer);
     private final UnsafeBuffer commandBuffer = new UnsafeBuffer(new byte[RadiusPacket.MAX_LENGTH + 256]);
@@ -136,20 +140,41 @@ final class UdpAgent implements Agent {
         this.delayed = new int[Integer.highestOneBit(Math.max(1, config.pendingCapacity()) * 2)];
     }
 
+    /**
+     * The further virtual servers' accounting sockets (ADR 0074), before the agent starts: each answers with its own
+     * NAS entries, and its replies leave from it.
+     */
+    void virtualServers(VirtualServers servers, VirtualServerStats counters) {
+        this.virtualServerStats = counters;
+        this.sockets = VirtualServerSockets.of(
+                socket,
+                datagramHandler,
+                servers,
+                "accounting",
+                VirtualServers.VirtualServer::accountingPort,
+                (from, route, length) -> onPacket(from, null, route, length));
+    }
+
     @Override
     public void onStart() {
         try {
             socket.open(config.listenHost(), config.listenPort(), config.socketReceiveBuffer());
-            stats.bound(true);
         } catch (IOException e) {
             throw new IllegalStateException(
                     "cannot bind RADIUS socket " + config.listenHost() + ":" + config.listenPort(), e);
         }
+        sockets.openOthers(config.socketReceiveBuffer());
+        stats.bound(true);
     }
 
     /** Port actually bound (useful when configured as 0). */
     int localPort() {
         return socket.localPort();
+    }
+
+    /** The accounting port of virtual server {@code index} actually bound; -1 before the agent started. */
+    int localPort(int index) {
+        return sockets.localPort(index);
     }
 
     @Override
@@ -158,7 +183,7 @@ final class UdpAgent implements Agent {
         // the cluster's word first: a new leader is taken in before new requests are read, so a request that arrives
         // with it (the first connect, or a thread not scheduled meanwhile) is submitted once, not resubmitted as well
         int work = fromCluster.read(notificationHandler, 256);
-        work += socket.receive(RECEIVE_BATCH, datagramHandler);
+        work += sockets.receive(RECEIVE_BATCH);
         if (radsec != null) {
             // a stream's request waits in the ring while the pending table is full (the cluster is behind): the RadSec
             // agent then stops reading that connection and TCP holds the NAS back instead of a drop
@@ -198,7 +223,11 @@ final class UdpAgent implements Agent {
             stats.increment(Counter.MALFORMED);
             return;
         }
-        NasClient nas = radsecNas != null ? radsecNas : registry.lookup(from.getAddress());
+        int virtualServer = radsecNas != null ? 0 : RadsecLink.udpSocket(route);
+        NasClient nas = radsecNas != null ? radsecNas : registry.lookup(virtualServer, from.getAddress());
+        if (virtualServerStats != null) {
+            virtualServerStats.accounting(virtualServer, nas == null);
+        }
         if (packet.code() == RadiusCode.STATUS_SERVER) {
             statusServer(nas, from, route);
             return;
@@ -572,7 +601,7 @@ final class UdpAgent implements Agent {
         stats.increment(
                 RadsecLink.sendReply(
                                 radsec == null ? null : radsec.fromAccounting,
-                                socket.channel(),
+                                sockets.channel(route),
                                 sendBuffer,
                                 sending,
                                 length,
@@ -607,7 +636,7 @@ final class UdpAgent implements Agent {
     @Override
     public void onClose() {
         stats.bound(false);
-        socket.close();
+        sockets.close();
     }
 
     @Override

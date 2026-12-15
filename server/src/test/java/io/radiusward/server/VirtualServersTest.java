@@ -1,0 +1,180 @@
+/*
+ * Copyright 2026 The radiusward Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package io.radiusward.server;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import io.radiusward.common.config.Config;
+import io.radiusward.common.config.ConfigException;
+import java.net.InetAddress;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+class VirtualServersTest {
+
+    private static Config config(String... kv) {
+        Map<String, String> m = new HashMap<>();
+        for (int i = 0; i < kv.length; i += 2) {
+            m.put(kv[i], kv[i + 1]);
+        }
+        return Config.of(m);
+    }
+
+    private static void refused(Config config, int authPort, String says) {
+        assertThatThrownBy(() -> VirtualServers.from(config, "0.0.0.0", 1813, authPort))
+                .isInstanceOf(ConfigException.class)
+                .hasMessageContaining(says);
+    }
+
+    @Test
+    void defaultFirstThenTheOthersInNameOrderOnTheirOwnPorts() {
+        VirtualServers v = VirtualServers.from(
+                config(
+                        "virtual-server.marina.accounting.port", "21823",
+                        "virtual-server.marina.auth.port", "21822",
+                        "virtual-server.harbour-guests.accounting.port", "21813",
+                        "virtual-server.harbour-guests.auth.port", "21812",
+                        "virtual-server.harbour-guests.listen.host", "10.8.0.10"),
+                "0.0.0.0",
+                1813,
+                1812);
+        assertThat(v.all())
+                .containsExactly(
+                        new VirtualServers.VirtualServer("default", 0, "0.0.0.0", 1813, 1812),
+                        new VirtualServers.VirtualServer("harbour-guests", 1, "10.8.0.10", 21813, 21812),
+                        new VirtualServers.VirtualServer("marina", 2, "0.0.0.0", 21823, 21822));
+        assertThat(v.any()).isTrue();
+        assertThat(v.named("marina").index()).isEqualTo(2);
+        assertThat(v.named("nope")).isNull();
+        assertThat(VirtualServers.from(config(), "0.0.0.0", 1813, -1).all())
+                .as("without virtual-server.*: default only, as before")
+                .containsExactly(new VirtualServers.VirtualServer("default", 0, "0.0.0.0", 1813, -1));
+    }
+
+    @Test
+    void namesPortsAndAuthenticationAreChecked() {
+        refused(config("virtual-server.default.accounting.port", "21813"), -1, "default is configured by");
+        refused(config("virtual-server.Harbour.accounting.port", "21813"), -1, "lower-case letters");
+        refused(config("virtual-server.a-name-that-is-far-too-long-for-it.accounting.port", "1"), -1, "31 characters");
+        refused(config("virtual-server.h.auth.port", "21812"), 1812, "accounting.port: required");
+        refused(config("virtual-server.h.accounting.port", "21813"), 1812, "auth.port: required while");
+        refused(
+                config("virtual-server.h.accounting.port", "21813", "virtual-server.h.auth.port", "21812"),
+                -1,
+                "auth.port: needs server.auth.enabled");
+        refused(
+                config("virtual-server.h.accounting.port", "1813"),
+                -1,
+                "UDP port 1813 is already taken by" + " server.listen.port");
+        refused(
+                config(
+                        "virtual-server.a.accounting.port",
+                        "21813",
+                        "virtual-server.b.accounting.port",
+                        "21813",
+                        "virtual-server.b.listen.host",
+                        "10.0.0.1"),
+                -1,
+                "already taken by virtual-server.a.accounting.port");
+        refused(
+                config("radsec.dtls.enabled", "true", "virtual-server.h.accounting.port", "2083"),
+                -1,
+                "already taken by radsec.dtls.port");
+        assertThat(VirtualServers.from(
+                                config(
+                                        "virtual-server.a.accounting.port", "21813",
+                                        "virtual-server.a.listen.host", "10.0.0.1",
+                                        "virtual-server.b.accounting.port", "21813",
+                                        "virtual-server.b.listen.host", "10.0.0.2"),
+                                "127.0.0.1",
+                                1813,
+                                -1)
+                        .size())
+                .as("the same port on two addresses")
+                .isEqualTo(3);
+    }
+
+    @Test
+    void nasEntriesAreLookedUpWithinTheirVirtualServer() throws Exception {
+        Config c = config(
+                "virtual-server.harbour.accounting.port", "21813",
+                "nas.core.address", "10.0.0.1",
+                "nas.core.secret", "s",
+                "nas.hotel.address", "10.0.0.1",
+                "nas.hotel.secret", "t",
+                "nas.hotel.virtual-server", "harbour",
+                "nas.aps.address", "81.2.69.160/29",
+                "nas.aps.secret", "u",
+                "nas.aps.virtual-server", "harbour");
+        NasRegistry registry = NasRegistry.configured(c);
+        InetAddress core = InetAddress.getByName("10.0.0.1");
+        InetAddress ap = InetAddress.getByName("81.2.69.161");
+        assertThat(registry.lookup(core).name()).isEqualTo("core");
+        assertThat(registry.lookup(0, core).name()).isEqualTo("core");
+        assertThat(registry.lookup(1, core).name())
+                .as("the same address, another entry")
+                .isEqualTo("hotel");
+        assertThat(registry.lookup(1, ap).name()).isEqualTo("aps");
+        assertThat(registry.lookup(ap))
+                .as("other transports see default's entries only")
+                .isNull();
+        assertThat(registry.clients()).extracting(NasClient::name).containsExactlyInAnyOrder("core", "hotel", "aps");
+        assertThat(registry.virtualServerOf(registry.lookup(1, ap))).isEqualTo(1);
+        assertThat(registry.virtualServers()).isEqualTo(2);
+
+        assertThatThrownBy(() -> registry.replace(
+                        NasRegistry.configured(config("nas.core.address", "10.0.0.1", "nas.core.secret", "s"))))
+                .isInstanceOf(ConfigException.class)
+                .hasMessageContaining("needs a restart");
+    }
+
+    @Test
+    void anEntryOfAnotherVirtualServerNamesAKnownOneAndUsesUdpOnly() {
+        List<String> v = List.of("virtual-server.h.accounting.port", "21813");
+        assertThatThrownBy(() -> NasRegistry.configured(
+                        config("nas.x.address", "10.0.0.1", "nas.x.secret", "s", "nas.x.virtual-server", "nope")))
+                .hasMessageContaining("nas.x.virtual-server: no virtual server nope; known: default");
+        assertThatThrownBy(() -> NasRegistry.configured(config(
+                        v.get(0),
+                        v.get(1),
+                        "nas.x.address",
+                        "10.0.0.1",
+                        "nas.x.secret",
+                        "s",
+                        "nas.x.virtual-server",
+                        "h",
+                        "nas.x.radsec",
+                        "true")))
+                .hasMessageContaining("nas.x.radsec: an entry of h is reached over UDP only");
+        assertThatThrownBy(() -> NasRegistry.configured(config(
+                        v.get(0),
+                        v.get(1),
+                        "nas.x.radsec",
+                        "true",
+                        "nas.x.radsec.identity",
+                        "ap.example",
+                        "nas.x.virtual-server",
+                        "h")))
+                .hasMessageContaining("nas.x.virtual-server: an entry of h needs an address");
+    }
+
+    @Test
+    void udpRoutesNumberTheSocketAndNeverLookLikeTacacsOrRadsecRoutes() {
+        assertThat(RadsecLink.udpRoute(0)).isEqualTo(RadsecLink.UDP);
+        for (int socket : new int[] {0, 1, 2, VirtualServers.MAX - 1}) {
+            long route = RadsecLink.udpRoute(socket);
+            assertThat(RadsecLink.isUdp(route)).isTrue();
+            assertThat(RadsecLink.udpSocket(route)).isEqualTo(socket);
+            assertThat(TacacsLink.tacacs(route)).isFalse();
+        }
+        long tacacs = TacacsLink.route(TacacsLink.MAX_CONNECTIONS - 1, 0x7FFF_FFFF, 255, 255);
+        assertThat(TacacsLink.tacacs(tacacs)).isTrue();
+        assertThat(RadsecLink.isUdp(tacacs)).isFalse();
+        assertThat(RadsecLink.isUdp(RadsecLink.route(5, 7))).isFalse();
+    }
+}
