@@ -165,9 +165,9 @@ class VirtualServersTest {
 
     @Test
     void udpRoutesNumberTheSocketAndNeverLookLikeTacacsOrRadsecRoutes() {
-        assertThat(RadsecLink.udp(0)).isEqualTo(RadsecLink.UDP);
+        assertThat(RadsecLink.udpRoute(0)).isEqualTo(RadsecLink.UDP);
         for (int socket : new int[] {0, 1, 2, VirtualServers.MAX - 1}) {
-            long route = RadsecLink.udp(socket);
+            long route = RadsecLink.udpRoute(socket);
             assertThat(RadsecLink.isUdp(route)).isTrue();
             assertThat(RadsecLink.udpSocket(route)).isEqualTo(socket);
             assertThat(TacacsLink.tacacs(route)).isFalse();

@@ -65,11 +65,9 @@ final class UdpAgent implements Agent {
     private final UdpReceiver socket = new UdpReceiver("RADIUS accounting");
     private final UnsafeBuffer received = socket.received();
     private final UdpReceiver.Datagrams datagramHandler = this::onDatagram;
-    /** {@code default}'s socket first, then one per further virtual server (ADR 0074), with their handlers. */
-    private UdpReceiver[] sockets = {socket};
+    /** {@code default}'s socket, then one per further virtual server (ADR 0074). */
+    private VirtualServerSockets sockets = VirtualServerSockets.only(socket, datagramHandler);
 
-    private UdpReceiver.Datagrams[] handlers = {datagramHandler};
-    private VirtualServers virtualServers;
     private VirtualServerStats virtualServerStats;
     private final ByteBuffer sendBuffer = BufferUtil.allocateDirectAligned(RadiusPacket.MAX_LENGTH, 64);
     private final UnsafeBuffer sending = new UnsafeBuffer(sendBuffer);
@@ -147,20 +145,14 @@ final class UdpAgent implements Agent {
      * NAS entries, and its replies leave from it.
      */
     void virtualServers(VirtualServers servers, VirtualServerStats counters) {
-        this.virtualServers = servers;
         this.virtualServerStats = counters;
-        UdpReceiver[] all = new UdpReceiver[servers.size()];
-        UdpReceiver.Datagrams[] each = new UdpReceiver.Datagrams[servers.size()];
-        all[0] = socket;
-        each[0] = datagramHandler;
-        for (int i = 1; i < all.length; i++) {
-            long route = RadsecLink.udp(i);
-            all[i] = new UdpReceiver(
-                    "RADIUS accounting of virtual server " + servers.get(i).name(), socket);
-            each[i] = (from, length) -> onPacket(from, null, route, length); // made once, not per packet
-        }
-        this.sockets = all;
-        this.handlers = each;
+        this.sockets = VirtualServerSockets.of(
+                socket,
+                datagramHandler,
+                servers,
+                "accounting",
+                VirtualServers.VirtualServer::accountingPort,
+                (from, route, length) -> onPacket(from, null, route, length));
     }
 
     @Override
@@ -171,17 +163,7 @@ final class UdpAgent implements Agent {
             throw new IllegalStateException(
                     "cannot bind RADIUS socket " + config.listenHost() + ":" + config.listenPort(), e);
         }
-        for (int i = 1; i < sockets.length; i++) {
-            VirtualServers.VirtualServer v = virtualServers.get(i);
-            try {
-                sockets[i].open(v.host(), v.accountingPort(), config.socketReceiveBuffer());
-            } catch (IOException e) {
-                throw new IllegalStateException(
-                        "cannot bind the accounting socket of virtual server " + v.name() + " " + v.host() + ":"
-                                + v.accountingPort() + " (virtual-server." + v.name() + ".accounting.port)",
-                        e);
-            }
-        }
+        sockets.openOthers(config.socketReceiveBuffer());
         stats.bound(true);
     }
 
@@ -192,7 +174,7 @@ final class UdpAgent implements Agent {
 
     /** The accounting port of virtual server {@code index} actually bound; -1 before the agent started. */
     int localPort(int index) {
-        return sockets[index].localPort();
+        return sockets.localPort(index);
     }
 
     @Override
@@ -201,9 +183,7 @@ final class UdpAgent implements Agent {
         // the cluster's word first: a new leader is taken in before new requests are read, so a request that arrives
         // with it (the first connect, or a thread not scheduled meanwhile) is submitted once, not resubmitted as well
         int work = fromCluster.read(notificationHandler, 256);
-        for (int i = 0; i < sockets.length; i++) {
-            work += sockets[i].receive(RECEIVE_BATCH, handlers[i]);
-        }
+        work += sockets.receive(RECEIVE_BATCH);
         if (radsec != null) {
             // a stream's request waits in the ring while the pending table is full (the cluster is behind): the RadSec
             // agent then stops reading that connection and TCP holds the NAS back instead of a drop
@@ -621,7 +601,7 @@ final class UdpAgent implements Agent {
         stats.increment(
                 RadsecLink.sendReply(
                                 radsec == null ? null : radsec.fromAccounting,
-                                RadsecLink.isUdp(route) ? sockets[RadsecLink.udpSocket(route)].channel() : null,
+                                sockets.channel(route),
                                 sendBuffer,
                                 sending,
                                 length,
@@ -656,9 +636,7 @@ final class UdpAgent implements Agent {
     @Override
     public void onClose() {
         stats.bound(false);
-        for (UdpReceiver s : sockets) {
-            s.close();
-        }
+        sockets.close();
     }
 
     @Override

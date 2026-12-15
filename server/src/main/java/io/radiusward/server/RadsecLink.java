@@ -31,7 +31,7 @@ final class RadsecLink {
      * {@code default}, -2, -3 … for the others, answered from the same socket. These values have bits 16–63 all set,
      * which no TACACS+ route has ({@link TacacsLink}), and a RadSec route is never negative.
      */
-    static long udp(int socket) {
+    static long udpRoute(int socket) {
         return -1L - socket;
     }
 

@@ -49,11 +49,9 @@ final class AuthAgent implements Agent, Proxy.Replies {
     private final UdpReceiver socket = new UdpReceiver("RADIUS Access-Requests");
     private final UnsafeBuffer received = socket.received();
     private final UdpReceiver.Datagrams datagramHandler = this::onDatagram;
-    /** {@code default}'s socket first, then one per further virtual server (ADR 0074), with their handlers. */
-    private UdpReceiver[] sockets = {socket};
+    /** {@code default}'s socket, then one per further virtual server (ADR 0074). */
+    private VirtualServerSockets sockets = VirtualServerSockets.only(socket, datagramHandler);
 
-    private UdpReceiver.Datagrams[] handlers = {datagramHandler};
-    private VirtualServers virtualServers;
     private VirtualServerStats virtualServerStats;
     private final ByteBuffer sendBuffer = BufferUtil.allocateDirectAligned(RadiusPacket.MAX_LENGTH, 64);
     private final UnsafeBuffer sending = new UnsafeBuffer(sendBuffer);
@@ -166,20 +164,14 @@ final class AuthAgent implements Agent, Proxy.Replies {
      * own NAS entries, and its replies leave from it.
      */
     void virtualServers(VirtualServers servers, VirtualServerStats counters) {
-        this.virtualServers = servers;
         this.virtualServerStats = counters;
-        UdpReceiver[] all = new UdpReceiver[servers.size()];
-        UdpReceiver.Datagrams[] each = new UdpReceiver.Datagrams[servers.size()];
-        all[0] = socket;
-        each[0] = datagramHandler;
-        for (int i = 1; i < all.length; i++) {
-            long route = RadsecLink.udp(i);
-            all[i] = new UdpReceiver(
-                    "RADIUS Access-Requests of virtual server " + servers.get(i).name(), socket);
-            each[i] = (from, length) -> onPacket(from, null, route, length); // made once, not per packet
-        }
-        this.sockets = all;
-        this.handlers = each;
+        this.sockets = VirtualServerSockets.of(
+                socket,
+                datagramHandler,
+                servers,
+                "auth",
+                VirtualServers.VirtualServer::authPort,
+                (from, route, length) -> onPacket(from, null, route, length));
     }
 
     @Override
@@ -193,23 +185,13 @@ final class AuthAgent implements Agent, Proxy.Replies {
             throw new IllegalStateException(
                     "cannot bind RADIUS authentication socket " + radiusServer.listenHost() + ":" + config.port(), e);
         }
-        for (int i = 1; i < sockets.length; i++) {
-            VirtualServers.VirtualServer v = virtualServers.get(i);
-            try {
-                sockets[i].open(v.host(), v.authPort(), radiusServer.socketReceiveBuffer());
-            } catch (IOException e) {
-                throw new IllegalStateException(
-                        "cannot bind the authentication socket of virtual server " + v.name() + " " + v.host() + ":"
-                                + v.authPort() + " (virtual-server." + v.name() + ".auth.port)",
-                        e);
-            }
-        }
+        sockets.openOthers(radiusServer.socketReceiveBuffer());
         stats.bound(true);
     }
 
     /** The authentication port of virtual server {@code index} actually bound; -1 before the agent started. */
     int localPort(int index) {
-        return sockets[index].localPort();
+        return sockets.localPort(index);
     }
 
     /** Port actually bound (useful when configured as 0). */
@@ -220,10 +202,7 @@ final class AuthAgent implements Agent, Proxy.Replies {
     @Override
     public int doWork() throws IOException {
         now = clock.nanoTime();
-        int work = 0;
-        for (int i = 0; i < sockets.length; i++) {
-            work += sockets[i].receive(RECEIVE_BATCH, handlers[i]);
-        }
+        int work = sockets.receive(RECEIVE_BATCH);
         if (radsec != null) {
             // a stream's request waits in the ring while every slot is taken: the RadSec agent then stops reading that
             // connection and TCP holds the NAS back, so nothing is dropped as busy (a datagram is: the NAS resends it)
@@ -400,7 +379,7 @@ final class AuthAgent implements Agent, Proxy.Replies {
         stats.increment(
                 RadsecLink.sendReply(
                                 radsec == null ? null : radsec.fromAuth,
-                                RadsecLink.isUdp(route) ? sockets[RadsecLink.udpSocket(route)].channel() : null,
+                                sockets.channel(route),
                                 buffer,
                                 view,
                                 length,
@@ -429,9 +408,7 @@ final class AuthAgent implements Agent, Proxy.Replies {
             proxy.close();
         }
         stats.bound(false);
-        for (UdpReceiver s : sockets) {
-            s.close();
-        }
+        sockets.close();
     }
 
     @Override

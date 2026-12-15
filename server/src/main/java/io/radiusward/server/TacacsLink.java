@@ -26,7 +26,7 @@ final class TacacsLink {
 
     /**
      * At most this many connections: their index takes 16 bits of a route, and the last index is left out so that no
-     * route ever has bits 16–63 all set, as the UDP routes of {@link RadsecLink#udp} have.
+     * route ever has bits 16–63 all set, as the UDP routes of {@link RadsecLink#udpRoute} have.
      */
     static final int MAX_CONNECTIONS = 0xFFFF;
 
