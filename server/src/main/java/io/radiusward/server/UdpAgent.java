@@ -69,6 +69,10 @@ final class UdpAgent implements Agent {
     private VirtualServerSockets sockets = VirtualServerSockets.only(socket, datagramHandler);
 
     private VirtualServerStats virtualServerStats;
+    /** By virtual server: what its users' keys mix in (V3); and the one of the request being handled. */
+    private long[] userSalts = {0};
+
+    private long userSalt;
     private final ByteBuffer sendBuffer = BufferUtil.allocateDirectAligned(RadiusPacket.MAX_LENGTH, 64);
     private final UnsafeBuffer sending = new UnsafeBuffer(sendBuffer);
     private final UnsafeBuffer commandBuffer = new UnsafeBuffer(new byte[RadiusPacket.MAX_LENGTH + 256]);
@@ -146,6 +150,7 @@ final class UdpAgent implements Agent {
      */
     void virtualServers(VirtualServers servers, VirtualServerStats counters) {
         this.virtualServerStats = counters;
+        this.userSalts = UserKeys.salts(servers);
         this.sockets = VirtualServerSockets.of(
                 socket,
                 datagramHandler,
@@ -228,6 +233,7 @@ final class UdpAgent implements Agent {
         if (virtualServerStats != null) {
             virtualServerStats.accounting(virtualServer, nas == null);
         }
+        userSalt = userSalts[virtualServer]; // its users are its own in the cluster (V3)
         if (packet.code() == RadiusCode.STATUS_SERVER) {
             statusServer(nas, from, route);
             return;
@@ -399,7 +405,8 @@ final class UdpAgent implements Agent {
                 .idleTimeoutMinutes(nas.idleTimeoutMinutes())
                 .userKey(
                         fields.has(AccountingFields.USER_NAME)
-                                ? UserKeys.user(fields.buffer(), fields.userNameOffset(), fields.userNameLength())
+                                ? UserKeys.user(
+                                        userSalt, fields.buffer(), fields.userNameOffset(), fields.userNameLength())
                                 : 0)
                 .deviceKey(
                         fields.has(AccountingFields.CALLING_STATION_ID)

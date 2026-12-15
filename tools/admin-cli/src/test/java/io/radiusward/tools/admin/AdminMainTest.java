@@ -62,4 +62,14 @@ class AdminMainTest {
         assertThat(run("state", "--members")).isEqualTo(AdminMain.EXIT_USAGE);
         assertThat(err.toString(StandardCharsets.UTF_8)).contains("expected --option value, got --members");
     }
+
+    @Test
+    void aUserCanBeAVirtualServersUser() {
+        assertThat(AdminMain.coaTarget(java.util.Map.of("user", "a b"))).isEqualTo("user=a+b");
+        assertThat(AdminMain.coaTarget(java.util.Map.of("user", "alice", "virtual-server", "harbour")))
+                .isEqualTo("user=alice&virtual-server=harbour");
+        assertThat(AdminMain.coaTarget(java.util.Map.of("nas", "core", "session", "s1", "virtual-server", "harbour")))
+                .as("a NAS entry names its virtual server already")
+                .isEqualTo("nas=core&session=s1");
+    }
 }

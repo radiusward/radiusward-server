@@ -98,14 +98,42 @@ public final class CoaService {
         w.sample(simultaneousUseFailed.get(), "server", radiusServer, "result", "failed");
     }
 
-    /** Disconnect-Request to every active session of the user. */
-    public List<SessionResult> disconnectUser(String user) throws TimeoutException {
-        return toUser(user, DynamicAuthorization.DISCONNECT_REQUEST, List.of());
+    /** The virtual servers whose users can be named (ADR 0074, V3); {@code default} only without. */
+    private volatile VirtualServers virtualServers;
+
+    void virtualServers(VirtualServers servers) {
+        this.virtualServers = servers;
     }
 
-    /** CoA-Request with these attributes to every active session of the user. */
+    /** Disconnect-Request to every active session of the user (of {@code default}). */
+    public List<SessionResult> disconnectUser(String user) throws TimeoutException {
+        return disconnectUser(user, VirtualServers.DEFAULT);
+    }
+
+    /** Disconnect-Request to every active session of the user of virtual server {@code virtualServer}. */
+    public List<SessionResult> disconnectUser(String user, String virtualServer) throws TimeoutException {
+        return toUser(user, salt(virtualServer), DynamicAuthorization.DISCONNECT_REQUEST, List.of());
+    }
+
+    /** CoA-Request with these attributes to every active session of the user (of {@code default}). */
     public List<SessionResult> changeUser(String user, List<AttributeItem> attributes) throws TimeoutException {
-        return toUser(user, DynamicAuthorization.COA_REQUEST, attributes);
+        return changeUser(user, VirtualServers.DEFAULT, attributes);
+    }
+
+    /** CoA-Request to every active session of the user of virtual server {@code virtualServer}. */
+    public List<SessionResult> changeUser(String user, String virtualServer, List<AttributeItem> attributes)
+            throws TimeoutException {
+        return toUser(user, salt(virtualServer), DynamicAuthorization.COA_REQUEST, attributes);
+    }
+
+    /** The salt of a virtual server this RADIUS server has; an unknown one is the caller's mistake. */
+    private long salt(String virtualServer) {
+        VirtualServers servers = virtualServers;
+        if (!VirtualServers.DEFAULT.equals(virtualServer)
+                && (servers == null || servers.named(virtualServer) == null)) {
+            throw new IllegalArgumentException("no virtual server " + virtualServer);
+        }
+        return UserKeys.salt(virtualServer);
     }
 
     /** Disconnect-Request (or CoA-Request with attributes) to one session of a NAS entry without device identity. */
@@ -131,11 +159,12 @@ public final class CoaService {
         return join(List.of(s), List.of(send(s, code, attributes)));
     }
 
-    private List<SessionResult> toUser(String user, int code, List<AttributeItem> attributes) throws TimeoutException {
+    private List<SessionResult> toUser(String user, long salt, int code, List<AttributeItem> attributes)
+            throws TimeoutException {
         encode(attributes); // a wrong attribute is the caller's mistake, before any session is asked for
         byte[] name = user.getBytes(StandardCharsets.UTF_8);
         List<ClusterQueries.Session> sessions =
-                queries.userSessions(UserKeys.user(new UnsafeBuffer(name), 0, name.length), QUERY_TIMEOUT);
+                queries.userSessions(UserKeys.user(salt, new UnsafeBuffer(name), 0, name.length), QUERY_TIMEOUT);
         List<CompletableFuture<DynamicAuthorization.Result>> results = new ArrayList<>();
         for (ClusterQueries.Session s : sessions) {
             results.add(send(s, code, attributes));

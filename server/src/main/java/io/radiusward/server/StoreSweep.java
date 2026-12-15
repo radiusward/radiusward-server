@@ -48,6 +48,12 @@ final class StoreSweep implements Runnable {
     private volatile boolean running = true;
     private Thread thread;
 
+    /**
+     * The virtual server of a session's NAS entry whose users these stores decide (ADR 0074): its name, or {@code
+     * null} when it decides with stores of its own, which this sweep does not look in.
+     */
+    private java.util.function.Function<NasClient, String> sweptVirtualServer = nas -> VirtualServers.DEFAULT;
+
     StoreSweep(CoaConfig.Sweep config, CoaService coa, StoreAccessHandler stores) {
         this.config = config;
         this.coa = coa;
@@ -96,6 +102,11 @@ final class StoreSweep implements Runnable {
         }
     }
 
+    /** Which sessions this sweep looks at, by their NAS entry's virtual server (set before it starts). */
+    void sweptVirtualServer(java.util.function.Function<NasClient, String> of) {
+        this.sweptVirtualServer = of;
+    }
+
     /** One pass over the active sessions. */
     void sweep() throws TimeoutException, InterruptedException {
         Set<String> seen = new HashSet<>();
@@ -105,13 +116,18 @@ final class StoreSweep implements Runnable {
         do {
             ClusterQueries.Page page = coa.queries().page(from, 64, CoaService.QUERY_TIMEOUT);
             for (ClusterQueries.Session s : page.sessions()) {
-                String user = s.attribute(USER_NAME);
+                String name = s.attribute(USER_NAME);
                 NasClient nas = coa.nasOf(s);
-                if (!running || user == null || nas == null || !seen.add(user)) {
+                String virtualServer = nas == null ? null : sweptVirtualServer.apply(nas);
+                if (!running || name == null || nas == null || virtualServer == null) {
+                    continue; // a virtual server with stores of its own is not looked up in default's
+                }
+                String user = VirtualServers.DEFAULT.equals(virtualServer) ? name : virtualServer + "/" + name;
+                if (!seen.add(user)) {
                     continue;
                 }
                 increment(Counter.USERS);
-                UserDirectory.Review review = stores.review(nas, user, s.identity());
+                UserDirectory.Review review = stores.review(nas, name, s.identity());
                 if (review.code() == AccessHandler.DROP) {
                     increment(Counter.UNAVAILABLE);
                     List<AttributeItem> before = previous.get(user);
@@ -120,7 +136,7 @@ final class StoreSweep implements Runnable {
                     }
                 } else if (review.code() == AccessHandler.REJECT && (review.found() || config.disconnectMissing())) {
                     LOG.info("store sweep: {} is rejected now, disconnecting", user);
-                    coa.disconnectUser(user);
+                    coa.disconnectUser(name, virtualServer);
                     increment(Counter.DISCONNECTED);
                 } else if (review.code() == AccessHandler.REJECT) {
                     List<AttributeItem> before = previous.get(user);
@@ -134,7 +150,7 @@ final class StoreSweep implements Runnable {
                             && !before.equals(review.reply())
                             && !review.reply().isEmpty()) {
                         LOG.info("store sweep: reply items of {} changed, sending CoA", user);
-                        coa.changeUser(user, review.reply());
+                        coa.changeUser(name, virtualServer, review.reply());
                         increment(Counter.CHANGED);
                     }
                 }

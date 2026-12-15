@@ -23,10 +23,18 @@ final class AccessWorker extends SlotWorker {
     private static final Logger LOG = LogManager.getLogger(AccessWorker.class);
 
     private final AccessSlots slots;
+    /** By virtual server: what its users' keys mix in (ADR 0074, V3); {@code default}'s only without any. */
+    private long[] userSalts = {0};
+
     private final AccessHandler handler;
     private final AuthStats stats;
     private final AccessContext context = new AccessContext();
     private final AccessResponses responses = new AccessResponses(new RadiusAuthenticator());
+
+    /** The virtual servers' salts by index, before the worker starts. */
+    void userSalts(long[] salts) {
+        this.userSalts = salts.clone();
+    }
 
     AccessWorker(int index, AccessSlots slots, AccessHandler handler, AuthStats stats) {
         this(index, slots, handler, stats, SessionLimits.NONE);
@@ -55,7 +63,9 @@ final class AccessWorker extends SlotWorker {
         NasClient nas = slots.nas[slot];
         context.reset(slots.requests, AccessSlots.requestOffset(slot), slots.requestLength[slot], nas);
         long route = slots.route[slot];
-        context.virtualServer(RadsecLink.isUdp(route) ? RadsecLink.udpSocket(route) : 0); // other transports: default
+        int virtualServer = RadsecLink.isUdp(route) ? RadsecLink.udpSocket(route) : 0; // other transports: default
+        context.virtualServer(virtualServer);
+        context.userSalt(userSalts[virtualServer]);
         Tracer t = tracer;
         Tracer.Trace trace = t == null ? null : t.start(context.request(), nas);
         context.trace(trace);

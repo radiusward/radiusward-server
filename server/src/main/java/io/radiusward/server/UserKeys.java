@@ -59,6 +59,46 @@ public final class UserKeys {
         return user(buffer, offset, length) | Long.MIN_VALUE; // apart from every MAC
     }
 
+    /**
+     * The key of a user of a virtual server (ADR 0074, V3): {@code default}'s ({@code salt} 0) is {@link #user} as
+     * before, so sessions and Simultaneous-Use of a cluster without virtual servers never change; another virtual
+     * server's mixes its {@link #salt} in, so "alice" there is another user than "alice" in {@code default}. The SIM
+     * sequence numbers stay on {@link #user}: they belong to the card, not to a virtual server.
+     */
+    public static long user(long salt, DirectBuffer buffer, int offset, int length) {
+        long h = user(buffer, offset, length);
+        if (salt == 0 || h == 0) {
+            return h;
+        }
+        h = mix(h ^ salt);
+        return h == 0 ? 1 : h;
+    }
+
+    /**
+     * What a virtual server mixes into its users' keys: 0 for {@code default}, else a hash of its name, the same on
+     * every RADIUS server and across restarts.
+     */
+    public static long salt(String virtualServer) {
+        if (VirtualServers.DEFAULT.equals(virtualServer)) {
+            return 0;
+        }
+        long h = 0xcbf2_9ce4_8422_2325L;
+        for (byte b : ("virtual-server:" + virtualServer).getBytes(java.nio.charset.StandardCharsets.UTF_8)) {
+            h = (h ^ (b & 0xFF)) * 0x0000_0100_0000_01B3L;
+        }
+        h = mix(h);
+        return h == 0 ? 1 : h;
+    }
+
+    /** The salts of every virtual server, by index. */
+    static long[] salts(VirtualServers servers) {
+        long[] salts = new long[servers.size()];
+        for (VirtualServers.VirtualServer v : servers.all()) {
+            salts[v.index()] = salt(v.name());
+        }
+        return salts;
+    }
+
     private static long mix(long h) {
         h ^= h >>> 33;
         h *= 0xff51_afd7_ed55_8ccdL;

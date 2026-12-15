@@ -236,7 +236,8 @@ final class Restrictions {
             return AccessHandler.REJECT;
         }
         int at = request.findAttribute(USER_NAME);
-        long user = UserKeys.user(request.buffer(), request.valueOffset(at), request.valueLength(at));
+        long user =
+                UserKeys.user(context.userSalt(), request.buffer(), request.valueOffset(at), request.valueLength(at));
         int station = request.findAttribute(CALLING_STATION_ID);
         long device = station < 0
                 ? 0

@@ -1,6 +1,6 @@
 # ADR 0074: Virtual RADIUS servers, split by ports
 
-Status: Accepted (2026-12-15); V1 and V2 done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
+Status: Accepted (2026-12-15); V1, V2 and V3 done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
 ADR 0023 (Simultaneous-Use), ADR 0058 (authentication log) and ADR 0005 (state versions). Plan: V1–V6 below.
 
 ## Context
@@ -106,8 +106,8 @@ must also live somewhere other than the properties file, written through an API 
   values list them). More sockets per server; a few per virtual server.
 - Virtual servers created through the API need the configuration database and the secrets key on every RADIUS
   server. File-defined ones need neither.
-- Keying the cluster's state by virtual server is a state-machine rule change: a new state version (11 or later),
-  activated once every member runs it. Until then every session is in `default`.
+- Keeping users apart in the cluster needs no state-machine rule change (V3): the RADIUS servers compute the user
+  keys the cluster stores and compares, and mix a virtual server's name in; `default`'s stay as they were.
 - Records and the authentication log gain a `virtual_server` column; the sinks add it to existing tables.
 - Management tools get one API for virtual servers, with the same validation as the file.
 
@@ -123,7 +123,11 @@ must also live somewhere other than the properties file, written through an API 
   (`nas.<name>.secret.previous`, `.until`): a request that fails with the current secret is checked with the
   previous one until then, and goes on with an entry carrying that secret, so its reply is signed with it; requests
   per secret counted.
-- **V3** — the cluster's sessions, Simultaneous-Use and counters keyed by virtual server (new state version).
+- **V3** — the cluster's sessions, Simultaneous-Use and look-ups by user kept apart by virtual server. Done without a
+  new state version: user keys are computed by the RADIUS servers, so another virtual server's mix a hash of its
+  name in and `default`'s are unchanged (sessions are apart already, as NAS entry ids are unique); CoA by user names
+  its virtual server; the store sweep leaves virtual servers with stores of their own alone; EAP-SIM/AKA sequence
+  numbers stay per card.
 - **V4** — `virtual_server` in the authentication log, the sinks and traces; API tokens scoped to a virtual server.
 - **V5** — RadSec, DTLS, TCP and TACACS+ ports per virtual server; ports opened and closed without a restart and
   kept open after a change until closed; `server.exposed.ports` and the chart's values.
