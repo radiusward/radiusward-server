@@ -22,6 +22,7 @@ public final class AccessContext {
     private final UnsafeBuffer replyBuffer = new UnsafeBuffer(new byte[RadiusPacket.MAX_LENGTH]);
     private final RadiusPacketEncoder reply = new RadiusPacketEncoder();
     private NasClient nas;
+    private int virtualServer;
     private Object handlerState;
     private SessionLimits sessionLimits = SessionLimits.NONE;
 
@@ -86,6 +87,15 @@ public final class AccessContext {
      * What the handler keeps for this worker (its caches), {@code null} until it sets it. A context is only ever used
      * by its own worker thread, so this state needs no locking (single writer, like the agents' own tables).
      */
+    /** The index of the virtual server the request arrived on (ADR 0074); 0 for {@code default}. */
+    public int virtualServer() {
+        return virtualServer;
+    }
+
+    void virtualServer(int index) {
+        this.virtualServer = index;
+    }
+
     public Object handlerState() {
         return handlerState;
     }

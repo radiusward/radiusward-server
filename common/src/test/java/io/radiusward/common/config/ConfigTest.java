@@ -212,4 +212,36 @@ class ConfigTest {
         assertThat(config.optionalPath("blank")).isNull();
         assertThat(config.optionalPath("missing")).isNull();
     }
+
+    @Test
+    void aScopedViewTakesASectionFromUnderAPrefixAndNeverMixesItWithTheOuterOne() {
+        Config c = Config.of(
+                java.util.Map.of(
+                        "auth.stores", "staff",
+                        "auth.store.staff.type", "file",
+                        "auth.log.dir", "/var/log/radiusward",
+                        "server.id", "3",
+                        "virtual-server.h.auth.stores", "guests",
+                        "virtual-server.h.auth.store.guests.secret", "${env:GUEST_SECRET}"),
+                java.util.Map.of(
+                        "GUEST_SECRET", "s3cret",
+                        "RADIUSWARD_AUTH_STORES", "from-env",
+                        "RADIUSWARD_VIRTUAL_SERVER_H_AUTH_STORE_GUESTS_TYPE", "http"));
+        Config h = c.scoped("virtual-server.h.", "auth.", java.util.Set.of("auth.log."));
+        assertThat(h.string("auth.stores")).isEqualTo("guests");
+        assertThat(h.string("auth.store.guests.secret"))
+                .as("${env:} still resolves")
+                .isEqualTo("s3cret");
+        assertThat(h.has("auth.store.staff.type"))
+                .as("nothing of the outer section")
+                .isFalse();
+        assertThat(h.string("auth.log.dir")).as("kept: process-wide").isEqualTo("/var/log/radiusward");
+        assertThat(h.string("server.id")).isEqualTo("3");
+        assertThat(c.string("auth.stores"))
+                .as("the outer one keeps its environment override")
+                .isEqualTo("from-env");
+        assertThat(h.has("auth.store.guests.type"))
+                .as("an override of a key only the environment sets is not seen, as for every key")
+                .isFalse();
+    }
 }

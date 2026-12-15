@@ -100,8 +100,18 @@ class AuthAgentTest {
     }
 
     static byte[] accessRequest(int identifier, String password, boolean withMa, boolean withEap, byte[] secret) {
+        return accessRequest(identifier, "nemo", password, withMa, withEap, secret);
+    }
+
+    /** A PAP Access-Request of {@code user} with Message-Authenticator. */
+    static byte[] accessRequest(int identifier, String user, String password, byte[] secret) {
+        return accessRequest(identifier, user, password, true, false, secret);
+    }
+
+    static byte[] accessRequest(
+            int identifier, String user, String password, boolean withMa, boolean withEap, byte[] secret) {
         PacketBuilder request = PacketBuilder.accessRequest(identifier)
-                .attribute(1, "nemo")
+                .attribute(1, user)
                 .password(password)
                 .attribute(33, "proxy-1");
         if (withEap) {

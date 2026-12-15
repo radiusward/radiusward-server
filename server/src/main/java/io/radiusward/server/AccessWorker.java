@@ -54,6 +54,8 @@ final class AccessWorker extends SlotWorker {
     int decide(int slot) {
         NasClient nas = slots.nas[slot];
         context.reset(slots.requests, AccessSlots.requestOffset(slot), slots.requestLength[slot], nas);
+        long route = slots.route[slot];
+        context.virtualServer(RadsecLink.isUdp(route) ? RadsecLink.udpSocket(route) : 0); // other transports: default
         Tracer t = tracer;
         Tracer.Trace trace = t == null ? null : t.start(context.request(), nas);
         context.trace(trace);

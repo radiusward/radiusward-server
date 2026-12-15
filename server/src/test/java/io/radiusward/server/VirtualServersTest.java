@@ -177,4 +177,56 @@ class VirtualServersTest {
         assertThat(RadsecLink.isUdp(tacacs)).isFalse();
         assertThat(RadsecLink.isUdp(RadsecLink.route(5, 7))).isFalse();
     }
+
+    @Test
+    void aVirtualServerUsesItsOwnAuthSettingsOnlyOrDefaultsNeverAMix() {
+        Config c = config(
+                "auth.stores", "staff",
+                "auth.store.staff.type", "file",
+                "auth.log.dir", "/var/log/r",
+                "virtual-server.h.accounting.port", "21813",
+                "virtual-server.h.auth.stores", "guests",
+                "virtual-server.m.accounting.port", "21823",
+                "virtual-server.m.auth.port", "21822");
+        assertThat(VirtualServerAuth.own(c, "h")).isTrue();
+        assertThat(VirtualServerAuth.own(c, "m"))
+                .as("auth.port is its port, not a setting")
+                .isFalse();
+        assertThat(VirtualServerAuth.own(c, "default")).isFalse();
+        Config h = VirtualServerAuth.of(c, "h");
+        assertThat(h.string("auth.stores")).isEqualTo("guests");
+        assertThat(h.has("auth.store.staff.type")).isFalse();
+        assertThat(h.string("auth.log.dir")).as("the process's log").isEqualTo("/var/log/r");
+        assertThat(VirtualServerAuth.of(c, "m")).isSameAs(c);
+    }
+
+    @Test
+    void eachHandlerKeepsItsOwnWorkerStateAndASharedOneIsOneSlot() {
+        java.util.List<Object> seen = new java.util.ArrayList<>();
+        AccessHandler staff = context -> {
+            seen.add(context.handlerState());
+            context.handlerState("staff-state");
+            return AccessHandler.ACCEPT;
+        };
+        AccessHandler guests = context -> {
+            seen.add(context.handlerState());
+            context.handlerState("guest-state");
+            return AccessHandler.REJECT;
+        };
+        VirtualServerHandlers handlers = new VirtualServerHandlers(new AccessHandler[] {staff, guests, staff});
+        assertThat(handlers.any()).isTrue();
+        assertThat(handlers.own()).containsExactly(guests);
+        AccessContext context = new AccessContext();
+        context.virtualServer(0);
+        assertThat(handlers.handle(context)).isEqualTo(AccessHandler.ACCEPT);
+        context.virtualServer(1);
+        assertThat(handlers.handle(context)).isEqualTo(AccessHandler.REJECT);
+        context.virtualServer(2);
+        handlers.handle(context);
+        context.virtualServer(1);
+        handlers.handle(context);
+        assertThat(seen).containsExactly(null, null, "staff-state", "guest-state");
+        assertThat(new VirtualServerHandlers(new AccessHandler[] {staff, staff}).any())
+                .isFalse();
+    }
 }

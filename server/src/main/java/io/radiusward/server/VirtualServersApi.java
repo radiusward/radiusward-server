@@ -82,7 +82,14 @@ final class VirtualServersApi implements HttpHandler {
             json.append(',');
             port(json, "auth", server.authPort(v.name()), stats.access(v.index()));
         }
-        json.append("],\"unknownNas\":").append(stats.unknownNas(v.index())).append(",\"nas\":[");
+        RadiusServer.Authentication auth = server.authentication(v.index());
+        json.append("],\"authentication\":{\"settings\":\"")
+                .append(auth.own() ? "own" : "default")
+                .append("\",\"stores\":[");
+        for (int i = 0; i < auth.stores().size(); i++) {
+            json.append(i == 0 ? "" : ",").append(HttpJson.quote(auth.stores().get(i)));
+        }
+        json.append("]},\"unknownNas\":").append(stats.unknownNas(v.index())).append(",\"nas\":[");
         boolean first = true;
         for (NasClient c : server.registry().clients()) {
             if (server.registry().virtualServerOf(c) != v.index()) {

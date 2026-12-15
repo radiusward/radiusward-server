@@ -116,8 +116,38 @@ final class AuthAgent implements Agent, Proxy.Replies {
         this.rejectDelayNanos = delay.toNanos();
     }
 
+    /** By virtual server (ADR 0074, V2a); absent: {@code default}'s. Set before or while the agent runs. */
+    private volatile long[] rejectDelayByVirtualServer;
+
+    void rejectDelay(int index, java.time.Duration delay) {
+        long[] next = rejectDelayByVirtualServer == null
+                ? new long[Math.max(index + 1, sockets.size())]
+                : java.util.Arrays.copyOf(rejectDelayByVirtualServer, Math.max(index + 1, sockets.size()));
+        if (rejectDelayByVirtualServer == null) {
+            java.util.Arrays.fill(next, -1);
+        }
+        next[index] = delay.toNanos();
+        this.rejectDelayByVirtualServer = next;
+    }
+
+    /**
+     * The delay of a slot's reject: its virtual server's, else {@code default}'s. With different delays, the queue
+     * stays in arrival order: a shorter delay behind a longer one waits for it, never less than its own.
+     */
+    private long rejectDelay(int slot) {
+        long[] byVirtualServer = rejectDelayByVirtualServer;
+        long route = slots.route[slot];
+        if (byVirtualServer != null && RadsecLink.isUdp(route)) {
+            int index = RadsecLink.udpSocket(route);
+            if (index > 0 && index < byVirtualServer.length && byVirtualServer[index] >= 0) {
+                return byVirtualServer[index];
+            }
+        }
+        return rejectDelayNanos;
+    }
+
     private void done(int slot) {
-        long delay = rejectDelayNanos;
+        long delay = rejectDelay(slot);
         int length = slots.replyLength[slot];
         if (delay > 0 && length > 0 && (slots.replyViews[slot].getByte(0) & 0xFF) == RadiusCode.ACCESS_REJECT) {
             int tail = (delayedHead + delayedCount) % delayed.length;

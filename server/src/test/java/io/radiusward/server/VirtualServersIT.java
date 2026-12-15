@@ -24,6 +24,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -180,5 +181,105 @@ class VirtualServersIT {
             b.header("Authorization", "Bearer " + token);
         }
         return client.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    /**
+     * V2a: harbour decides with identity stores and a reject delay of its own, marina with default's; a login is
+     * decided by the stores of the virtual server whose port it reached.
+     */
+    @Test
+    void aVirtualServerWithAuthSettingsOfItsOwnDecidesWithThemOnly() throws Exception {
+        Path staff = Files.writeString(dir.resolve("staff"), "nemo    Cleartext-Password := \"arctangent\"\n");
+        Path guests = Files.writeString(dir.resolve("guests"), "guest-1 Cleartext-Password := \"harbour-pass\"\n");
+        String secret = new String(AuthAgentTest.SECRET, StandardCharsets.US_ASCII);
+        Map<String, String> settings = new HashMap<>(Map.ofEntries(
+                Map.entry("server.id", "1"),
+                Map.entry("server.listen.host", "127.0.0.1"),
+                Map.entry("server.listen.port", "0"),
+                Map.entry("server.aeron.dir", dir.resolve("aeron").toString()),
+                Map.entry("cluster.members", "localhost"),
+                Map.entry("cluster.base.port", Integer.toString(io.radiusward.testing.Ports.freePortBase(1))),
+                Map.entry("server.auth.enabled", "true"),
+                Map.entry("server.auth.port", "0"),
+                Map.entry("auth.stores", "staff"),
+                Map.entry("auth.store.staff.type", "file"),
+                Map.entry("auth.store.staff.path", staff.toString()),
+                Map.entry("auth.plugins.dir", dir.resolve("no-plugins").toString()),
+                Map.entry("auth.reject.delay", "1s"),
+                Map.entry("virtual-server.harbour.accounting.port", "0"),
+                Map.entry("virtual-server.harbour.auth.port", "0"),
+                Map.entry("virtual-server.harbour.auth.stores", "guests"),
+                Map.entry("virtual-server.harbour.auth.store.guests.type", "file"),
+                Map.entry("virtual-server.harbour.auth.store.guests.path", guests.toString()),
+                Map.entry("virtual-server.harbour.auth.reject.delay", "0s"),
+                Map.entry("virtual-server.marina.accounting.port", "0"),
+                Map.entry("virtual-server.marina.auth.port", "0")));
+        settings.putAll(Map.of(
+                "nas.local.address", "127.0.0.1",
+                "nas.local.secret", secret,
+                "nas.hotel.address", "127.0.0.1",
+                "nas.hotel.secret", secret,
+                "nas.hotel.virtual-server", "harbour",
+                "nas.pier.address", "127.0.0.1",
+                "nas.pier.secret", secret,
+                "nas.pier.virtual-server", "marina"));
+        Config config = Config.of(settings);
+        try (RadiusServer radius = RadiusServer.fromConfig(config, NasRegistry.from(config), AuthPlugins.NONE)) {
+            int defaultPort = radius.authPort("default");
+            int harbourPort = radius.authPort("harbour");
+            int marinaPort = radius.authPort("marina");
+
+            assertThat(decide(harbourPort, "guest-1", "harbour-pass")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+            long started = System.nanoTime();
+            assertThat(decide(harbourPort, "nemo", "arctangent"))
+                    .as("default's user is unknown to harbour's own store")
+                    .isEqualTo(RadiusCode.ACCESS_REJECT);
+            assertThat(Duration.ofNanos(System.nanoTime() - started))
+                    .as("harbour's own reject delay, 0s")
+                    .isLessThan(Duration.ofMillis(700));
+            assertThat(decide(defaultPort, "nemo", "arctangent")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+            started = System.nanoTime();
+            assertThat(decide(defaultPort, "guest-1", "harbour-pass"))
+                    .as("harbour's guest is unknown to default")
+                    .isEqualTo(RadiusCode.ACCESS_REJECT);
+            assertThat(Duration.ofNanos(System.nanoTime() - started))
+                    .as("default's reject delay, 1s")
+                    .isGreaterThanOrEqualTo(Duration.ofMillis(900));
+            assertThat(decide(marinaPort, "nemo", "arctangent"))
+                    .as("marina has no settings of its own: default's")
+                    .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+            for (int i = 0; i < 20; i++) { // the workers' caches of the two handlers never mix
+                assertThat(decide(
+                                i % 2 == 0 ? harbourPort : defaultPort,
+                                i % 2 == 0 ? "guest-1" : "nemo",
+                                i % 2 == 0 ? "harbour-pass" : "arctangent"))
+                        .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+            }
+
+            assertThat(radius.authentication(1)).isEqualTo(new RadiusServer.Authentication(true, List.of("guests")));
+            assertThat(radius.authentication(2)).isEqualTo(new RadiusServer.Authentication(false, List.of("staff")));
+            assertThat(radius.stateJson())
+                    .contains("\"harbour\":{\"source\":\"file\"")
+                    .contains("\"authentication\":\"own\"");
+
+            Files.writeString(guests, "guest-2 Cleartext-Password := \"other\"\n");
+            radius.reload(Config.of(settings));
+            assertThat(decide(harbourPort, "guest-2", "other"))
+                    .as("its own stores reload too")
+                    .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+
+            Map<String, String> without = new HashMap<>(settings);
+            without.keySet().removeIf(k -> k.startsWith("virtual-server.harbour.auth.") && !k.endsWith(".auth.port"));
+            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(without))))
+                    .hasMessageContaining("with a restart only");
+        }
+    }
+
+    private static int decide(int port, String user, String password) throws Exception {
+        byte[] request =
+                AuthAgentTest.accessRequest((int) (System.nanoTime() & 0xFF), user, password, AuthAgentTest.SECRET);
+        Reply reply = exchange(request, port);
+        assertThat(reply).as("an answer from port " + port).isNotNull();
+        return reply.packet()[0] & 0xFF;
     }
 }

@@ -90,6 +90,48 @@ public final class Config {
     }
 
     /** Environment variable that overrides {@code key}. */
+    /**
+     * This configuration with the keys of {@code section} (such as {@code auth.}) taken from under {@code prefix}
+     * instead: {@code virtual-server.harbour.auth.stores} becomes {@code auth.stores}. A key of the section that the
+     * prefix does not set is absent, never the unprefixed one: the result is all one or all the other, never a mix.
+     * Keys starting with one of {@code kept} stay as they are (process-wide settings such as {@code auth.log.}).
+     * Environment overrides follow: the prefixed key's own applies, the section's do not.
+     */
+    public Config scoped(String prefix, String section, Set<String> kept) {
+        Map<String, String> merged = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : values.entrySet()) {
+            String key = e.getKey();
+            if (!key.startsWith(section) || keptKey(key, kept)) {
+                merged.put(key, e.getValue());
+            }
+        }
+        String from = prefix + section;
+        for (Map.Entry<String, String> e : values.entrySet()) {
+            String key = e.getKey();
+            if (key.startsWith(from) && key.length() > from.length()) {
+                String own = key.substring(prefix.length());
+                String overridden = env.get(envName(key));
+                merged.put(own, overridden != null ? overridden : e.getValue());
+            }
+        }
+        Map<String, String> scopedEnv = new java.util.HashMap<>(env);
+        String sectionEnv = envName(section);
+        scopedEnv
+                .keySet()
+                .removeIf(name ->
+                        name.startsWith(sectionEnv) && kept.stream().noneMatch(k -> name.startsWith(envName(k))));
+        return new Config(merged, scopedEnv);
+    }
+
+    private static boolean keptKey(String key, Set<String> kept) {
+        for (String k : kept) {
+            if (key.startsWith(k)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static String envName(String key) {
         return ENV_PREFIX + key.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "_");
     }
