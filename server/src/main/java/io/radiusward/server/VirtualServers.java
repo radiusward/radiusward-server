@@ -25,9 +25,9 @@ import java.util.regex.Pattern;
  *
  * Index 0 is {@code default}; the others follow in name order at start, so every RADIUS server with the same
  * configuration numbers them alike. A virtual server has UDP ports of its own; its NAS entries are reached over UDP on its
- * ports, and over RadSec and plain TCP on its own listeners if it has them (V5b); DTLS and TACACS+ stay with
+ * ports, and over RadSec, plain TCP (V5b) and DTLS (V5c) on its own listeners if it has them; TACACS+ stays with
  * {@code default}. A reload adds, removes and moves its UDP ports (V5a): a kept one keeps its index, a new one gets
- * the next never given; its RadSec and TCP ports change with a restart, as stream NAS entries do.
+ * the next never given; its RadSec, TCP and DTLS ports change with a restart, as the NAS entries using them do.
  */
 public final class VirtualServers {
 
@@ -49,6 +49,7 @@ public final class VirtualServers {
      * @param tcpAuthPort its plain TCP authentication port, -1 for none (V5b); {@code default}'s is
      *     {@code radius.tcp.auth.port}
      * @param tcpAccountingPort its plain TCP accounting port, -1 for none
+     * @param dtlsPort its RADIUS over DTLS port (UDP), -1 for none (V5c); {@code default}'s is {@code radsec.dtls.port}
      */
     public record VirtualServer(
             String name,
@@ -58,16 +59,22 @@ public final class VirtualServers {
             int authPort,
             int radsecPort,
             int tcpAuthPort,
-            int tcpAccountingPort) {
+            int tcpAccountingPort,
+            int dtlsPort) {
 
         /** One on UDP ports only. */
         public VirtualServer(String name, int index, String host, int accountingPort, int authPort) {
-            this(name, index, host, accountingPort, authPort, -1, -1, -1);
+            this(name, index, host, accountingPort, authPort, -1, -1, -1, -1);
         }
 
-        /** Whether it has RadSec or plain TCP listeners of its own. */
+        /** Its RadSec, plain TCP and DTLS ports: set at start, with the NAS entries that use them. */
+        public java.util.List<Integer> peerPorts() {
+            return java.util.List.of(radsecPort, tcpAuthPort, tcpAccountingPort, dtlsPort);
+        }
+
+        /** Whether it has RadSec, plain TCP or DTLS listeners of its own. */
         public boolean streams() {
-            return radsecPort >= 0 || tcpAuthPort >= 0;
+            return radsecPort >= 0 || tcpAuthPort >= 0 || dtlsPort >= 0;
         }
     }
 
@@ -185,8 +192,17 @@ public final class VirtualServers {
                 tcpAccounting = config.port(prefix + "tcp.accounting.port", 0);
                 use(usedTcp, ownHost, tcpAccounting, prefix + "tcp.accounting.port", "TCP");
             }
+            int dtlsPort = -1;
+            if (config.has(prefix + "dtls.port")) {
+                if (!config.bool("radsec.dtls.enabled", false)) {
+                    throw new ConfigException(
+                            prefix + "dtls.port: needs radsec.dtls.enabled (its certificates are" + " radsec.*)");
+                }
+                dtlsPort = config.port(prefix + "dtls.port", 0);
+                use(used, ownHost, dtlsPort, prefix + "dtls.port"); // UDP, as its RADIUS ports
+            }
             list.add(new VirtualServer(
-                    name, indexes.get(name), ownHost, accounting, auth, radsecPort, tcpAuth, tcpAccounting));
+                    name, indexes.get(name), ownHost, accounting, auth, radsecPort, tcpAuth, tcpAccounting, dtlsPort));
         }
         java.util.Map<String, String> tokens = new java.util.LinkedHashMap<>();
         java.util.Map<String, String> holders = new java.util.HashMap<>();

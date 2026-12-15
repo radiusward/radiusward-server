@@ -175,7 +175,19 @@ class VirtualServersTest {
                         "h",
                         "nas.x.dtls",
                         "true")))
-                .hasMessageContaining("nas.x.dtls: an entry of h is reached over UDP, RadSec and TCP for now");
+                .hasMessageContaining("nas.x.dtls: h has no DTLS port");
+        assertThatThrownBy(() -> NasRegistry.configured(config(
+                        v.get(0),
+                        v.get(1),
+                        "nas.x.address",
+                        "10.0.0.1",
+                        "nas.x.secret",
+                        "s",
+                        "nas.x.virtual-server",
+                        "h",
+                        "nas.x.tacacs",
+                        "true")))
+                .hasMessageContaining("nas.x.tacacs: an entry of h is reached over UDP, RadSec, TCP and DTLS for now");
         assertThat(NasRegistry.configured(config(
                                 v.get(0),
                                 v.get(1),
@@ -250,7 +262,8 @@ class VirtualServersTest {
                 "virtual-server.h.tcp.accounting.port", "22813");
         VirtualServers.VirtualServer h =
                 VirtualServers.from(both, "0.0.0.0", 1813, -1).named("h");
-        assertThat(h).isEqualTo(new VirtualServers.VirtualServer("h", 1, "0.0.0.0", 21813, -1, 22083, 22812, 22813));
+        assertThat(h)
+                .isEqualTo(new VirtualServers.VirtualServer("h", 1, "0.0.0.0", 21813, -1, 22083, 22812, 22813, -1));
         assertThat(h.streams()).isTrue();
         assertThat(VirtualServers.from(both, "0.0.0.0", 1813, -1).get(0).streams())
                 .as("default's are radsec.* and radius.tcp.*")
@@ -308,6 +321,34 @@ class VirtualServersTest {
                         .accountingPort())
                 .as("UDP and TCP are apart: 2083/udp is free while RadSec has 2083/tcp")
                 .isEqualTo(2083);
+        refused(
+                config("virtual-server.h.accounting.port", "21813", "virtual-server.h.dtls.port", "22084"),
+                -1,
+                "virtual-server.h.dtls.port: needs radsec.dtls.enabled");
+        refused(
+                config(
+                        "radsec.dtls.enabled",
+                        "true",
+                        "virtual-server.h.accounting.port",
+                        "21813",
+                        "virtual-server.h.dtls.port",
+                        "21813"),
+                -1,
+                "virtual-server.h.dtls.port: UDP port 21813 is already taken by virtual-server.h.accounting.port");
+        assertThat(VirtualServers.from(
+                                config(
+                                        "radsec.dtls.enabled",
+                                        "true",
+                                        "virtual-server.h.accounting.port",
+                                        "21813",
+                                        "virtual-server.h.dtls.port",
+                                        "22084"),
+                                "0.0.0.0",
+                                1813,
+                                -1)
+                        .named("h")
+                        .dtlsPort())
+                .isEqualTo(22084);
     }
 
     @Test

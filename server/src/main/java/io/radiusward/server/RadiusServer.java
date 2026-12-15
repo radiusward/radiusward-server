@@ -472,9 +472,10 @@ public final class RadiusServer implements AutoCloseable {
         for (String name : names) { // V5b: listeners change with their stream NAS entries, at a restart
             VirtualServers.VirtualServer was = current.named(name);
             VirtualServers.VirtualServer now = next.named(name);
-            if (!streamPorts(was).equals(streamPorts(now))) {
-                throw new io.radiusward.common.config.ConfigException("virtual-server." + name + ": RadSec and TCP"
-                        + " ports change with a restart, as RadSec and TCP NAS entries do; nothing was reloaded");
+            if (!peerPorts(was).equals(peerPorts(now))) {
+                throw new io.radiusward.common.config.ConfigException("virtual-server." + name + ": RadSec, TCP and"
+                        + " DTLS ports change with a restart, as the NAS entries using them do; nothing was"
+                        + " reloaded");
             }
         }
         for (VirtualServers.VirtualServer v : next.all()) {
@@ -650,11 +651,9 @@ public final class RadiusServer implements AutoCloseable {
         }
     }
 
-    /** A virtual server's RadSec and TCP ports, the same for one without them and one that is not there. */
-    private static java.util.List<Integer> streamPorts(VirtualServers.VirtualServer v) {
-        return v == null || v.index() == 0
-                ? java.util.List.of(-1, -1, -1)
-                : java.util.List.of(v.radsecPort(), v.tcpAuthPort(), v.tcpAccountingPort());
+    /** A virtual server's RadSec, TCP and DTLS ports, the same for one without them and one that is not there. */
+    private static java.util.List<Integer> peerPorts(VirtualServers.VirtualServer v) {
+        return v == null || v.index() == 0 ? java.util.List.of(-1, -1, -1, -1) : v.peerPorts();
     }
 
     /** Closes the handlers a failed reload built for new virtual servers. */
@@ -764,6 +763,12 @@ public final class RadiusServer implements AutoCloseable {
             if (v.radsecPort() >= 0) { // V5b; default's are in the radsec block
                 json.object("radsec")
                         .field("port", streamPort(v.name(), "radsec"))
+                        .field("state", "listening")
+                        .end();
+            }
+            if (v.dtlsPort() >= 0) { // V5c
+                json.object("dtls")
+                        .field("port", streamPort(v.name(), "dtls"))
                         .field("state", "listening")
                         .end();
             }
@@ -921,7 +926,7 @@ public final class RadiusServer implements AutoCloseable {
     }
 
     /**
-     * Virtual server {@code name}'s RadSec ({@code radsec}) or plain TCP ({@code tcp-auth}, {@code tcp-accounting})
+     * Virtual server {@code name}'s RadSec ({@code radsec}), DTLS ({@code dtls}) or plain TCP ({@code tcp-auth}, {@code tcp-accounting})
      * port actually bound (V5b); -1 for none.
      */
     public int streamPort(String name, String listener) {
@@ -936,6 +941,7 @@ public final class RadiusServer implements AutoCloseable {
                     case "radsec" -> 0;
                     case "tcp-auth" -> RadsecAgent.AUTH_PORT;
                     case "tcp-accounting" -> RadsecAgent.ACCOUNTING_PORT;
+                    case "dtls" -> -1;
                     default -> throw new IllegalArgumentException(listener);
                 });
     }
