@@ -77,13 +77,6 @@ class ProxyRadsecIT {
     /** @param homeExtra more settings of the home server */
     private int start(String expectedName, Map<String, String> homeExtra) throws Exception {
         TestPki pki = new TestPki(dir, "home");
-        TestPki.Issued client = pki.client("proxy.corp.test");
-        Path clientPem = TestPki.write(
-                dir.resolve("proxy.pem"), "CERTIFICATE", client.certificate().getEncoded());
-        Path clientKey = TestPki.write(
-                dir.resolve("proxy.key"),
-                "PRIVATE KEY",
-                client.keys().getPrivate().getEncoded());
         Path users = Files.writeString(dir.resolve("home-users"), """
                 alice@partner.example  Cleartext-Password := "home-pw"
                                        Reply-Message = "decided at home"
@@ -109,7 +102,19 @@ class ProxyRadsecIT {
                 .handlerFactory(RadiusServer.storeHandler(homeSettings, auth))
                 .radsec(RadsecConfig.from(homeSettings, "127.0.0.1"))
                 .start();
+        return startProxy(pki, home.radsecPort(), expectedName);
+    }
 
+    /** RADIUS server A, proxying the realm partner.example over RadSec to the home server on {@code homePort}. */
+    private int startProxy(TestPki pki, int homePort, String expectedName) throws Exception {
+        TestPki.Issued client = pki.client("proxy.corp.test");
+        Path clientPem = TestPki.write(
+                dir.resolve("proxy.pem"), "CERTIFICATE", client.certificate().getEncoded());
+        Path clientKey = TestPki.write(
+                dir.resolve("proxy.key"),
+                "PRIVATE KEY",
+                client.keys().getPrivate().getEncoded());
+        AuthConfig auth = new AuthConfig(true, 0, 2, 256, 4096, Duration.ofSeconds(10));
         Map<String, String> proxySettings = new HashMap<>(Map.ofEntries(
                 Map.entry("auth.stores", "local"),
                 Map.entry("auth.store.local.type", "file"),
@@ -120,7 +125,7 @@ class ProxyRadsecIT {
                 Map.entry("proxy.enabled", "true"),
                 Map.entry("proxy.timeout", "500ms"),
                 Map.entry("proxy.retries", "1"),
-                Map.entry("home.b.address", "127.0.0.1:" + home.radsecPort()),
+                Map.entry("home.b.address", "127.0.0.1:" + homePort),
                 Map.entry("home.b.transport", "tls"),
                 Map.entry("home.b.tls.certificate", clientPem.toString()),
                 Map.entry("home.b.tls.key", clientKey.toString()),
@@ -152,6 +157,60 @@ class ProxyRadsecIT {
         assertThat(proxy.metrics())
                 .contains("radiusward_server_proxy_requests_total{server=\"1\",home=\"b\",result=\"accepted\"} 1")
                 .contains("radiusward_server_proxy_requests_total{server=\"1\",home=\"b\",result=\"rejected\"} 1");
+    }
+
+    /**
+     * The home server closes the connection just as a request travels on it (an idle timeout racing the request): the
+     * request is lost with the connection, so the proxy sends it once more on a new one instead of letting it time out
+     * (RFC 6613 §2.6.1 forbids resending on the same connection, not on a new one).
+     */
+    @Test
+    void aRequestLostWithAClosingConnectionIsSentAgainOnANewOne() throws Exception {
+        TestPki pki = new TestPki(dir, "home");
+        java.util.concurrent.atomic.AtomicInteger connections = new java.util.concurrent.atomic.AtomicInteger();
+        listener = (SSLServerSocket) HomePeers.serverContext(pki, "TLS")
+                .getServerSocketFactory()
+                .createServerSocket(0, 5, InetAddress.getLoopbackAddress());
+        homeThread = Thread.ofPlatform().daemon().start(() -> {
+            while (!listener.isClosed()) {
+                try (SSLSocket socket = (SSLSocket) listener.accept()) {
+                    socket.startHandshake();
+                    byte[] got = readPacket(socket.getInputStream());
+                    if (connections.incrementAndGet() == 1) {
+                        continue; // closes without answering: the request is lost with the connection
+                    }
+                    PacketBuilder accept = PacketBuilder.reply(RadiusCode.ACCESS_ACCEPT, got)
+                            .secret("radsec")
+                            .messageAuthenticator()
+                            .attribute(18, "answered on the new connection");
+                    for (int at = 20; at + 2 <= got.length && (got[at + 1] & 0xFF) >= 2; at += got[at + 1] & 0xFF) {
+                        if ((got[at] & 0xFF) == 33) { // Proxy-State: a home server copies it into its answer
+                            accept.attribute(33, Arrays.copyOfRange(got, at + 2, at + (got[at + 1] & 0xFF)));
+                        }
+                    }
+                    socket.getOutputStream().write(accept.build());
+                    socket.getOutputStream().flush();
+                    socket.getInputStream().read(); // until the proxy closes
+                } catch (IOException e) {
+                    // the listener closed, or the proxy went away
+                } catch (Throwable e) {
+                    homeFailure.set(e);
+                }
+            }
+        });
+        int port = startProxy(pki, listener.getLocalPort(), "radius.home.test");
+        byte[] request = nas.pap("alice@partner.example", "home-pw", "aa-bb-cc-00-03-01");
+        long started = System.nanoTime();
+        byte[] answer = nas.send(port, request, Duration.ofSeconds(5));
+        ProxyIT.assertForTheNas(answer, request, RadiusCode.ACCESS_ACCEPT);
+        assertThat(new String(answer, StandardCharsets.ISO_8859_1)).contains("answered on the new connection");
+        assertThat(connections.get())
+                .as("one closed with the request, one answered")
+                .isEqualTo(2);
+        assertThat(Duration.ofNanos(System.nanoTime() - started))
+                .as("sent again at once, not after the proxy's whole wait (1 s)")
+                .isLessThan(Duration.ofSeconds(1));
+        assertThat(homeFailure.get()).isNull();
     }
 
     @Test

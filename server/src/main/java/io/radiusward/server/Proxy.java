@@ -92,6 +92,9 @@ final class Proxy {
     private final InetSocketAddress[] from;
     private final NasClient[] nas;
     private final boolean[] inUse;
+    /** Sent once more on a new connection after the one it went out on closed (at most once per request). */
+    private final boolean[] resentAfterClose;
+
     private final ProxyConfig.Realm[] realmOfSlot; // for the answer's rewriting (ADR 0055)
     private final ProxyCodec codec;
     private final int[] free;
@@ -153,6 +156,7 @@ final class Proxy {
         from = new InetSocketAddress[capacity];
         nas = new NasClient[capacity];
         inUse = new boolean[capacity];
+        resentAfterClose = new boolean[capacity];
         realmOfSlot = new ProxyConfig.Realm[capacity];
         codec = new ProxyCodec(packets, ourAuthenticators, nasAuthenticators, reply);
         free = new int[capacity];
@@ -210,6 +214,7 @@ final class Proxy {
             return DROPPED;
         }
         inUse[slot] = true;
+        resentAfterClose[slot] = false;
         realmOfSlot[slot] = realm;
         home[slot] = h.index;
         identifier[slot] = id;
@@ -297,7 +302,27 @@ final class Proxy {
                 client.onSelected(tlsPackets);
             } catch (IOException e) {
                 LOG.debug("RadSec to home server {}: {}", reading.config.name(), e.toString());
-                client.close(); // waiting requests time out; the next request or probe reconnects
+                client.close();
+                resendAfterClose(reading);
+            }
+        }
+    }
+
+    /**
+     * The connection to {@code h} closed (often the home server's idle timeout) while requests waited on it: a request
+     * written in the moment before the close was noticed is lost with it. Each waiting request goes out once more on a
+     * new connection (RFC 6613 §2.6.1 forbids resending on the same connection, not on a new one); at most once, so a
+     * home server that keeps closing connections can't make the proxy loop. No allocation: a scan of the slots.
+     */
+    private void resendAfterClose(HomeState h) {
+        if (h.tls == null || h.tls.lossy()) {
+            return;
+        }
+        for (int slot = 0; slot < capacity; slot++) {
+            if (inUse[slot] && !resentAfterClose[slot] && home[slot] == h.index) {
+                resentAfterClose[slot] = true;
+                h.counts.increment(Counter.RESENT);
+                transmitTls(h, slot, now);
             }
         }
     }
