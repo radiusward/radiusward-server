@@ -466,6 +466,7 @@ public final class PostgresSink implements AccountingSink {
             t.text(attributeMode.equals("raw") ? "\\x" + HexFormat.of().formatHex(e.rawAttributes()) : null);
             t.text(e.nasDevice());
             text(t, raw, c, Attributes.Fields.MULTI_SESSION_ID);
+            t.text(e.virtualServer()); // V6, ADR 0074
             t.endRow();
         }
         return t;
@@ -498,6 +499,7 @@ public final class PostgresSink implements AccountingSink {
             t.number(s.projectionVersion());
             t.text(s.nasDevice());
             text(t, raw, c, Attributes.Fields.MULTI_SESSION_ID);
+            t.text(s.virtualServer()); // V6, ADR 0074: null when this change does not know it
             t.endRow();
         }
         return t;
@@ -563,7 +565,8 @@ public final class PostgresSink implements AccountingSink {
                 quality_flags = EXCLUDED.quality_flags,
                 projection_version = EXCLUDED.projection_version,
                 nas_device = COALESCE(EXCLUDED.nas_device, accounting_session.nas_device),
-                acct_multi_session_id = COALESCE(EXCLUDED.acct_multi_session_id, accounting_session.acct_multi_session_id)
+                acct_multi_session_id = COALESCE(EXCLUDED.acct_multi_session_id, accounting_session.acct_multi_session_id),
+                virtual_server = COALESCE(EXCLUDED.virtual_server, accounting_session.virtual_server)
             WHERE accounting_session.projection_version < EXCLUDED.projection_version""";
 
     /** FreeRADIUS {@code radacct} column names over {@code accounting_session} (read-only). */

@@ -10,7 +10,7 @@
 <sbe:messageSchema xmlns:sbe="http://fixprotocol.io/2016/sbe"
                    package="io.radiusward.protocol"
                    id="7101"
-                   version="9"
+                   version="10"
                    semanticVersion="6.0"
                    description="radiusward cluster protocol"
                    byteOrder="littleEndian">
@@ -119,6 +119,8 @@
         <data name="rawAttributes" id="15" type="varDataEncoding" description="attribute section of the request, for export"/>
         <data name="nasDevice" id="18" type="varStringEncoding" sinceVersion="3"
               description="normalised device identity; empty for identity source-ip or when missing"/>
+        <data name="virtualServer" id="22" type="varStringEncoding" sinceVersion="10"
+              description="the virtual server the request arrived on (ADR 0074, V4b); empty for default"/>
     </sbe:message>
 
     <!-- cluster -> RADIUS server -->

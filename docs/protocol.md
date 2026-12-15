@@ -42,6 +42,7 @@ SBE messages between RADIUS servers, the cluster and tools, plus the snapshot fo
 | `idleTimeoutMinutes` | uint16 | v4: `nas.<name>.idle.timeout` in minutes, 0 = the cluster's `service.idle.timeout` |
 | `userKey`, `deviceKey` | int64 ×2 | v6: User-Name hash (ASCII case folded) and Calling-Station-Id key (a MAC as its 48 bits, else a hash); 0 = absent; recorded from state version 6 on |
 | `nasDevice` | var string | v3: normalised device identity, empty for `source-ip` or when missing (`flags.deviceUnknown`) |
+| `virtualServer` | var string | v10: the virtual server the request arrived on ([ADR 0074](adr/0074-virtual-servers.md)), empty for `default`; the cluster does not read it, the exporter passes it to the sinks |
 | `statusType` | uint32 | Acct-Status-Type |
 | `flags` | set | `sessionTimePresent`, `eventTimestampPresent`, `sessionIdPresent` |
 | `sessionTime`, `eventTimestamp` | uint32 | 0 when absent |

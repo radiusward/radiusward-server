@@ -73,6 +73,10 @@ final class UdpAgent implements Agent {
     private long[] userSalts = {0};
 
     private long userSalt;
+    /** By virtual server: its name for the command, empty for default (V4b); and the request's virtual server. */
+    private UnsafeBuffer[] virtualServerNames = {new UnsafeBuffer(new byte[0])};
+
+    private int requestVirtualServer;
     private final ByteBuffer sendBuffer = BufferUtil.allocateDirectAligned(RadiusPacket.MAX_LENGTH, 64);
     private final UnsafeBuffer sending = new UnsafeBuffer(sendBuffer);
     private final UnsafeBuffer commandBuffer = new UnsafeBuffer(new byte[RadiusPacket.MAX_LENGTH + 256]);
@@ -151,6 +155,14 @@ final class UdpAgent implements Agent {
     void virtualServers(VirtualServers servers, VirtualServerStats counters) {
         this.virtualServerStats = counters;
         this.userSalts = UserKeys.salts(servers);
+        UnsafeBuffer[] names = new UnsafeBuffer[servers.size()];
+        for (VirtualServers.VirtualServer v : servers.all()) {
+            names[v.index()] = new UnsafeBuffer(
+                    v.index() == 0
+                            ? new byte[0]
+                            : v.name().getBytes(java.nio.charset.StandardCharsets.US_ASCII)); // a name is ASCII
+        }
+        this.virtualServerNames = names;
         this.sockets = VirtualServerSockets.of(
                 socket,
                 datagramHandler,
@@ -234,6 +246,7 @@ final class UdpAgent implements Agent {
             virtualServerStats.accounting(virtualServer, nas == null);
         }
         userSalt = userSalts[virtualServer]; // its users are its own in the cluster (V3)
+        requestVirtualServer = virtualServer; // its records name it (V4b)
         if (packet.code() == RadiusCode.STATUS_SERVER) {
             statusServer(nas, from, route);
             return;
@@ -430,6 +443,8 @@ final class UdpAgent implements Agent {
         commandEncoder.putRawAttributes(
                 received, packet.attributesOffset(), packet.length() - RadiusPacket.HEADER_LENGTH);
         commandEncoder.putNasDevice(device.buffer(), 0, r.deviceLength);
+        UnsafeBuffer virtualServer = virtualServerNames[requestVirtualServer];
+        commandEncoder.putVirtualServer(virtualServer, 0, virtualServer.capacity());
         return MessageHeaderEncoder.ENCODED_LENGTH + commandEncoder.encodedLength();
     }
 

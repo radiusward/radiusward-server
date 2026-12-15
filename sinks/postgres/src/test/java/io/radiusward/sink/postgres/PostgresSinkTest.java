@@ -515,6 +515,77 @@ class PostgresSinkTest extends AccountingSinkContract {
                 device);
     }
 
+    /** A copy of {@code s} on virtual server {@code virtualServer} ({@code null}: this change does not know it). */
+    private static SessionSnapshot onVirtualServer(SessionSnapshot s, String virtualServer) {
+        return new SessionSnapshot(
+                s.sessionKey(),
+                s.projectionVersion(),
+                s.nasId(),
+                s.acctSessionId(),
+                s.state(),
+                s.closeCause(),
+                s.statusType(),
+                s.sessionTime(),
+                s.inputOctets(),
+                s.outputOctets(),
+                s.lastReceivedAt(),
+                s.startedAt(),
+                s.stoppedAt(),
+                s.rawAttributes(),
+                s.nasDevice(),
+                virtualServer);
+    }
+
+    /** ADR 0074, V4b: a schema from before virtual servers gains the columns, its rows default's. */
+    @Test
+    void schemaVersionFiveIsUpgradedForVirtualServers() throws Exception {
+        try (Connection c = connect(schema);
+                Statement st = c.createStatement()) {
+            io.radiusward.export.SqlMigrations.apply(
+                    c,
+                    PostgresSink.migrations().subList(0, 5),
+                    io.radiusward.export.SqlMigrations.Manage.AUTO,
+                    "SELECT 1",
+                    "SELECT 1");
+            st.execute("INSERT INTO accounting_session (session_key, nas_id, acct_session_id, state, close_cause,"
+                    + " status_type, session_seconds, input_octets, output_octets, last_received_at,"
+                    + " projection_version) VALUES ('" + new UUID(5, 5) + "', 7, 'old', 1, 0, 3, 60, 600, 1200, now(),"
+                    + " 100)");
+        }
+        try (PostgresSink sink = open(Map.of())) {
+            ExportEvent e = event(3, 150, T);
+            ExportEvent onHarbour = new ExportEvent(
+                    e.eventId(),
+                    e.logPosition(),
+                    e.commitTime(),
+                    e.nasId(),
+                    e.serverId(),
+                    e.sessionKey(),
+                    e.acctSessionId(),
+                    e.statusType(),
+                    e.outcome(),
+                    e.sessionTime(),
+                    e.eventTimestamp(),
+                    e.inputOctets(),
+                    e.outputOctets(),
+                    e.rawAttributes(),
+                    null,
+                    "harbour");
+            SessionSnapshot s = session(200, 120, SessionSnapshot.State.ACTIVE, ALICE, "s1");
+            sink.write(batch(1, 100, 200, List.of(onHarbour), List.of(onVirtualServer(s, "harbour"))));
+            // a closure without an event of its own does not know it: the stored one stays
+            sink.write(batch(
+                    1, 200, 300, List.of(), List.of(session(300, 180, SessionSnapshot.State.STOPPED, null, null))));
+        }
+        assertThat(value("SELECT virtual_server FROM accounting_session WHERE acct_session_id = 'old'"))
+                .as("a row from before virtual servers")
+                .isEqualTo("default");
+        assertThat(value("SELECT virtual_server || ' ' || session_seconds FROM accounting_session"
+                        + " WHERE session_key = '" + SESSION + "'"))
+                .isEqualTo("harbour 180");
+        assertThat(value("SELECT virtual_server FROM accounting_event")).isEqualTo("harbour");
+    }
+
     @Test
     void validateAndNoneNeverRunDdl() throws Exception {
         assertThatThrownBy(() -> open(Map.of("schema.manage", "validate")))

@@ -20,6 +20,7 @@ import java.util.UUID;
  * @param rawAttributes the attribute section of the original request
  * @param nasDevice the device behind the NAS entry (ADR 0019): its normalised identity, {@code null} when the entry
  *     identifies devices by source address only or the request carried no identity
+ * @param virtualServer the virtual server the request arrived on (ADR 0074): {@code default}, or another's name
  */
 public record ExportEvent(
         UUID eventId,
@@ -36,7 +37,44 @@ public record ExportEvent(
         long inputOctets,
         long outputOctets,
         byte[] rawAttributes,
-        String nasDevice) {
+        String nasDevice,
+        String virtualServer) {
+
+    /** An event of {@code default}, as before virtual servers. */
+    public ExportEvent(
+            UUID eventId,
+            long logPosition,
+            long commitTime,
+            int nasId,
+            int serverId,
+            UUID sessionKey,
+            String acctSessionId,
+            int statusType,
+            EventOutcome outcome,
+            Long sessionTime,
+            Long eventTimestamp,
+            long inputOctets,
+            long outputOctets,
+            byte[] rawAttributes,
+            String nasDevice) {
+        this(
+                eventId,
+                logPosition,
+                commitTime,
+                nasId,
+                serverId,
+                sessionKey,
+                acctSessionId,
+                statusType,
+                outcome,
+                sessionTime,
+                eventTimestamp,
+                inputOctets,
+                outputOctets,
+                rawAttributes,
+                nasDevice,
+                "default");
+    }
 
     /** An event without a device identity. */
     public ExportEvent(

@@ -41,6 +41,20 @@ class BatchBuilderTest {
             long now,
             int scope,
             String device) {
+        command(replica, session, status, sessionTime, eventTimestamp, now, scope, device, "");
+    }
+
+    /** As above on a virtual server's port ({@code virtualServer}, empty for default; ADR 0074, V4b). */
+    private void command(
+            StateMachineReplica replica,
+            long session,
+            int status,
+            long sessionTime,
+            long eventTimestamp,
+            long now,
+            int scope,
+            String device,
+            String virtualServer) {
         AccountingCommandEncoder e = new AccountingCommandEncoder()
                 .wrapAndApplyHeader(buffer, 0, new MessageHeaderEncoder())
                 .correlationId(session)
@@ -63,6 +77,7 @@ class BatchBuilderTest {
         e.sessionId("s" + session);
         e.putRawAttributes(new byte[] {1, 3, 'x'}, 0, 3);
         e.nasDevice(device);
+        e.virtualServer(virtualServer);
         position += 128;
         replica.onSessionMessage(position, now, buffer, 0, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
     }
@@ -388,6 +403,24 @@ class BatchBuilderTest {
             assertThat(s.closeCause()).isEqualTo(SessionSnapshot.CloseCause.NAS_RESTART);
             assertThat(s.nasDevice()).as("kept by the sink").isNull();
         });
+    }
+
+    @Test
+    void eventsAndSessionsNameTheirVirtualServer() {
+        BatchBuilder builder = new BatchBuilder("pg", true);
+        StateMachineReplica replica = replica(builder, 0);
+        command(replica, 1, AccountingStateMachine.STATUS_START, 0, 1_780_000_000L, 1_000, 7, "", "harbour");
+        command(replica, 2, AccountingStateMachine.STATUS_START, 0, 1_780_000_000L, 1_000, 7, "", "");
+        Batch batch = builder.take(1);
+        assertThat(batch.events()).extracting(ExportEvent::virtualServer).containsExactly("harbour", "default");
+        assertThat(session(batch, 1).virtualServer()).isEqualTo("harbour");
+        assertThat(session(batch, 2).virtualServer()).as("empty: default's").isEqualTo("default");
+
+        command(replica, 99, AccountingStateMachine.STATUS_ACCOUNTING_ON, 0, 1_780_000_100L, 100_000, 7, "", "harbour");
+        Batch closed = builder.take(1);
+        assertThat(closed.sessions())
+                .as("a closure without an event of its own does not know it: the sink keeps its value")
+                .allSatisfy(s -> assertThat(s.virtualServer()).isNull());
     }
 
     @Test

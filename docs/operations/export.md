@@ -37,7 +37,8 @@ put the plug-in and its driver into `export.plugins.dir` (`/opt/radiusward/plugi
 - **Sessions:** `accounting_session` holds open and closed sessions; `close_cause` 1 Stop, 2 NAS restart, 3 idle
   timeout (lost Stop; `stopped_at` is then the last event). Closed sessions are kept forever unless
   `sessions.retention` is set (e.g. `400d`). `nas_id` is the NAS entry, `nas_device` the device behind it when the
-  entry sets `identity`; `acct_multi_session_id` links the sessions of one client across access points or links
+  entry sets `identity`, `virtual_server` the [virtual server](../configuration.md#virtual-servers-server) its requests
+  arrived on (`default` for rows from before virtual servers); `acct_multi_session_id` links the sessions of one client across access points or links
   (roaming, multilink), indexed:
   `SELECT * FROM accounting_session WHERE acct_multi_session_id = $1 ORDER BY started_at`.
 - **History** (`mode=sessions+events`): `accounting_event`, daily partitions by commit day, dropped after

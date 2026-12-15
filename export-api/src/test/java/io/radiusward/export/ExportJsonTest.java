@@ -69,6 +69,85 @@ class ExportJsonTest {
                 .doesNotContain("\n");
     }
 
+    /** ADR 0074, V4b: another virtual server's records name it; default's and unknown ones read as before. */
+    @Test
+    void aVirtualServersRecordsNameIt() {
+        ExportEvent e = new ExportEvent(
+                EVENT,
+                1,
+                0,
+                3,
+                1,
+                SESSION,
+                "s-1",
+                1,
+                ExportEvent.EventOutcome.APPLIED,
+                null,
+                null,
+                0,
+                0,
+                section(),
+                null,
+                "harbour");
+        assertThat(ExportJson.event(e, ATTRIBUTES))
+                .contains(",\"nas_device\":null,\"virtual_server\":\"harbour\"," + "\"server_id\":1");
+        ExportEvent onDefault = new ExportEvent(
+                EVENT,
+                1,
+                0,
+                3,
+                1,
+                SESSION,
+                "s-1",
+                1,
+                ExportEvent.EventOutcome.APPLIED,
+                null,
+                null,
+                0,
+                0,
+                section(),
+                null,
+                "default");
+        assertThat(ExportJson.event(onDefault, ATTRIBUTES)).doesNotContain("virtual_server");
+        SessionSnapshot s = new SessionSnapshot(
+                SESSION,
+                1,
+                3,
+                "s-1",
+                SessionSnapshot.State.ACTIVE,
+                SessionSnapshot.CloseCause.NONE,
+                1,
+                null,
+                0,
+                0,
+                0,
+                null,
+                null,
+                section(),
+                null,
+                "harbour");
+        assertThat(ExportJson.session(s, ATTRIBUTES))
+                .contains(",\"nas_device\":null,\"virtual_server\":\"harbour\"," + "\"acct_session_id\":\"s-1\"");
+        SessionSnapshot unknown = new SessionSnapshot(
+                SESSION,
+                2,
+                3,
+                null,
+                SessionSnapshot.State.STOPPED,
+                SessionSnapshot.CloseCause.IDLE_TIMEOUT,
+                1,
+                null,
+                0,
+                0,
+                0,
+                null,
+                0L,
+                null,
+                null,
+                null);
+        assertThat(ExportJson.session(unknown, ATTRIBUTES)).doesNotContain("virtual_server");
+    }
+
     @Test
     void aNasWideEventWithoutOptionalValues() {
         ExportEvent e = new ExportEvent(

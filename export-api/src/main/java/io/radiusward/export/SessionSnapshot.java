@@ -24,6 +24,8 @@ import java.util.UUID;
  *     instead, since the replicated state keeps only that
  * @param nasDevice the device behind the NAS entry (ADR 0019), {@code null} when not known to this change: a sink
  *     keeps its stored value then
+ * @param virtualServer the virtual server the session's requests arrived on (ADR 0074), {@code null} when not known
+ *     to this change (a closure without an event of its own): a sink keeps its stored value then
  */
 public record SessionSnapshot(
         UUID sessionKey,
@@ -40,7 +42,44 @@ public record SessionSnapshot(
         Long startedAt,
         Long stoppedAt,
         byte[] rawAttributes,
-        String nasDevice) {
+        String nasDevice,
+        String virtualServer) {
+
+    /** A snapshot of {@code default}'s session, or of one whose virtual server this change does not know. */
+    public SessionSnapshot(
+            UUID sessionKey,
+            long projectionVersion,
+            int nasId,
+            String acctSessionId,
+            State state,
+            CloseCause closeCause,
+            int statusType,
+            Long sessionTime,
+            long inputOctets,
+            long outputOctets,
+            long lastReceivedAt,
+            Long startedAt,
+            Long stoppedAt,
+            byte[] rawAttributes,
+            String nasDevice) {
+        this(
+                sessionKey,
+                projectionVersion,
+                nasId,
+                acctSessionId,
+                state,
+                closeCause,
+                statusType,
+                sessionTime,
+                inputOctets,
+                outputOctets,
+                lastReceivedAt,
+                startedAt,
+                stoppedAt,
+                rawAttributes,
+                nasDevice,
+                null);
+    }
 
     /** A snapshot without a device identity. */
     public SessionSnapshot(

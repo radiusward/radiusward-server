@@ -62,7 +62,8 @@ class UdpAgentTest {
             boolean deviceUnknown,
             int idleTimeoutMinutes,
             long userKey,
-            long deviceKey) {}
+            long deviceKey,
+            String virtualServer) {}
 
     private final long[] clock = {1_000_000_000L};
     private final ServerStats stats = new ServerStats();
@@ -170,7 +171,8 @@ class UdpAgentTest {
                     d.flags().deviceUnknown(),
                     d.idleTimeoutMinutes(),
                     d.userKey(),
-                    d.deviceKey()));
+                    d.deviceKey(),
+                    d.virtualServer())); // read after nasDevice, as the fields are written
         });
         return commands;
     }
@@ -799,6 +801,10 @@ class UdpAgentTest {
         send(fixture("cisco", "stop"));
         Command onDefault = commands().get(0);
         assertThat(onDefault.nasId()).as("default's entry on default's port").isEqualTo(1001);
+        assertThat(onHarbour.get(0).virtualServer())
+                .as("its records name it (V4b)")
+                .isEqualTo("harbour");
+        assertThat(onDefault.virtualServer()).as("default's: empty").isEmpty();
         assertThat(onHarbour.get(0).userKey())
                 .as("the same user name is another user on harbour (V3)")
                 .isNotEqualTo(onDefault.userKey())

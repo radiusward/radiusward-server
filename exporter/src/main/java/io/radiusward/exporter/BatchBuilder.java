@@ -133,6 +133,9 @@ public final class BatchBuilder implements StateMachineReplica.OutcomeListener, 
         int nasId = v3 ? c.nasClientId() : c.nasId();
         String device = v3 ? c.nasDevice() : "";
         String nasDevice = device.isEmpty() ? null : device;
+        // protocol v10 (ADR 0074, V4b): the virtual server, read after nasDevice; empty or older: default
+        String named = c.actingVersion() >= 10 ? c.virtualServer() : "";
+        String virtualServer = named.isEmpty() ? "default" : named;
         Long sessionTime = c.flags().sessionTimePresent() ? c.sessionTime() : null;
         if (keepEvents) {
             events.add(new ExportEvent(
@@ -154,7 +157,8 @@ public final class BatchBuilder implements StateMachineReplica.OutcomeListener, 
                     c.inputOctets(),
                     c.outputOctets(),
                     raw,
-                    nasDevice));
+                    nasDevice,
+                    virtualServer));
         }
         if (sessionKey == null || (outcome != Outcomes.APPLIED && outcome != Outcomes.MERGED)) {
             return; // stale events do not change the session; NAS-wide events close sessions via the listener
@@ -181,7 +185,8 @@ public final class BatchBuilder implements StateMachineReplica.OutcomeListener, 
                     c.flags().eventTimestampPresent() ? eventTime : null,
                     null,
                     raw,
-                    nasDevice));
+                    nasDevice,
+                    virtualServer));
             return;
         }
         boolean stop = statusType == AccountingStateMachine.STATUS_STOP;
@@ -208,7 +213,8 @@ public final class BatchBuilder implements StateMachineReplica.OutcomeListener, 
                 startedAt,
                 stop ? timestamp : null,
                 raw,
-                nasDevice));
+                nasDevice,
+                virtualServer));
     }
 
     /**
@@ -233,7 +239,8 @@ public final class BatchBuilder implements StateMachineReplica.OutcomeListener, 
                     previous.startedAt(),
                     s.stoppedAt(),
                     s.rawAttributes(),
-                    s.nasDevice());
+                    s.nasDevice(),
+                    s.virtualServer());
         }
         sessions.put(s.sessionKey(), s);
     }
