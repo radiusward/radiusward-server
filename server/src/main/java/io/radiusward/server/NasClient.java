@@ -34,7 +34,103 @@ public record NasClient(
         Identity[] identity,
         int idleTimeoutMinutes,
         MessageAuthenticatorPolicy accessMessageAuthenticator,
-        byte[] network6) {
+        byte[] network6,
+        PreviousSecret previous) {
+
+    /** An entry without a previous secret. */
+    public NasClient(
+            String name,
+            int id,
+            int network,
+            int prefixLength,
+            byte[] secret,
+            String vendor,
+            MessageAuthenticatorPolicy messageAuthenticator,
+            Identity[] identity,
+            int idleTimeoutMinutes,
+            MessageAuthenticatorPolicy accessMessageAuthenticator,
+            byte[] network6) {
+        this(
+                name,
+                id,
+                network,
+                prefixLength,
+                secret,
+                vendor,
+                messageAuthenticator,
+                identity,
+                idleTimeoutMinutes,
+                accessMessageAuthenticator,
+                network6,
+                null);
+    }
+
+    /**
+     * The secret an entry had before a rotation (ADR 0074, V2c), accepted until {@code untilMillis} while its devices
+     * are moved to the new one: {@code entry} is the same entry with that secret, which a request that verifies with
+     * it continues with, so its reply is signed and its password decrypted with the secret it was sent with. The
+     * counters say how many requests came with each secret since the entry was loaded.
+     */
+    public static final class PreviousSecret {
+        private final long untilMillis;
+        private final NasClient entry;
+        private final java.util.concurrent.atomic.AtomicLong withPrevious =
+                new java.util.concurrent.atomic.AtomicLong();
+        private final java.util.concurrent.atomic.AtomicLong withCurrent = new java.util.concurrent.atomic.AtomicLong();
+
+        private PreviousSecret(long untilMillis, NasClient entry) {
+            this.untilMillis = untilMillis;
+            this.entry = entry;
+        }
+
+        public long untilMillis() {
+            return untilMillis;
+        }
+
+        /** Whether it is still accepted at {@code nowMillis}. */
+        public boolean accepted(long nowMillis) {
+            return nowMillis < untilMillis;
+        }
+
+        /** The entry with the previous secret. */
+        NasClient entry() {
+            return entry;
+        }
+
+        public long withPrevious() {
+            return withPrevious.get();
+        }
+
+        public long withCurrent() {
+            return withCurrent.get();
+        }
+
+        void countPrevious() {
+            withPrevious.incrementAndGet();
+        }
+
+        void countCurrent() {
+            withCurrent.incrementAndGet();
+        }
+    }
+
+    /** The same entry, also accepting {@code previousSecret} until {@code untilMillis}. */
+    public NasClient withPrevious(byte[] previousSecret, long untilMillis) {
+        NasClient old = withSecret(previousSecret);
+        return new NasClient(
+                name,
+                id,
+                network,
+                prefixLength,
+                secret,
+                vendor,
+                messageAuthenticator,
+                identity,
+                idleTimeoutMinutes,
+                accessMessageAuthenticator,
+                network6,
+                new PreviousSecret(untilMillis, old));
+    }
 
     /** Whether it is an IPv6 entry: {@link #network6()} and a prefix length up to 128 (ADR 0047). */
     public boolean ipv6() {

@@ -355,7 +355,8 @@ final class AuthAgent implements Agent, Proxy.Replies {
             stats.increment(AuthStats.Counter.UNKNOWN_NAS);
             return;
         }
-        if (!verified(verifier.access(packet, nas))) {
+        nas = verifier.verify(RequestVerifier.ACCESS, packet, nas); // its previous secret too (V2c)
+        if (!verified(verifier.verdict())) {
             return;
         }
 
@@ -428,7 +429,8 @@ final class AuthAgent implements Agent, Proxy.Replies {
             stats.increment(AuthStats.Counter.UNKNOWN_NAS);
             return;
         }
-        if (!verified(verifier.statusServer(packet, nas))) {
+        nas = verifier.verify(RequestVerifier.STATUS_SERVER, packet, nas);
+        if (!verified(verifier.verdict())) {
             return;
         }
         stats.increment(AuthStats.Counter.STATUS_SERVER);

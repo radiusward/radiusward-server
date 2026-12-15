@@ -79,6 +79,52 @@ final class RequestVerifier {
         return OK;
     }
 
+    /** What {@link #verify} checks. */
+    static final int ACCOUNTING = 0;
+
+    static final int ACCESS = 1;
+    static final int STATUS_SERVER = 2;
+
+    private int verdict;
+
+    /**
+     * Checks a request of {@code kind} against {@code nas}; when that fails and the entry's previous secret is still
+     * accepted (ADR 0074, V2c), against the entry with the previous secret. Returns the entry the request goes on
+     * with, its previous-secret twin included, so the reply is signed with the secret the request came with; the
+     * verdict is {@link #verdict()}. Counts which secret the request came with. Allocation-free.
+     */
+    NasClient verify(int kind, RadiusPacket packet, NasClient nas) {
+        int v = check(kind, packet, nas);
+        NasClient.PreviousSecret previous = nas.previous();
+        if (previous != null) {
+            if (status(v) == OK) {
+                previous.countCurrent();
+            } else if (previous.accepted(System.currentTimeMillis())) {
+                int old = check(kind, packet, previous.entry());
+                if (status(old) == OK) {
+                    previous.countPrevious();
+                    this.verdict = old;
+                    return previous.entry();
+                }
+            }
+        }
+        this.verdict = v;
+        return nas;
+    }
+
+    /** The verdict of the last {@link #verify}. */
+    int verdict() {
+        return verdict;
+    }
+
+    private int check(int kind, RadiusPacket packet, NasClient nas) {
+        return switch (kind) {
+            case ACCOUNTING -> accounting(packet, nas);
+            case ACCESS -> access(packet, nas);
+            default -> statusServer(packet, nas);
+        };
+    }
+
     /** A Status-Server: a valid Message-Authenticator, whatever the entry's policy (RFC 5997 §3). */
     int statusServer(RadiusPacket packet, NasClient nas) {
         if (!packet.hasMessageAuthenticator()) {

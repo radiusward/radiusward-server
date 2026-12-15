@@ -600,7 +600,26 @@ client setting except those the sink manages, e.g. `kafka.security.protocol`, `k
 | `nas.<name>.access.message-authenticator` | `required` | Message-Authenticator on Access-Requests: `required` \| `optional` \| `off` (BlastRADIUS, CVE-2024-3596; always required with EAP) |
 | `nas.<name>.idle.timeout` | cluster's `service.idle.timeout` | close a session of this NAS without an event for this long (lost Stop): about 3 × the NAS's interim interval, e.g. `15m` for 5-minute interims. Whole minutes, 1m–65535m; the latest event of a session sets it |
 | `nas.<name>.identity` | `source-ip` | devices behind this entry (NAT, cloud Wi-Fi): `nas-identifier`, `called-station-id`, `nas-ip-address`, or a list (first present wins); required for `0.0.0.0/0`. Must be identical on every RADIUS server |
+| `nas.<name>.secret.previous` / `nas.<name>.secret.previous.until` | — | the secret before a [rotation](#rotating-a-shared-secret) and the time until which it is still accepted (ISO-8601, `2026-12-16T10:40:00Z`); both or neither |
 | `nas.<name>.virtual-server` | `default` | the [virtual server](#virtual-servers-server) the entry belongs to: it is found only among that virtual server's entries, on its ports |
+
+### Rotating a shared secret
+
+A new secret for an entry with many devices (a catch-all behind NAT, a fleet of switches) would cut off every device
+not yet changed. Keep the old one for an overlap instead ([ADR 0074](adr/0074-virtual-servers.md), V2c):
+
+```properties
+nas.lobby-aps.secret                = ${env:LOBBY_SECRET}            # the new one
+nas.lobby-aps.secret.previous       = ${env:LOBBY_SECRET_PREVIOUS}   # the old one, until:
+nas.lobby-aps.secret.previous.until = 2026-12-16T10:40:00Z
+```
+
+Reload (`POST /reload` or SIGHUP). Until that time a request that fails with the new secret is checked with the old
+one; if it verifies, it is decided and answered with the secret it came with (its PAP password decrypted, its reply
+signed). After that time only the new secret works; remove the two keys at the next change. `/state` (`rotations`)
+and `radiusward_server_rotation_requests_total{nas, secret}` count the requests with each secret since the reload,
+so you see when the last device moved. An Access-Request can only be told apart by its Message-Authenticator, which
+is required by default (`access.message-authenticator`); without one it is checked with the new secret.
 
 **Devices behind NAT** ([ADR 0019](adr/0019-nas-device-identity.md)). When many access points reach the RADIUS servers
 through one address, set `identity` so their sessions stay apart and an Accounting-On stops only the rebooted

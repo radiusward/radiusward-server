@@ -240,8 +240,9 @@ final class UdpAgent implements Agent {
             stats.increment(Counter.UNKNOWN_NAS);
             return;
         }
+        nas = verifier.verify(RequestVerifier.ACCOUNTING, packet, nas); // its previous secret too (V2c)
+        int verdict = verifier.verdict();
         byte[] secret = nas.secret();
-        int verdict = verifier.accounting(packet, nas);
         switch (RequestVerifier.status(verdict)) {
             case RequestVerifier.OK -> {}
             case RequestVerifier.AUTHENTICATOR_FAILED -> {
@@ -568,7 +569,8 @@ final class UdpAgent implements Agent {
             stats.increment(Counter.UNKNOWN_NAS);
             return;
         }
-        if (verifier.statusServer(packet, nas) != RequestVerifier.OK || !stats.connected()) {
+        nas = verifier.verify(RequestVerifier.STATUS_SERVER, packet, nas);
+        if (verifier.verdict() != RequestVerifier.OK || !stats.connected()) {
             stats.increment(Counter.STATUS_SERVER_IGNORED);
             return;
         }
