@@ -51,7 +51,11 @@ never lets one network's secret protect another's data.
   - The connection is opened by the first request or probe, and again after a failure. Requests written before the
     handshake finishes wait for it.
   - A request is written once (RFC 6613 §2.6.1: no retransmission on a connection) and waits as long as all tries
-    over UDP would.
+    over UDP would. When the connection closes while requests wait on it (often the home server's idle timeout
+    racing a request written just before the close was noticed), each of them is sent once more on a new
+    connection: the rule forbids resending on the same connection, not on a new one, and otherwise the request
+    would be lost and the NAS left waiting for the whole timeout. At most once per request, so a home server that
+    keeps closing connections cannot make the proxy loop. Also for RADIUS over TCP (ADR 0055).
   - Status-Server goes over the connection as well.
 - **Accounting** (milestone 5): the RADIUS server commits it in the cluster as always. A `radius` export sink
   (`sink.<name>.type = radius`, in the members) forwards the events of its `realms` to its `servers`.
