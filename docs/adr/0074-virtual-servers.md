@@ -1,6 +1,6 @@
 # ADR 0074: Virtual RADIUS servers, split by ports
 
-Status: Accepted (2026-12-15); V1, V2a and V2b done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
+Status: Accepted (2026-12-15); V1 and V2 done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
 ADR 0023 (Simultaneous-Use), ADR 0058 (authentication log) and ADR 0005 (state versions). Plan: V1–V6 below.
 
 ## Context
@@ -119,8 +119,10 @@ must also live somewhere other than the properties file, written through an API 
   (stores in order and methods, EAP with its certificate and trusted CAs, TOTP, rules, counters, pools, CUI, the
   reject delay): its own when it has any, else `default`'s, never a mix; one handler per virtual server, the workers
   pick the one of the port the request reached. **V2b**: proxy realms and home servers: `virtual-server.<name>.proxy.*`, `.realm.*`, `.pool.*`, `.home.*`, its own
-  together or `default`'s, one proxy per virtual server in the auth agent, home server names unique across them. **V2c**: the catch-all's
-  previous secret with its overlap.
+  together or `default`'s, one proxy per virtual server in the auth agent, home server names unique across them. **V2c**: a previous secret with its overlap, for any NAS entry
+  (`nas.<name>.secret.previous`, `.until`): a request that fails with the current secret is checked with the
+  previous one until then, and goes on with an entry carrying that secret, so its reply is signed with it; requests
+  per secret counted.
 - **V3** — the cluster's sessions, Simultaneous-Use and counters keyed by virtual server (new state version).
 - **V4** — `virtual_server` in the authentication log, the sinks and traces; API tokens scoped to a virtual server.
 - **V5** — RadSec, DTLS, TCP and TACACS+ ports per virtual server; ports opened and closed without a restart and

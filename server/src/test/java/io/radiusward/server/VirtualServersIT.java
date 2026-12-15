@@ -378,4 +378,63 @@ class VirtualServersIT {
             hotel.close();
         }
     }
+
+    /** V2c: during a rotation both secrets log in, each answered with its own; after the end only the new one. */
+    @Test
+    void aRotatedSecretKeepsWorkingUntilItsEnd() throws Exception {
+        Path users = Files.writeString(dir.resolve("users"), "nemo    Cleartext-Password := \"arctangent\"\n");
+        byte[] old = AuthAgentTest.SECRET;
+        byte[] fresh = "the-new-secret".getBytes(StandardCharsets.US_ASCII);
+        Map<String, String> settings = new HashMap<>(Map.ofEntries(
+                Map.entry("server.id", "1"),
+                Map.entry("server.listen.host", "127.0.0.1"),
+                Map.entry("server.listen.port", "0"),
+                Map.entry("server.aeron.dir", dir.resolve("aeron").toString()),
+                Map.entry("cluster.members", "localhost"),
+                Map.entry("cluster.base.port", Integer.toString(io.radiusward.testing.Ports.freePortBase(1))),
+                Map.entry("server.auth.enabled", "true"),
+                Map.entry("server.auth.port", "0"),
+                Map.entry("auth.stores", "local"),
+                Map.entry("auth.store.local.type", "file"),
+                Map.entry("auth.store.local.path", users.toString()),
+                Map.entry("auth.plugins.dir", dir.resolve("no-plugins").toString()),
+                Map.entry("auth.reject.delay", "0s"),
+                Map.entry("nas.local.address", "127.0.0.1"),
+                Map.entry("nas.local.secret", "the-new-secret"),
+                Map.entry("nas.local.secret.previous", new String(old, StandardCharsets.US_ASCII)),
+                Map.entry(
+                        "nas.local.secret.previous.until",
+                        java.time.Instant.now().plusSeconds(3600).toString())));
+        Config config = Config.of(settings);
+        try (RadiusServer radius = RadiusServer.fromConfig(config, NasRegistry.from(config), AuthPlugins.NONE)) {
+            int port = radius.authPort();
+            byte[] withOld = AuthAgentTest.accessRequest(1, "nemo", "arctangent", old);
+            AuthAgentTest.assertSignedReplyTo(exchange(withOld, port).packet(), withOld, RadiusCode.ACCESS_ACCEPT, old);
+            byte[] withNew = AuthAgentTest.accessRequest(2, "nemo", "arctangent", fresh);
+            AuthAgentTest.assertSignedReplyTo(
+                    exchange(withNew, port).packet(), withNew, RadiusCode.ACCESS_ACCEPT, fresh);
+            assertThat(exchange(
+                            AuthAgentTest.accessRequest(
+                                    3, "nemo", "arctangent", "neither".getBytes(StandardCharsets.US_ASCII)),
+                            port))
+                    .isNull();
+            assertThat(radius.stateJson())
+                    .contains("\"rotations\":{\"local\":{\"previousUntil\":")
+                    .contains("\"previousAccepted\":true,\"withPrevious\":1,\"withCurrent\":1");
+            assertThat(radius.metrics())
+                    .contains(
+                            "radiusward_server_rotation_requests_total{server=\"1\",nas=\"local\",secret=\"previous\"} 1");
+
+            Map<String, String> ended = new HashMap<>(settings);
+            ended.put(
+                    "nas.local.secret.previous.until",
+                    java.time.Instant.now().minusSeconds(1).toString());
+            radius.reload(Config.of(ended));
+            assertThat(exchange(AuthAgentTest.accessRequest(4, "nemo", "arctangent", old), port))
+                    .as("the overlap is over: the old secret is refused")
+                    .isNull();
+            byte[] after = AuthAgentTest.accessRequest(5, "nemo", "arctangent", fresh);
+            AuthAgentTest.assertSignedReplyTo(exchange(after, port).packet(), after, RadiusCode.ACCESS_ACCEPT, fresh);
+        }
+    }
 }

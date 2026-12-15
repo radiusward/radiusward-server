@@ -804,4 +804,42 @@ class UdpAgentTest {
         assertThat(counters.accounting(0)).isEqualTo(1);
         assertThat(counters.unknownNas(1)).isZero();
     }
+
+    /** An entry whose secret was rotated: the fixtures' secret is now its previous one, accepted until {@code until}. */
+    static NasRegistry rotatedRegistry(long untilMillis) {
+        return NasRegistry.of(List.of(NasClient.builder("local", 1001)
+                .network(0x7F000001, 32)
+                .secret("the-new-secret".getBytes(java.nio.charset.StandardCharsets.US_ASCII))
+                .messageAuthenticator(NasClient.MessageAuthenticatorPolicy.OPTIONAL)
+                .build()
+                .withPrevious(SECRET, untilMillis)));
+    }
+
+    @Test
+    void aPreviousSecretIsAcceptedUntilItsEndAndTheAnswerIsSignedWithIt() throws Exception {
+        NasRegistry registry = rotatedRegistry(System.currentTimeMillis() + 60_000);
+        start(config(Duration.ZERO, 1024), registry);
+        byte[] start = fixture("cisco", "start");
+        send(start);
+        List<Command> commands = commands();
+        assertThat(commands)
+                .as("signed with the previous secret, still accepted")
+                .hasSize(1);
+        commit(commands.get(0).correlationId(), Outcome.APPLIED);
+        byte[] response = receive();
+        assertThat(verifiesAgainst(response, start))
+                .as("answered with the secret it came with")
+                .isTrue();
+        NasClient.PreviousSecret previous = registry.clients().iterator().next().previous();
+        assertThat(previous.withPrevious()).isEqualTo(1);
+        assertThat(previous.withCurrent()).isZero();
+    }
+
+    @Test
+    void afterItsEndThePreviousSecretIsRefused() throws Exception {
+        start(config(Duration.ZERO, 1024), rotatedRegistry(System.currentTimeMillis() - 1));
+        send(fixture("cisco", "start"));
+        assertThat(commands()).isEmpty();
+        assertThat(stats.get(ServerStats.Counter.AUTHENTICATOR_FAILED)).isEqualTo(1);
+    }
 }

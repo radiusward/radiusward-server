@@ -66,6 +66,12 @@ class ServerAllocationIT {
         measure(NasRegistry.configured(settings), false, VirtualServers.from(settings, "127.0.0.1", 0, -1));
     }
 
+    /** Packets that come with a NAS entry's previous secret (ADR 0074, V2c): the second check stays allocation-free. */
+    @Test
+    void aPreviousSecretDoesNotAllocate() throws Exception {
+        measure(UdpAgentTest.rotatedRegistry(System.currentTimeMillis() + 3_600_000), false);
+    }
+
     private static void measure(NasRegistry registry, boolean devices) throws Exception {
         measure(registry, devices, null);
     }

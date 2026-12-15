@@ -65,7 +65,7 @@ final class NasConfig {
                         + " devices behind it must be told apart: set " + prefix + "identity (e.g. nas-identifier,"
                         + " called-station-id)");
             }
-            clients.add(new NasClient(
+            NasClient client = new NasClient(
                     name,
                     id,
                     network,
@@ -79,7 +79,8 @@ final class NasConfig {
                             prefix + "access.message-authenticator",
                             NasClient.MessageAuthenticatorPolicy.class,
                             NasClient.MessageAuthenticatorPolicy.REQUIRED),
-                    network6));
+                    network6);
+            clients.add(previousSecret(config, prefix, client));
         }
         return clients;
     }
@@ -115,6 +116,40 @@ final class NasConfig {
             of.put(c.name(), index);
         }
         return of;
+    }
+
+    /**
+     * {@code secret.previous} and {@code secret.previous.until} (ADR 0074, V2c): the secret before a rotation,
+     * accepted until that time (ISO-8601, e.g. {@code 2026-12-16T10:40:00Z}) while the devices are moved to the new
+     * one. Both or neither; never the current secret again.
+     */
+    static NasClient previousSecret(Config config, String prefix, NasClient client) {
+        boolean previous = config.has(prefix + "secret.previous");
+        boolean until = config.has(prefix + "secret.previous.until");
+        if (!previous && !until) {
+            return client;
+        }
+        if (!previous || !until) {
+            throw new ConfigException(prefix + (previous ? "secret.previous.until" : "secret.previous")
+                    + ": required with " + prefix + (previous ? "secret.previous" : "secret.previous.until")
+                    + ": the previous secret is accepted until a set time");
+        }
+        byte[] old = config.string(prefix + "secret.previous").getBytes(StandardCharsets.UTF_8);
+        if (old.length == 0 || java.util.Arrays.equals(old, client.secret())) {
+            throw new ConfigException(
+                    prefix + "secret.previous: the secret before the rotation, not empty and not" + " the current one");
+        }
+        java.time.Instant end;
+        try {
+            end = java.time.Instant.parse(
+                    config.string(prefix + "secret.previous.until").trim());
+        } catch (java.time.format.DateTimeParseException e) {
+            throw new ConfigException(
+                    prefix + "secret.previous.until: a time such as 2026-12-16T10:40:00Z, got "
+                            + config.string(prefix + "secret.previous.until"),
+                    e);
+        }
+        return client.withPrevious(old, end.toEpochMilli());
     }
 
     /** An entry without an address, known by the {@code identity} of its {@code transport} certificate. */

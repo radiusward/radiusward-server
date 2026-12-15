@@ -626,10 +626,45 @@ public final class RadiusServer implements AutoCloseable {
                     .end();
         }
         json.end();
+        json.object("rotations"); // NAS entries accepting their previous secret (ADR 0074, V2c)
+        long nowMillis = System.currentTimeMillis();
+        for (NasClient c : registry.clients()) {
+            NasClient.PreviousSecret p = c.previous();
+            if (p != null) {
+                json.object(c.name())
+                        .field(
+                                "previousUntil",
+                                java.time.Instant.ofEpochMilli(p.untilMillis()).toString())
+                        .field("previousAccepted", p.accepted(nowMillis))
+                        .field("withPrevious", p.withPrevious())
+                        .field("withCurrent", p.withCurrent())
+                        .end();
+            }
+        }
+        json.end();
         return json.object("log")
                 .field("dropped", NonBlockingQueueFullPolicy.dropped())
                 .end()
                 .finish();
+    }
+
+    /** Requests by the secret they came with, for NAS entries in a rotation only (ADR 0074, V2c). */
+    private void writeRotations(PrometheusWriter w, String id) {
+        boolean any = false;
+        for (NasClient c : registry.clients()) {
+            NasClient.PreviousSecret p = c.previous();
+            if (p == null) {
+                continue;
+            }
+            if (!any) {
+                w.counter(
+                        "radiusward_server_rotation_requests_total",
+                        "Requests of NAS entries that accept a previous secret, by the secret they came with");
+                any = true;
+            }
+            w.sample(p.withPrevious(), "server", id, "nas", c.name(), "secret", "previous");
+            w.sample(p.withCurrent(), "server", id, "nas", c.name(), "secret", "current");
+        }
     }
 
     /** Requests per virtual server and socket (ADR 0074), {@code default} included. */
@@ -761,6 +796,7 @@ public final class RadiusServer implements AutoCloseable {
         }
         writeCertificateExpiry(w, id);
         writeVirtualServers(w, id);
+        writeRotations(w, id);
         if (radsecAgent != null) {
             radsecAgent.writeMetrics(w, id);
         }

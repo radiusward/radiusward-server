@@ -101,10 +101,21 @@ final class VirtualServersApi implements HttpHandler {
             if (server.registry().virtualServerOf(c) != v.index()) {
                 continue;
             }
-            json.append(first ? "" : ",")
-                    .append("{\"name\":")
-                    .append(HttpJson.quote(c.name()))
-                    .append('}');
+            json.append(first ? "" : ",").append("{\"name\":").append(HttpJson.quote(c.name()));
+            NasClient.PreviousSecret p = c.previous();
+            if (p != null) { // a rotation: until when the old secret works, and who still uses it (V2c)
+                json.append(",\"previousSecret\":{\"until\":")
+                        .append(HttpJson.quote(
+                                java.time.Instant.ofEpochMilli(p.untilMillis()).toString()))
+                        .append(",\"accepted\":")
+                        .append(p.accepted(System.currentTimeMillis()))
+                        .append(",\"withPrevious\":")
+                        .append(p.withPrevious())
+                        .append(",\"withCurrent\":")
+                        .append(p.withCurrent())
+                        .append('}');
+            }
+            json.append('}');
             first = false;
         }
         json.append("]}");

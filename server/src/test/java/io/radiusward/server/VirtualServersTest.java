@@ -229,4 +229,40 @@ class VirtualServersTest {
         assertThat(new VirtualServerHandlers(new AccessHandler[] {staff, staff}).any())
                 .isFalse();
     }
+
+    @Test
+    void aPreviousSecretNeedsItsEndAndIsNotTheCurrentOne() {
+        String[] base = {"nas.x.address", "10.0.0.1", "nas.x.secret", "new"};
+        java.util.function.Function<String[], Config> with = extra -> {
+            String[] all = java.util.Arrays.copyOf(base, base.length + extra.length);
+            System.arraycopy(extra, 0, all, base.length, extra.length);
+            return config(all);
+        };
+        assertThatThrownBy(() -> NasRegistry.configured(with.apply(new String[] {"nas.x.secret.previous", "old"})))
+                .hasMessageContaining("nas.x.secret.previous.until: required with nas.x.secret.previous");
+        assertThatThrownBy(() -> NasRegistry.configured(
+                        with.apply(new String[] {"nas.x.secret.previous.until", "2026-12-16T10:40:00Z"})))
+                .hasMessageContaining("nas.x.secret.previous: required with");
+        assertThatThrownBy(() -> NasRegistry.configured(with.apply(new String[] {
+                    "nas.x.secret.previous", "new", "nas.x.secret.previous.until", "2026-12-16T10:40:00Z"
+                })))
+                .hasMessageContaining("not the current one");
+        assertThatThrownBy(() -> NasRegistry.configured(with.apply(
+                        new String[] {"nas.x.secret.previous", "old", "nas.x.secret.previous.until", "tomorrow"})))
+                .hasMessageContaining("a time such as 2026-12-16T10:40:00Z");
+        NasClient x = NasRegistry.configured(with.apply(new String[] {
+                    "nas.x.secret.previous", "old", "nas.x.secret.previous.until", "2026-12-16T10:40:00Z"
+                }))
+                .clients()
+                .iterator()
+                .next();
+        assertThat(x.previous().untilMillis())
+                .isEqualTo(java.time.Instant.parse("2026-12-16T10:40:00Z").toEpochMilli());
+        assertThat(new String(x.previous().entry().secret(), java.nio.charset.StandardCharsets.UTF_8))
+                .isEqualTo("old");
+        assertThat(x.previous().entry().previous())
+                .as("the old entry has no previous of its own")
+                .isNull();
+        assertThat(x.previous().entry().id()).isEqualTo(x.id());
+    }
 }
