@@ -105,6 +105,13 @@ final class VirtualServersApi implements HttpHandler {
             port(json, "auth", server.authPort(v.name()), stats.access(v.index()));
             others(json, "auth", server.ports("auth"), v.index());
         }
+        if (v.radsecPort() >= 0) { // V5b: RadSec carries both kinds
+            stream(json, "radsec", "tls", server.streamPort(v.name(), "radsec"));
+        }
+        if (v.tcpAuthPort() >= 0) {
+            stream(json, "auth", "tcp", server.streamPort(v.name(), "tcp-auth"));
+            stream(json, "accounting", "tcp", server.streamPort(v.name(), "tcp-accounting"));
+        }
         RadiusServer.Authentication auth = server.authentication(v.index());
         json.append("],\"authentication\":{\"settings\":\"")
                 .append(auth.own() ? "own" : "default")
@@ -163,6 +170,19 @@ final class VirtualServersApi implements HttpHandler {
             }
             json.append('}');
         }
+    }
+
+    /** A RadSec or plain TCP listener (V5b); its requests are counted with the UDP socket of their kind. */
+    private static void stream(StringBuilder json, String socket, String transport, int port) {
+        json.append(",{\"socket\":\"")
+                .append(socket)
+                .append("\",\"transport\":\"")
+                .append(transport)
+                .append("\",\"port\":")
+                .append(port)
+                .append(",\"state\":\"")
+                .append(port >= 0 ? "listening" : "starting")
+                .append("\"}");
     }
 
     private static void port(StringBuilder json, String socket, int port, long requests) {

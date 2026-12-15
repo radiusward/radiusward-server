@@ -466,6 +466,17 @@ public final class RadiusServer implements AutoCloseable {
         VirtualServers.VirtualServer first = current.get(0);
         // ADR 0074, V5a: virtual servers come and go and move their ports with a reload; default's ports do not
         VirtualServers next = VirtualServers.from(raw, first.host(), first.accountingPort(), first.authPort(), current);
+        java.util.Set<String> names = new java.util.TreeSet<>();
+        current.all().forEach(v -> names.add(v.name()));
+        next.all().forEach(v -> names.add(v.name()));
+        for (String name : names) { // V5b: listeners change with their stream NAS entries, at a restart
+            VirtualServers.VirtualServer was = current.named(name);
+            VirtualServers.VirtualServer now = next.named(name);
+            if (!streamPorts(was).equals(streamPorts(now))) {
+                throw new io.radiusward.common.config.ConfigException("virtual-server." + name + ": RadSec and TCP"
+                        + " ports change with a restart, as RadSec and TCP NAS entries do; nothing was reloaded");
+            }
+        }
         for (VirtualServers.VirtualServer v : next.all()) {
             if (v.index() > 0 && current.byIndex(v.index()) == null && VirtualServerProxy.own(raw, v.name())) {
                 throw new io.radiusward.common.config.ConfigException("virtual-server." + v.name() + ".proxy: a new"
@@ -639,6 +650,13 @@ public final class RadiusServer implements AutoCloseable {
         }
     }
 
+    /** A virtual server's RadSec and TCP ports, the same for one without them and one that is not there. */
+    private static java.util.List<Integer> streamPorts(VirtualServers.VirtualServer v) {
+        return v == null || v.index() == 0
+                ? java.util.List.of(-1, -1, -1)
+                : java.util.List.of(v.radsecPort(), v.tcpAuthPort(), v.tcpAccountingPort());
+    }
+
     /** Closes the handlers a failed reload built for new virtual servers. */
     private void closeNew(AccessHandler[] built) {
         for (int i = 0; i < built.length; i++) {
@@ -742,6 +760,19 @@ public final class RadiusServer implements AutoCloseable {
                         .field("requests", virtualServerStats.access(v.index()));
                 otherPorts(json, authAgent.ports(), v.index());
                 json.end();
+            }
+            if (v.radsecPort() >= 0) { // V5b; default's are in the radsec block
+                json.object("radsec")
+                        .field("port", streamPort(v.name(), "radsec"))
+                        .field("state", "listening")
+                        .end();
+            }
+            if (v.tcpAuthPort() >= 0) {
+                json.object("tcp")
+                        .field("authPort", streamPort(v.name(), "tcp-auth"))
+                        .field("accountingPort", streamPort(v.name(), "tcp-accounting"))
+                        .field("state", "listening")
+                        .end();
             }
             json.field("authentication", authentication(v.index()).own() ? "own" : "default")
                     .field("proxy", proxying(v.index()).settings())
@@ -887,6 +918,26 @@ public final class RadiusServer implements AutoCloseable {
         }
         awaitBound(() -> authStats.bound());
         return authAgent.localPort(virtualServers.named(name).index());
+    }
+
+    /**
+     * Virtual server {@code name}'s RadSec ({@code radsec}) or plain TCP ({@code tcp-auth}, {@code tcp-accounting})
+     * port actually bound (V5b); -1 for none.
+     */
+    public int streamPort(String name, String listener) {
+        VirtualServers.VirtualServer v = virtualServers.named(name);
+        if (radsecAgent == null || v == null) {
+            return -1;
+        }
+        awaitBound(() -> radsecAgent.bound());
+        return radsecAgent.localPort(
+                v.index(),
+                switch (listener) {
+                    case "radsec" -> 0;
+                    case "tcp-auth" -> RadsecAgent.AUTH_PORT;
+                    case "tcp-accounting" -> RadsecAgent.ACCOUNTING_PORT;
+                    default -> throw new IllegalArgumentException(listener);
+                });
     }
 
     /** {@code /metrics}: every packet counter by result, pending requests, cache size, connection, JVM. */

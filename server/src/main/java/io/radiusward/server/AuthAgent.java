@@ -352,7 +352,8 @@ final class AuthAgent implements Agent, Proxy.Replies {
             stats.increment(AuthStats.Counter.MALFORMED);
             return;
         }
-        int virtualServer = radsecNas != null ? 0 : sockets.virtualServer(route);
+        int virtualServer =
+                radsecNas != null ? registry.virtualServerOf(radsecNas) : sockets.virtualServer(route); // V5b
         NasClient nas = radsecNas != null ? radsecNas : registry.lookup(virtualServer, from.getAddress());
         if (virtualServerStats != null) {
             virtualServerStats.access(virtualServer, nas == null);

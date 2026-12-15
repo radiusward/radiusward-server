@@ -199,6 +199,7 @@ final class ServerAssembly {
             if (link != null) {
                 radsecAgent = new RadsecAgent(
                         radsec, registry, link, radsecIndex, dtlsIndex, tcpIndex, auth.enabled(), System::nanoTime);
+                radsecAgent.virtualServers(virtualServers); // their RadSec and TCP listeners (V5b)
                 socketAgents.add(radsecAgent);
             }
             TacacsAgent tacacsAgent = null;

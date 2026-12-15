@@ -24,9 +24,10 @@ import java.util.regex.Pattern;
  * </pre>
  *
  * Index 0 is {@code default}; the others follow in name order at start, so every RADIUS server with the same
- * configuration numbers them alike. A virtual server has UDP ports only; its NAS entries are reached over UDP on its
- * ports, RadSec, DTLS, TCP and TACACS+ stay with {@code default}. A reload adds, removes and moves them (V5a): a kept
- * one keeps its index, a new one gets the next never given.
+ * configuration numbers them alike. A virtual server has UDP ports of its own; its NAS entries are reached over UDP on its
+ * ports, and over RadSec and plain TCP on its own listeners if it has them (V5b); DTLS and TACACS+ stay with
+ * {@code default}. A reload adds, removes and moves its UDP ports (V5a): a kept one keeps its index, a new one gets
+ * the next never given; its RadSec and TCP ports change with a restart, as stream NAS entries do.
  */
 public final class VirtualServers {
 
@@ -44,8 +45,31 @@ public final class VirtualServers {
      * @param index its number on this RADIUS server, 0 for {@code default}
      * @param accountingPort its UDP accounting port (0: any free one, for tests)
      * @param authPort its UDP authentication port, -1 when authentication is off
+     * @param radsecPort its RadSec (RADIUS over TLS) port, -1 for none (V5b); {@code default}'s is {@code radsec.port}
+     * @param tcpAuthPort its plain TCP authentication port, -1 for none (V5b); {@code default}'s is
+     *     {@code radius.tcp.auth.port}
+     * @param tcpAccountingPort its plain TCP accounting port, -1 for none
      */
-    public record VirtualServer(String name, int index, String host, int accountingPort, int authPort) {}
+    public record VirtualServer(
+            String name,
+            int index,
+            String host,
+            int accountingPort,
+            int authPort,
+            int radsecPort,
+            int tcpAuthPort,
+            int tcpAccountingPort) {
+
+        /** One on UDP ports only. */
+        public VirtualServer(String name, int index, String host, int accountingPort, int authPort) {
+            this(name, index, host, accountingPort, authPort, -1, -1, -1);
+        }
+
+        /** Whether it has RadSec or plain TCP listeners of its own. */
+        public boolean streams() {
+            return radsecPort >= 0 || tcpAuthPort >= 0;
+        }
+    }
 
     private final List<VirtualServer> all;
     /** {@code virtual-server.<name>.api.token} by name (V4c): what reaches that virtual server only. */
@@ -104,6 +128,16 @@ public final class VirtualServers {
         if (config.bool("radsec.dtls.enabled", false)) {
             use(used, host, config.port("radsec.dtls.port", 2083), "radsec.dtls.port");
         }
+        List<Taken> usedTcp = new ArrayList<>(); // the TCP listeners so far: RadSec and plain TCP share the space
+        boolean radsec = config.bool("radsec.enabled", false);
+        boolean tcp = config.bool("radius.tcp.enabled", false);
+        if (radsec) {
+            use(usedTcp, host, config.port("radsec.port", 2083), "radsec.port", "TCP");
+        }
+        if (tcp) {
+            use(usedTcp, host, config.port("radius.tcp.auth.port", 1812), "radius.tcp.auth.port", "TCP");
+            use(usedTcp, host, config.port("radius.tcp.acct.port", 1813), "radius.tcp.acct.port", "TCP");
+        }
         List<String> names = names(config);
         for (int i = 1; i < names.size(); i++) {
             String name = names.get(i);
@@ -125,7 +159,34 @@ public final class VirtualServers {
                 throw new ConfigException(
                         prefix + "auth.port: required while server.auth.enabled, a UDP port of its own");
             }
-            list.add(new VirtualServer(name, indexes.get(name), ownHost, accounting, auth));
+            int radsecPort = -1;
+            if (config.has(prefix + "radsec.port")) {
+                if (!radsec) {
+                    throw new ConfigException(
+                            prefix + "radsec.port: needs radsec.enabled (its certificates are" + " radsec.*)");
+                }
+                radsecPort = config.port(prefix + "radsec.port", 0);
+                use(usedTcp, ownHost, radsecPort, prefix + "radsec.port", "TCP");
+            }
+            int tcpAuth = -1;
+            int tcpAccounting = -1;
+            boolean hasTcpAuth = config.has(prefix + "tcp.auth.port");
+            if (hasTcpAuth || config.has(prefix + "tcp.accounting.port")) {
+                if (!tcp) {
+                    throw new ConfigException(prefix + (hasTcpAuth ? "tcp.auth.port" : "tcp.accounting.port")
+                            + ": needs radius.tcp.enabled");
+                }
+                if (!hasTcpAuth || !config.has(prefix + "tcp.accounting.port")) {
+                    throw new ConfigException(prefix + (hasTcpAuth ? "tcp.accounting.port" : "tcp.auth.port")
+                            + ": required with " + prefix + (hasTcpAuth ? "tcp.auth.port" : "tcp.accounting.port"));
+                }
+                tcpAuth = config.port(prefix + "tcp.auth.port", 0);
+                use(usedTcp, ownHost, tcpAuth, prefix + "tcp.auth.port", "TCP");
+                tcpAccounting = config.port(prefix + "tcp.accounting.port", 0);
+                use(usedTcp, ownHost, tcpAccounting, prefix + "tcp.accounting.port", "TCP");
+            }
+            list.add(new VirtualServer(
+                    name, indexes.get(name), ownHost, accounting, auth, radsecPort, tcpAuth, tcpAccounting));
         }
         java.util.Map<String, String> tokens = new java.util.LinkedHashMap<>();
         java.util.Map<String, String> holders = new java.util.HashMap<>();
@@ -206,12 +267,16 @@ public final class VirtualServers {
     private record Taken(String host, int port, String key) {}
 
     private static void use(List<Taken> used, String host, int port, String key) {
+        use(used, host, port, key, "UDP");
+    }
+
+    private static void use(List<Taken> used, String host, int port, String key, String protocol) {
         if (port == 0) {
             return; // any free port (tests): never the same twice
         }
         for (Taken t : used) {
             if (t.port() == port && (t.host().equals(host) || wildcard(t.host()) || wildcard(host))) {
-                throw new ConfigException(key + ": UDP port " + port + " is already taken by " + t.key());
+                throw new ConfigException(key + ": " + protocol + " port " + port + " is already taken by " + t.key());
             }
         }
         used.add(new Taken(host, port, key));

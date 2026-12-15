@@ -135,7 +135,7 @@ class VirtualServersTest {
     }
 
     @Test
-    void anEntryOfAnotherVirtualServerNamesAKnownOneAndUsesUdpOnly() {
+    void anEntryOfAnotherVirtualServerNamesAKnownOneAndUsesItsTransports() {
         List<String> v = List.of("virtual-server.h.accounting.port", "21813");
         assertThatThrownBy(() -> NasRegistry.configured(
                         config("nas.x.address", "10.0.0.1", "nas.x.secret", "s", "nas.x.virtual-server", "nope")))
@@ -151,7 +151,45 @@ class VirtualServersTest {
                         "h",
                         "nas.x.radsec",
                         "true")))
-                .hasMessageContaining("nas.x.radsec: an entry of h is reached over UDP only");
+                .hasMessageContaining("nas.x.radsec: h has no RadSec port");
+        assertThatThrownBy(() -> NasRegistry.configured(config(
+                        v.get(0),
+                        v.get(1),
+                        "nas.x.address",
+                        "10.0.0.1",
+                        "nas.x.secret",
+                        "s",
+                        "nas.x.virtual-server",
+                        "h",
+                        "nas.x.tcp",
+                        "true")))
+                .hasMessageContaining("nas.x.tcp: h has no TCP ports");
+        assertThatThrownBy(() -> NasRegistry.configured(config(
+                        v.get(0),
+                        v.get(1),
+                        "nas.x.address",
+                        "10.0.0.1",
+                        "nas.x.secret",
+                        "s",
+                        "nas.x.virtual-server",
+                        "h",
+                        "nas.x.dtls",
+                        "true")))
+                .hasMessageContaining("nas.x.dtls: an entry of h is reached over UDP, RadSec and TCP for now");
+        assertThat(NasRegistry.configured(config(
+                                v.get(0),
+                                v.get(1),
+                                "virtual-server.h.radsec.port",
+                                "22083",
+                                "nas.x.radsec",
+                                "true",
+                                "nas.x.radsec.identity",
+                                "ap.example",
+                                "nas.x.virtual-server",
+                                "h"))
+                        .clients())
+                .as("by its certificate alone on h's RadSec listener")
+                .hasSize(1);
         assertThatThrownBy(() -> NasRegistry.configured(config(
                         v.get(0),
                         v.get(1),
@@ -199,6 +237,77 @@ class VirtualServersTest {
         assertThat(h.has("auth.store.staff.type")).isFalse();
         assertThat(h.string("auth.log.dir")).as("the process's log").isEqualTo("/var/log/r");
         assertThat(VirtualServerAuth.of(c, "m")).isSameAs(c);
+    }
+
+    @Test
+    void radsecAndTcpPortsOfTheirOwnNeedTheTransportOnAndNeverATakenPort() {
+        Config both = config(
+                "radsec.enabled", "true",
+                "radius.tcp.enabled", "true",
+                "virtual-server.h.accounting.port", "21813",
+                "virtual-server.h.radsec.port", "22083",
+                "virtual-server.h.tcp.auth.port", "22812",
+                "virtual-server.h.tcp.accounting.port", "22813");
+        VirtualServers.VirtualServer h =
+                VirtualServers.from(both, "0.0.0.0", 1813, -1).named("h");
+        assertThat(h).isEqualTo(new VirtualServers.VirtualServer("h", 1, "0.0.0.0", 21813, -1, 22083, 22812, 22813));
+        assertThat(h.streams()).isTrue();
+        assertThat(VirtualServers.from(both, "0.0.0.0", 1813, -1).get(0).streams())
+                .as("default's are radsec.* and radius.tcp.*")
+                .isFalse();
+        refused(
+                config("virtual-server.h.accounting.port", "21813", "virtual-server.h.radsec.port", "22083"),
+                -1,
+                "virtual-server.h.radsec.port: needs radsec.enabled");
+        refused(
+                config("virtual-server.h.accounting.port", "21813", "virtual-server.h.tcp.auth.port", "22812"),
+                -1,
+                "virtual-server.h.tcp.auth.port: needs radius.tcp.enabled");
+        refused(
+                config(
+                        "radius.tcp.enabled",
+                        "true",
+                        "virtual-server.h.accounting.port",
+                        "21813",
+                        "virtual-server.h.tcp.accounting.port",
+                        "22813"),
+                -1,
+                "virtual-server.h.tcp.auth.port: required with virtual-server.h.tcp.accounting.port");
+        refused(
+                config(
+                        "radsec.enabled",
+                        "true",
+                        "virtual-server.h.accounting.port",
+                        "21813",
+                        "virtual-server.h.radsec.port",
+                        "2083"),
+                -1,
+                "virtual-server.h.radsec.port: TCP port 2083 is already taken by radsec.port");
+        refused(
+                config(
+                        "radsec.enabled",
+                        "true",
+                        "radius.tcp.enabled",
+                        "true",
+                        "virtual-server.h.accounting.port",
+                        "21813",
+                        "virtual-server.h.radsec.port",
+                        "22083",
+                        "virtual-server.h.tcp.auth.port",
+                        "22083",
+                        "virtual-server.h.tcp.accounting.port",
+                        "22813"),
+                -1,
+                "virtual-server.h.tcp.auth.port: TCP port 22083 is already taken by virtual-server.h.radsec.port");
+        assertThat(VirtualServers.from(
+                                config("radsec.enabled", "true", "virtual-server.h.accounting.port", "2083"),
+                                "0.0.0.0",
+                                1813,
+                                -1)
+                        .named("h")
+                        .accountingPort())
+                .as("UDP and TCP are apart: 2083/udp is free while RadSec has 2083/tcp")
+                .isEqualTo(2083);
     }
 
     @Test

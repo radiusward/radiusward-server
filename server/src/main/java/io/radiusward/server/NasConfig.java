@@ -103,14 +103,24 @@ final class NasConfig {
             }
             int index = found;
             if (index > 0) {
-                if (c.certificateOnly()) {
-                    throw new ConfigException(prefix + "virtual-server: an entry of " + vs + " needs an address: it is"
-                            + " reached over UDP on " + vs + "'s ports");
+                String own = "virtual-server." + vs + ".";
+                boolean radsec = config.has(own + "radsec.port");
+                if (c.certificateOnly() && !(radsec && config.bool(prefix + "radsec", false))) {
+                    throw new ConfigException(prefix + "virtual-server: an entry of " + vs + " needs an address, or"
+                            + " radsec = true and " + own + "radsec.port to be found by its certificate");
                 }
-                for (String transport : List.of("radsec", "dtls", "tcp", "tacacs")) {
+                if (config.bool(prefix + "radsec", false) && !radsec) {
+                    throw new ConfigException(
+                            prefix + "radsec: " + vs + " has no RadSec port; set " + own + "radsec.port");
+                }
+                if (config.bool(prefix + "tcp", false) && !config.has(own + "tcp.auth.port")) {
+                    throw new ConfigException(prefix + "tcp: " + vs + " has no TCP ports; set " + own + "tcp.auth.port"
+                            + " and " + own + "tcp.accounting.port");
+                }
+                for (String transport : List.of("dtls", "tacacs")) {
                     if (config.bool(prefix + transport, false)) {
-                        throw new ConfigException(prefix + transport + ": an entry of " + vs + " is reached over UDP"
-                                + " only for now; " + transport + " stays with default");
+                        throw new ConfigException(prefix + transport + ": an entry of " + vs + " is reached over UDP,"
+                                + " RadSec and TCP for now; " + transport + " stays with default");
                     }
                 }
             }
