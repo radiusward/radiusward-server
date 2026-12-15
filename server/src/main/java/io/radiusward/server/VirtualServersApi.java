@@ -89,6 +89,12 @@ final class VirtualServersApi implements HttpHandler {
         for (int i = 0; i < auth.stores().size(); i++) {
             json.append(i == 0 ? "" : ",").append(HttpJson.quote(auth.stores().get(i)));
         }
+        RadiusServer.Proxying proxying = server.proxying(v.index());
+        json.append("]},\"proxy\":{\"settings\":\"").append(proxying.settings()).append("\",\"realms\":[");
+        for (int i = 0; i < proxying.realms().size(); i++) {
+            json.append(i == 0 ? "" : ",")
+                    .append(HttpJson.quote(proxying.realms().get(i)));
+        }
         json.append("]},\"unknownNas\":").append(stats.unknownNas(v.index())).append(",\"nas\":[");
         boolean first = true;
         for (NasClient c : server.registry().clients()) {
