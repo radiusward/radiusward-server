@@ -8,8 +8,6 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import io.radiusward.common.config.ConfigException;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 
 /**
  * {@code GET /virtual-servers} and {@code GET /virtual-servers/{name}} on the management port (ADR 0074), with
@@ -21,21 +19,30 @@ final class VirtualServersApi implements HttpHandler {
 
     private static final String PATH = "/virtual-servers";
 
-    private final byte[] token;
+    private final ApiTokens tokens;
     private final RadiusServer server;
 
     VirtualServersApi(String token, RadiusServer server) {
+        this(ApiTokens.single(checked(token)), server);
+    }
+
+    private static String checked(String token) {
         if (token.length() < 16) {
             throw new ConfigException("config.api.token: at least 16 characters");
         }
-        this.token = ("Bearer " + token).getBytes(StandardCharsets.UTF_8);
+        return token;
+    }
+
+    /** With {@code config.api.token} and each virtual server's own, which sees only itself (ADR 0074, V4c). */
+    VirtualServersApi(ApiTokens tokens, RadiusServer server) {
+        this.tokens = tokens;
         this.server = server;
     }
 
     @Override
     public void handle(HttpExchange exchange) throws IOException {
-        String auth = exchange.getRequestHeaders().getFirst("Authorization");
-        if (auth == null || !MessageDigest.isEqual(auth.getBytes(StandardCharsets.UTF_8), token)) {
+        ApiTokens.Scope scope = tokens.scope(exchange);
+        if (scope == null) {
             HttpJson.respond(exchange, 401, "{\"error\":\"missing or wrong bearer token\"}");
             return;
         }
@@ -49,10 +56,13 @@ final class VirtualServersApi implements HttpHandler {
         String path = exchange.getRequestURI().getPath();
         if (path.equals(PATH) || path.equals(PATH + "/")) {
             StringBuilder json = new StringBuilder("{\"virtualServers\":[");
+            boolean first = true;
             for (VirtualServers.VirtualServer v : server.virtualServers().all()) {
-                if (v.index() > 0) {
-                    json.append(',');
+                if (!scope.reaches(v.name())) {
+                    continue; // a virtual server's token sees itself only
                 }
+                json.append(first ? "" : ",");
+                first = false;
                 write(json, v);
             }
             HttpJson.respond(exchange, 200, json.append("]}").toString());
@@ -60,7 +70,7 @@ final class VirtualServersApi implements HttpHandler {
         }
         String name = path.startsWith(PATH + "/") ? path.substring(PATH.length() + 1) : "";
         VirtualServers.VirtualServer v = server.virtualServers().named(name);
-        if (v == null) {
+        if (v == null || !scope.reaches(v.name())) { // another's is as unknown as none
             HttpJson.respond(exchange, 404, "{\"error\":\"no such virtual server\"}");
             return;
         }

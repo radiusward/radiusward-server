@@ -444,8 +444,8 @@ public final class RadiusServer implements AutoCloseable {
         for (AccessWorker worker : workers) {
             worker.tracer(tracer);
         }
-        String token = raw.string("trace.api.token", "").trim();
-        return token.isEmpty() ? null : tracer.api(token);
+        ApiTokens tokens = ApiTokens.of("trace.api.token", raw.string("trace.api.token", ""), virtualServers);
+        return tokens.any() ? tracer.api(tokens) : null; // or a virtual server's own token (ADR 0074, V4c)
     }
 
     /**

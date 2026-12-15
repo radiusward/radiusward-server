@@ -126,6 +126,19 @@ public final class CoaService {
         return toUser(user, salt(virtualServer), DynamicAuthorization.COA_REQUEST, attributes);
     }
 
+    /** The virtual server of NAS entry {@code nasName}; an unknown entry is the caller's mistake. */
+    String virtualServerOfNas(String nasName) {
+        NasClient nas = registry.clients().stream()
+                .filter(c -> c.name().equals(nasName))
+                .findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("no NAS entry " + nasName));
+        VirtualServers servers = virtualServers;
+        int index = registry.virtualServerOf(nas);
+        return servers == null || index == 0
+                ? VirtualServers.DEFAULT
+                : servers.get(index).name();
+    }
+
     /** The salt of a virtual server this RADIUS server has; an unknown one is the caller's mistake. */
     private long salt(String virtualServer) {
         VirtualServers servers = virtualServers;

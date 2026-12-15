@@ -17,8 +17,6 @@ import io.radiusward.radius.codec.RadiusPacket;
 import io.radiusward.radius.codec.VendorFormats;
 import io.radiusward.radius.dictionary.AttributeDef;
 import io.radiusward.radius.dictionary.Dictionary;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -52,7 +50,16 @@ final class Tracer {
     }
 
     /** {@code until} in clock milliseconds; {@code Long.MAX_VALUE} for configured ones. */
-    record Condition(Kind kind, String value, long until) {}
+    /**
+     * What to trace, until when; {@code virtualServer} limits it to requests on that virtual server's ports (set with
+     * its own token, ADR 0074 V4c), {@code null} for any.
+     */
+    record Condition(Kind kind, String value, long until, String virtualServer) {
+
+        Condition(Kind kind, String value, long until) {
+            this(kind, value, until, null);
+        }
+    }
 
     /** The steps of one traced request. */
     static final class Trace {
@@ -120,6 +127,11 @@ final class Tracer {
 
     /** A trace for this request if a condition matches, else {@code null}. */
     Trace start(RadiusPacket request, NasClient nas) {
+        return start(request, nas, VirtualServers.DEFAULT);
+    }
+
+    /** As above for a request on virtual server {@code virtualServer}'s ports. */
+    Trace start(RadiusPacket request, NasClient nas, String virtualServer) {
         List<Condition> current = conditions;
         if (current.isEmpty()) {
             return null;
@@ -128,8 +140,9 @@ final class Tracer {
         String user = null;
         String station = null;
         for (Condition c : current) {
-            if (c.until() <= now) {
-                continue;
+            if (c.until() <= now
+                    || (c.virtualServer() != null && !c.virtualServer().equals(virtualServer))) {
+                continue; // over, or set for another virtual server
             }
             boolean match = switch (c.kind()) {
                 case NAS -> c.value().equals(nas.name());
@@ -236,18 +249,48 @@ final class Tracer {
     }
 
     synchronized void add(Kind kind, String value, Duration duration) {
+        add(kind, value, duration, null);
+    }
+
+    /** As above, limited to virtual server {@code virtualServer} ({@code null}: any). */
+    synchronized void add(Kind kind, String value, Duration duration, String virtualServer) {
         long now = clockMillis.getAsLong();
         List<Condition> next = new ArrayList<>(conditions());
         next.add(new Condition(
-                kind, kind == Kind.STATION ? normalized(value) : value.trim(), now + duration.toMillis()));
+                kind,
+                kind == Kind.STATION ? normalized(value) : value.trim(),
+                now + duration.toMillis(),
+                virtualServer));
         conditions = List.copyOf(next);
-        TRACE.info("trace: {} {} for {}", kind.name().toLowerCase(Locale.ROOT), value, duration);
+        TRACE.info(
+                "trace: {} {} for {}{}",
+                kind.name().toLowerCase(Locale.ROOT),
+                value,
+                duration,
+                virtualServer == null ? "" : " on virtual server " + virtualServer);
     }
 
     /** Drops the conditions from the API; the configured ones stay. */
     synchronized void clear() {
         conditions = configured;
         TRACE.info("trace: conditions from the API removed");
+    }
+
+    /** Drops the conditions virtual server {@code virtualServer}'s token set; every other stays. */
+    synchronized void clear(String virtualServer) {
+        conditions = List.copyOf(conditions.stream()
+                .filter(c -> !virtualServer.equals(c.virtualServer()))
+                .toList());
+        TRACE.info("trace: conditions of virtual server {} removed", virtualServer);
+    }
+
+    /** The conditions a scope sees: all, or a virtual server's own. */
+    private List<Condition> conditions(ApiTokens.Scope scope) {
+        return scope.all()
+                ? conditions()
+                : conditions().stream()
+                        .filter(c -> scope.virtualServer().equals(c.virtualServer()))
+                        .toList();
     }
 
     /**
@@ -258,18 +301,29 @@ final class Tracer {
         if (token.length() < 16) {
             throw new ConfigException("trace.api.token: at least 16 characters");
         }
-        byte[] expected = ("Bearer " + token).getBytes(StandardCharsets.UTF_8);
+        return api(ApiTokens.single(token));
+    }
+
+    /**
+     * As above with {@code trace.api.token} and each virtual server's own (ADR 0074, V4c): a virtual server's token
+     * sets conditions that match only requests on its ports, and sees and removes only those.
+     */
+    HttpHandler api(ApiTokens tokens) {
         return exchange -> {
-            String auth = exchange.getRequestHeaders().getFirst("Authorization");
-            if (auth == null || !MessageDigest.isEqual(auth.getBytes(StandardCharsets.UTF_8), expected)) {
+            ApiTokens.Scope scope = tokens.scope(exchange);
+            if (scope == null) {
                 HttpJson.respond(exchange, 401, "{\"error\":\"missing or wrong bearer token\"}");
                 return;
             }
             switch (exchange.getRequestMethod()) {
-                case "GET" -> HttpJson.respond(exchange, 200, json(conditions()));
+                case "GET" -> HttpJson.respond(exchange, 200, json(conditions(scope)));
                 case "DELETE" -> {
-                    clear();
-                    HttpJson.respond(exchange, 200, json(conditions()));
+                    if (scope.all()) {
+                        clear();
+                    } else {
+                        clear(scope.virtualServer());
+                    }
+                    HttpJson.respond(exchange, 200, json(conditions(scope)));
                 }
                 case "POST" -> {
                     Map<String, String> q =
@@ -294,8 +348,8 @@ final class Tracer {
                         HttpJson.respond(exchange, 400, "{\"error\":\"user=, nas= or station=\"}");
                         return;
                     }
-                    add(kind, q.get(kind.name().toLowerCase(Locale.ROOT)), duration);
-                    HttpJson.respond(exchange, 200, json(conditions()));
+                    add(kind, q.get(kind.name().toLowerCase(Locale.ROOT)), duration, scope.virtualServer());
+                    HttpJson.respond(exchange, 200, json(conditions(scope)));
                 }
                 default -> HttpJson.respond(exchange, 405, "{\"error\":\"GET, POST or DELETE\"}");
             }

@@ -95,9 +95,10 @@ public final class ServerMain {
             if (management != null && !reloadToken.isEmpty()) {
                 management.handle("/reload", new ReloadApi(reloadToken, reload));
             }
-            String configToken = config.string("config.api.token", "").trim();
-            if (management != null && !configToken.isEmpty()) {
-                management.handle("/virtual-servers", new VirtualServersApi(configToken, radiusServer)); // ADR 0074
+            ApiTokens configTokens = ApiTokens.of(
+                    "config.api.token", config.string("config.api.token", ""), radiusServer.virtualServers());
+            if (management != null && configTokens.any()) { // ADR 0074; a virtual server's token sees itself (V4c)
+                management.handle("/virtual-servers", new VirtualServersApi(configTokens, radiusServer));
             }
             radiusServer.authLog(config); // ADR 0058
             com.sun.net.httpserver.HttpHandler traceApi = radiusServer.trace(config); // ADR 0052
