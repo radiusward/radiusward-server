@@ -122,8 +122,10 @@ answers it, with its own NAS entries ([ADR 0074](adr/0074-virtual-servers.md)). 
 | `virtual-server.<name>.listen.host` | `server.listen.host` | the address its sockets listen on |
 | `virtual-server.<name>.radsec.port` | — | its RadSec (RADIUS over TLS) port; needs `radsec.enabled`, whose certificate, trusted CAs and versions it uses; changes with a restart |
 | `virtual-server.<name>.dtls.port` | — | its RADIUS over DTLS port (UDP); needs `radsec.dtls.enabled`, whose certificate and trusted CAs (`radsec.*`) it uses; changes with a restart |
+| `virtual-server.<name>.tacacs.tls.port`, `.tacacs.plain.port` | — | its TACACS+ ports over TLS and plain ([tacacs.md](tacacs.md)); need `tacacs.enabled`, TLS also `tacacs.tls.*`, whose certificate and CA it uses; change with a restart |
 | `virtual-server.<name>.tcp.auth.port`, `.tcp.accounting.port` | — | its plain RADIUS over TCP ports, both or neither; need `radius.tcp.enabled`; change with a restart |
 | `virtual-server.<name>.api.token` | — | a bearer token that reaches this virtual server only, on the CoA, trace and virtual servers APIs; at least 16 characters, its own (never another's or an API's own token), use `${env:...}`; changes with a restart |
+| `server.exposed.ports` | — | the container ports the Kubernetes Service carries, as `1812/udp, 2083/tcp`; the Helm chart writes it. Set, each virtual server's listening ports missing from it are named in `/state` and `GET /virtual-servers` (`notExposed`) and logged at start. Unset, nothing is said |
 | `config.api.token` | — | bearer token of `GET /virtual-servers`, `GET /virtual-servers/<name>` and `POST /virtual-servers/<name>/ports/<port>/close` on the management port; at least 16 characters, use `${env:...}`; without it there is no API |
 
 ```properties
@@ -140,11 +142,12 @@ nas.harbour-aps.virtual-server = harbour-guests
   TCP's included (UDP and TCP ports are apart).
 - **NAS entries** are looked up within their virtual server, so the same address may be an entry in two of them, each
   with its own secret. An entry of another virtual server is reached over UDP on its ports, and with `radsec = true`,
-  `tcp = true` or `dtls = true` on its RadSec, TCP (V5b) or DTLS (V5c) listener, which it then needs. A connection
-  or DTLS association to a virtual server's listener is bound only to that virtual server's entries, by address or,
-  over RadSec and DTLS, by certificate alone (an entry without an address, with `radsec.identity` or
-  `dtls.identity`), and its requests are that virtual server's. TACACS+, `nas.dynamic.*` and CoA's look-ups by
-  address stay with `default` for now.
+  `tcp = true`, `dtls = true`, `tacacs = true` or `tacacs.key` on its RadSec, TCP (V5b), DTLS (V5c) or TACACS+
+  (V5d) listener, which it then needs. A connection or DTLS association to a virtual server's listener is bound only
+  to that virtual server's entries, by address or, over TLS and DTLS, by certificate alone (an entry without an
+  address, with `radsec.identity`, `dtls.identity` or `tacacs.identity`), and its requests and TACACS+ logins are
+  that virtual server's. `nas.dynamic.*` and CoA's look-ups by address stay with `default` for now; TACACS+
+  accounting records name the device, not yet the virtual server.
 - **Authentication of its own**: `virtual-server.<name>.auth.*` takes every key of `auth.*` (stores in order and
   their method opt-ins, credential verifiers, EAP with its certificate and trusted CAs, TOTP, rules, counters, IP
   pools, CUI, the time zone, the reject delay). A virtual server with any of them decides with those only; one with
@@ -205,19 +208,21 @@ nas.harbour-aps.virtual-server = harbour-guests
     unknown virtual server) or a restart. A new port that cannot be bound is reported `failed` with the reason, and
     the old one keeps listening.
 
-  Still with a restart only: `default`'s ports, RadSec, TCP and DTLS ports (as their NAS entries), giving an existing
+  Still with a restart only: `default`'s ports, RadSec, TCP, DTLS and TACACS+ ports (as their NAS entries), giving an existing
   virtual server authentication settings of its own or taking them away, a new virtual server with proxy settings of
   its own, and API tokens (a reload that tries any but the last is refused and changes nothing). A removed virtual server's number is not given to another until a
   restart; after 255 added since start a reload asks for one.
 - **Seen in** `/state` (`virtualServers`: ports, their state, `draining` ports and the reason a new one `failed`,
-  `radsec`, `tcp` and `dtls` listeners,
+  `radsec`, `tcp`, `dtls` and `tacacs` listeners, `notExposed` ports,
   requests, packets from unknown addresses, `authentication`
   `own` or `default`, `proxy` `own`, `default` or `none`), `/metrics`
   (`radiusward_server_virtual_server_requests_total{virtual_server, socket}`,
   `radiusward_server_virtual_server_unknown_nas_total{virtual_server}`) and `GET /virtual-servers` with
   `config.api.token` (the same, a draining or failed port as a further entry with its `state`, each one's NAS
   entries by name, its stores in order and the realms it proxies; never a secret).
-- **On Kubernetes** a virtual server's ports are not yet in the chart's Service: add them as extra ports.
+- **On Kubernetes** the chart's `server.virtualServers[]` writes these keys and adds the ports to the Services, the
+  pods and the network policy, and `server.exposed.ports` from the same list
+  ([kubernetes.md](operations/kubernetes.md)).
 
 ## NAS entries from a database (server)
 
@@ -641,7 +646,7 @@ client setting except those the sink manages, e.g. `kafka.security.protocol`, `k
 | `nas.<name>.idle.timeout` | cluster's `service.idle.timeout` | close a session of this NAS without an event for this long (lost Stop): about 3 × the NAS's interim interval, e.g. `15m` for 5-minute interims. Whole minutes, 1m–65535m; the latest event of a session sets it |
 | `nas.<name>.identity` | `source-ip` | devices behind this entry (NAT, cloud Wi-Fi): `nas-identifier`, `called-station-id`, `nas-ip-address`, or a list (first present wins); required for `0.0.0.0/0`. Must be identical on every RADIUS server |
 | `nas.<name>.secret.previous` / `nas.<name>.secret.previous.until` | — | the secret before a [rotation](#rotating-a-shared-secret) and the time until which it is still accepted (ISO-8601, `2026-12-16T10:40:00Z`); both or neither |
-| `nas.<name>.virtual-server` | `default` | the [virtual server](#virtual-servers-server) the entry belongs to: it is found only among that virtual server's entries, on its ports and RadSec, TCP and DTLS listeners |
+| `nas.<name>.virtual-server` | `default` | the [virtual server](#virtual-servers-server) the entry belongs to: it is found only among that virtual server's entries, on its ports and RadSec, TCP, DTLS and TACACS+ listeners |
 
 ### Rotating a shared secret
 

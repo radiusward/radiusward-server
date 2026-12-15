@@ -111,12 +111,27 @@ final class VirtualServersApi implements HttpHandler {
         if (v.dtlsPort() >= 0) { // V5c: DTLS carries both kinds
             stream(json, "dtls", "dtls", server.streamPort(v.name(), "dtls"));
         }
+        if (v.tacacsTlsPort() >= 0) { // V5d
+            stream(json, "tacacs", "tls", server.streamPort(v.name(), "tacacs-tls"));
+        }
+        if (v.tacacsPlainPort() >= 0) {
+            stream(json, "tacacs", "tcp", server.streamPort(v.name(), "tacacs-plain"));
+        }
         if (v.tcpAuthPort() >= 0) {
             stream(json, "auth", "tcp", server.streamPort(v.name(), "tcp-auth"));
             stream(json, "accounting", "tcp", server.streamPort(v.name(), "tcp-accounting"));
         }
         RadiusServer.Authentication auth = server.authentication(v.index());
-        json.append("],\"authentication\":{\"settings\":\"")
+        json.append(']');
+        java.util.List<String> notExposed = server.notExposed(v); // V5e: listening, missing from the Service
+        if (!notExposed.isEmpty()) {
+            json.append(",\"notExposed\":[");
+            for (int i = 0; i < notExposed.size(); i++) {
+                json.append(i == 0 ? "" : ",").append(HttpJson.quote(notExposed.get(i)));
+            }
+            json.append(']');
+        }
+        json.append(",\"authentication\":{\"settings\":\"")
                 .append(auth.own() ? "own" : "default")
                 .append("\",\"stores\":[");
         for (int i = 0; i < auth.stores().size(); i++) {

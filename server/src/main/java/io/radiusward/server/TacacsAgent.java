@@ -163,8 +163,15 @@ final class TacacsAgent implements Agent {
     private final ByteBuffer reply = ByteBuffer.allocate(REPLY_CAPACITY);
     private final UnsafeBuffer replyView = new UnsafeBuffer(reply);
 
+    /** A listener of a virtual server, over TLS or plain, attached to its key (ADR 0074, V5d). */
+    private record Listener(int virtualServer, boolean tls, ServerSocketChannel channel) {}
+
     private ServerSocketChannel tlsServer;
     private ServerSocketChannel plainServer;
+    /** The listeners of virtual servers other than {@code default}, opened at start. */
+    private final List<Listener> others = new java.util.ArrayList<>();
+
+    private VirtualServers virtualServers = VirtualServers.only("0.0.0.0", 0, -1);
     private Selector selector;
     private volatile boolean bound;
     private long now;
@@ -215,19 +222,46 @@ final class TacacsAgent implements Agent {
         this.tasks = new HandshakeTasks(config.handshakeThreads(), config.connections());
     }
 
+    /** The virtual servers whose TACACS+ listeners it opens besides {@code default}'s; before it starts. */
+    void virtualServers(VirtualServers servers) {
+        this.virtualServers = servers;
+    }
+
     @Override
     public void onStart() {
         String where = config.host() + ":" + config.tlsPort();
         try {
             selector = Selector.open();
             if (config.tlsPort() >= 0) {
-                tlsServer = listen(config.tlsPort());
+                tlsServer = listen(config.host(), config.tlsPort(), 0, true);
                 LOG.info("listening for TACACS+ over TLS on {}", tlsServer.getLocalAddress());
             }
             if (config.plainPort() >= 0) {
                 where = config.host() + ":" + config.plainPort();
-                plainServer = listen(config.plainPort());
+                plainServer = listen(config.host(), config.plainPort(), 0, false);
                 LOG.info("listening for plain TACACS+ on {}", plainServer.getLocalAddress());
+            }
+            for (VirtualServers.VirtualServer v : virtualServers.all()) {
+                String prefix = "virtual-server." + v.name() + ".";
+                if (v.index() > 0 && v.tacacsTlsPort() >= 0) {
+                    if (config.credentials() == null) {
+                        throw new IllegalStateException(prefix + "tacacs.tls.port: no NAS entry uses TACACS+ over TLS"
+                                + " (nas.<name>.tacacs = true), so there is no server certificate to offer");
+                    }
+                    where = v.host() + ":" + v.tacacsTlsPort() + " (" + prefix + "tacacs.tls.port)";
+                    LOG.info(
+                            "listening for TACACS+ over TLS of virtual server {} on {}",
+                            v.name(),
+                            listen(v.host(), v.tacacsTlsPort(), v.index(), true).getLocalAddress());
+                }
+                if (v.index() > 0 && v.tacacsPlainPort() >= 0) {
+                    where = v.host() + ":" + v.tacacsPlainPort() + " (" + prefix + "tacacs.plain.port)";
+                    LOG.info(
+                            "listening for plain TACACS+ of virtual server {} on {}",
+                            v.name(),
+                            listen(v.host(), v.tacacsPlainPort(), v.index(), false)
+                                    .getLocalAddress());
+                }
             }
             bound = true;
         } catch (IOException e) {
@@ -235,17 +269,38 @@ final class TacacsAgent implements Agent {
         }
     }
 
-    private ServerSocketChannel listen(int port) throws IOException {
+    private ServerSocketChannel listen(String host, int port, int virtualServer, boolean tls) throws IOException {
         ServerSocketChannel s = ServerSocketChannel.open();
         try {
-            s.bind(new InetSocketAddress(config.host(), port), 128);
+            s.bind(new InetSocketAddress(host, port), 128);
             s.configureBlocking(false);
-            s.register(selector, SelectionKey.OP_ACCEPT);
+            Listener listener = new Listener(virtualServer, tls, s);
+            s.register(selector, SelectionKey.OP_ACCEPT, listener);
+            if (virtualServer > 0) {
+                others.add(listener);
+            }
             return s;
         } catch (IOException e) {
             s.close(); // not bound: nothing else would close it
             throw e;
         }
+    }
+
+    /** The TLS ({@code true}) or plain port virtual server {@code virtualServer} listens on; -1 for none. */
+    int localPort(int virtualServer, boolean tls) {
+        if (virtualServer == 0) {
+            return localPort(tls);
+        }
+        for (Listener l : others) {
+            if (l.virtualServer() == virtualServer && l.tls() == tls) {
+                try {
+                    return ((InetSocketAddress) l.channel().getLocalAddress()).getPort();
+                } catch (IOException e) {
+                    return -1;
+                }
+            }
+        }
+        return -1;
     }
 
     /** The TLS ({@code true}) or plain port actually bound; -1 without that listener. */
@@ -286,9 +341,9 @@ final class TacacsAgent implements Agent {
         if (!key.isValid()) {
             return;
         }
-        if (key.isAcceptable()) {
+        if (key.isAcceptable() && key.attachment() instanceof Listener l) {
             try {
-                accept((ServerSocketChannel) key.channel());
+                accept(l);
             } catch (IOException e) {
                 LOG.warn("accepting a TACACS+ connection: {}", e.toString());
             }
@@ -345,14 +400,15 @@ final class TacacsAgent implements Agent {
         return work;
     }
 
-    private void accept(ServerSocketChannel listener) throws IOException {
-        boolean tls = listener == tlsServer;
+    private void accept(Listener listener) throws IOException {
+        boolean tls = listener.tls();
         EnumCounters<Counter> counts = tls ? tlsCounts : plainCounts;
         SocketChannel channel;
-        while ((channel = listener.accept()) != null) {
+        while ((channel = listener.channel().accept()) != null) {
             int device = -1;
-            if (!tls) { // bound to its device at once: the address must belong to one with a key
-                NasClient nas = registry.lookup(((InetSocketAddress) channel.getRemoteAddress()).getAddress());
+            if (!tls) { // bound to its device at once: the address must belong to one with a key, of its listener's
+                NasClient nas = registry.lookup(
+                        listener.virtualServer(), ((InetSocketAddress) channel.getRemoteAddress()).getAddress());
                 Integer index = nas == null ? null : plainIndex.get(nas.name());
                 if (index == null) {
                     counts.increment(Counter.NAS_REFUSED);
@@ -401,6 +457,7 @@ final class TacacsAgent implements Agent {
             if (engine != null) {
                 engine.beginHandshake();
             }
+            c.virtualServer = listener.virtualServer();
             c.key = channel.register(selector, SelectionKey.OP_READ, c);
             connections.open(slot, c);
             if (device >= 0) {
@@ -415,6 +472,7 @@ final class TacacsAgent implements Agent {
     private void established(TacacsConnection c) throws IOException {
         int device = RadsecPeers.bind(
                 registry,
+                c.virtualServer, // its listener's devices only
                 c.engine,
                 c.remote,
                 tlsIndex,
@@ -766,10 +824,10 @@ final class TacacsAgent implements Agent {
 
     void writeMetrics(PrometheusWriter w, String radiusServer) {
         w.counter("radiusward_server_tacacs_total", "TACACS+ connections and packets by transport and what happened");
-        if (tlsServer != null) {
+        if (tlsServer != null || others.stream().anyMatch(Listener::tls)) {
             tlsCounts.write(w, radiusServer, "transport", "tls");
         }
-        if (plainServer != null) {
+        if (plainServer != null || others.stream().anyMatch(l -> !l.tls())) {
             plainCounts.write(w, radiusServer, "transport", "plain");
         }
         w.gauge("radiusward_server_tacacs_connections", "Open TACACS+ connections")
@@ -802,6 +860,9 @@ final class TacacsAgent implements Agent {
             }
             if (plainServer != null) {
                 plainServer.close();
+            }
+            for (Listener l : others) {
+                l.channel().close();
             }
             if (selector != null) {
                 selector.close();

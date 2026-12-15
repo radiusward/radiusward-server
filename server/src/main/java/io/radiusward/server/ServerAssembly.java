@@ -248,6 +248,7 @@ final class ServerAssembly {
                         authorizations,
                         tacacsCluster,
                         config.serverId());
+                tacacsAgent.virtualServers(virtualServers); // their TACACS+ listeners (V5d)
                 socketAgents.add(tacacsAgent);
             }
             ClusterQueries queries = null;

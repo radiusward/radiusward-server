@@ -25,9 +25,9 @@ import java.util.regex.Pattern;
  *
  * Index 0 is {@code default}; the others follow in name order at start, so every RADIUS server with the same
  * configuration numbers them alike. A virtual server has UDP ports of its own; its NAS entries are reached over UDP on its
- * ports, and over RadSec, plain TCP (V5b) and DTLS (V5c) on its own listeners if it has them; TACACS+ stays with
- * {@code default}. A reload adds, removes and moves its UDP ports (V5a): a kept one keeps its index, a new one gets
- * the next never given; its RadSec, TCP and DTLS ports change with a restart, as the NAS entries using them do.
+ * ports, and over RadSec, plain TCP (V5b), DTLS (V5c) and TACACS+ (V5d) on its own listeners if it has them. A
+ * reload adds, removes and moves its UDP ports (V5a): a kept one keeps its index, a new one gets the next never
+ * given; its other ports change with a restart, as the NAS entries using them do.
  */
 public final class VirtualServers {
 
@@ -50,6 +50,8 @@ public final class VirtualServers {
      *     {@code radius.tcp.auth.port}
      * @param tcpAccountingPort its plain TCP accounting port, -1 for none
      * @param dtlsPort its RADIUS over DTLS port (UDP), -1 for none (V5c); {@code default}'s is {@code radsec.dtls.port}
+     * @param tacacsTlsPort its TACACS+ over TLS port, -1 for none (V5d); {@code default}'s is {@code tacacs.tls.port}
+     * @param tacacsPlainPort its plain TACACS+ port, -1 for none; {@code default}'s is {@code tacacs.plain.port}
      */
     public record VirtualServer(
             String name,
@@ -60,21 +62,24 @@ public final class VirtualServers {
             int radsecPort,
             int tcpAuthPort,
             int tcpAccountingPort,
-            int dtlsPort) {
+            int dtlsPort,
+            int tacacsTlsPort,
+            int tacacsPlainPort) {
 
         /** One on UDP ports only. */
         public VirtualServer(String name, int index, String host, int accountingPort, int authPort) {
-            this(name, index, host, accountingPort, authPort, -1, -1, -1, -1);
+            this(name, index, host, accountingPort, authPort, -1, -1, -1, -1, -1, -1);
         }
 
-        /** Its RadSec, plain TCP and DTLS ports: set at start, with the NAS entries that use them. */
+        /** Its RadSec, plain TCP, DTLS and TACACS+ ports: set at start, with the NAS entries that use them. */
         public java.util.List<Integer> peerPorts() {
-            return java.util.List.of(radsecPort, tcpAuthPort, tcpAccountingPort, dtlsPort);
+            return java.util.List.of(
+                    radsecPort, tcpAuthPort, tcpAccountingPort, dtlsPort, tacacsTlsPort, tacacsPlainPort);
         }
 
-        /** Whether it has RadSec, plain TCP or DTLS listeners of its own. */
+        /** Whether it has RadSec, plain TCP, DTLS or TACACS+ listeners of its own. */
         public boolean streams() {
-            return radsecPort >= 0 || tcpAuthPort >= 0 || dtlsPort >= 0;
+            return peerPorts().stream().anyMatch(p -> p >= 0);
         }
     }
 
@@ -84,6 +89,9 @@ public final class VirtualServers {
 
     /** One more than the highest index given since start (V5a): the length of arrays by virtual server. */
     private final int capacity;
+
+    /** {@code server.exposed.ports} as {@code port/udp} and {@code port/tcp} (V5e); {@code null} when not set. */
+    private java.util.Set<String> exposed;
 
     private VirtualServers(List<VirtualServer> all) {
         this(all, java.util.Map.of());
@@ -145,6 +153,13 @@ public final class VirtualServers {
             use(usedTcp, host, config.port("radius.tcp.auth.port", 1812), "radius.tcp.auth.port", "TCP");
             use(usedTcp, host, config.port("radius.tcp.acct.port", 1813), "radius.tcp.acct.port", "TCP");
         }
+        boolean tacacs = config.bool("tacacs.enabled", false);
+        if (tacacs && !config.namesWhere("nas", "tacacs").isEmpty()) { // default's listeners open as the devices ask
+            use(usedTcp, host, config.port("tacacs.tls.port", 300), "tacacs.tls.port", "TCP");
+        }
+        if (tacacs && config.names("nas").stream().anyMatch(n -> config.has("nas." + n + ".tacacs.key"))) {
+            use(usedTcp, host, config.port("tacacs.plain.port", 49), "tacacs.plain.port", "TCP");
+        }
         List<String> names = names(config);
         for (int i = 1; i < names.size(); i++) {
             String name = names.get(i);
@@ -201,8 +216,24 @@ public final class VirtualServers {
                 dtlsPort = config.port(prefix + "dtls.port", 0);
                 use(used, ownHost, dtlsPort, prefix + "dtls.port"); // UDP, as its RADIUS ports
             }
+            int tacacsTls = tacacsPort(config, tacacs, usedTcp, ownHost, prefix + "tacacs.tls.port");
+            int tacacsPlain = tacacsPort(config, tacacs, usedTcp, ownHost, prefix + "tacacs.plain.port");
+            if (tacacsTls >= 0 && config.string("tacacs.tls.ca", "").isBlank()) {
+                throw new ConfigException(prefix + "tacacs.tls.port: needs tacacs.tls.ca and the server certificate"
+                        + " of tacacs.tls.*, which it uses");
+            }
             list.add(new VirtualServer(
-                    name, indexes.get(name), ownHost, accounting, auth, radsecPort, tcpAuth, tcpAccounting, dtlsPort));
+                    name,
+                    indexes.get(name),
+                    ownHost,
+                    accounting,
+                    auth,
+                    radsecPort,
+                    tcpAuth,
+                    tcpAccounting,
+                    dtlsPort,
+                    tacacsTls,
+                    tacacsPlain));
         }
         java.util.Map<String, String> tokens = new java.util.LinkedHashMap<>();
         java.util.Map<String, String> holders = new java.util.HashMap<>();
@@ -225,7 +256,38 @@ public final class VirtualServers {
         int capacity = Math.max(
                 previous == null ? 0 : previous.capacity,
                 indexes.values().stream().mapToInt(Integer::intValue).max().orElse(0) + 1);
-        return new VirtualServers(list, tokens, capacity);
+        VirtualServers servers = new VirtualServers(list, tokens, capacity);
+        servers.exposed = exposedPorts(config);
+        return servers;
+    }
+
+    /**
+     * {@code server.exposed.ports}: the container ports the Kubernetes Service carries, as the Helm chart writes them
+     * ({@code 1812/udp, 2083/tcp}); {@code null} when not set, and nothing is said about exposure.
+     */
+    static java.util.Set<String> exposedPorts(Config config) {
+        if (!config.has("server.exposed.ports")) {
+            return null;
+        }
+        java.util.Set<String> ports = new java.util.TreeSet<>();
+        for (String item : config.list("server.exposed.ports", List.of())) {
+            String p = item.trim().toLowerCase(java.util.Locale.ROOT);
+            java.util.regex.Matcher m = Pattern.compile("(\\d{1,5})/(udp|tcp)").matcher(p);
+            if (!m.matches() || Integer.parseInt(m.group(1)) < 1 || Integer.parseInt(m.group(1)) > 65_535) {
+                throw new ConfigException("server.exposed.ports: " + item.trim() + " is not a port/udp or port/tcp,"
+                        + " e.g. 1812/udp, 2083/tcp");
+            }
+            ports.add(Integer.parseInt(m.group(1)) + "/" + m.group(2));
+        }
+        return java.util.Set.copyOf(ports);
+    }
+
+    /**
+     * Whether a listening port is in {@code server.exposed.ports} (V5e): {@code null} when that is not set, or the port
+     * is not bound.
+     */
+    public Boolean exposed(int port, boolean tcp) {
+        return exposed == null || port <= 0 ? null : exposed.contains(port + (tcp ? "/tcp" : "/udp"));
     }
 
     /**
@@ -277,6 +339,19 @@ public final class VirtualServers {
             throw new ConfigException("virtual-server: at most " + (MAX - 1) + " besides default");
         }
         return list;
+    }
+
+    /** A virtual server's TACACS+ port of {@code key} (V5d); -1 when not set. */
+    private static int tacacsPort(Config config, boolean tacacs, List<Taken> usedTcp, String host, String key) {
+        if (!config.has(key)) {
+            return -1;
+        }
+        if (!tacacs) {
+            throw new ConfigException(key + ": needs tacacs.enabled");
+        }
+        int port = config.port(key, 0);
+        use(usedTcp, host, port, key, "TCP");
+        return port;
     }
 
     /** A UDP socket taken by a key, to refuse a second one on the same port and address. */

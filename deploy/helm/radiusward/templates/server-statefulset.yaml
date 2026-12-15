@@ -98,6 +98,9 @@ spec:
             - {name: tacacs-plain, containerPort: {{ $g.tacacs.plain.containerPort }}, protocol: TCP}
             {{- end }}
             {{- end }}
+            {{- range (include "radiusward.virtualServerPorts" $g | fromJsonArray) }}
+            - {name: {{ .name }}, containerPort: {{ int .port }}, protocol: {{ .protocol }}}
+            {{- end }}
             - {name: management, containerPort: 9090, protocol: TCP}
           resources: {{- include "radiusward.serverResources" . | nindent 12 }}
           securityContext: {{- include "radiusward.containerSecurity" . | nindent 12 }}

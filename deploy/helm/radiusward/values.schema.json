@@ -86,7 +86,36 @@
               "tacacsIdentity": {"type": "string"},
               "tacacsKey": {"type": "string"},
               "tacacsKeyExistingSecret": {"type": "string"},
-              "tacacsKeyExistingSecretKey": {"type": "string"}
+              "tacacsKeyExistingSecretKey": {"type": "string"},
+              "virtualServer": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,30}$"}
+            }
+          }
+        },
+        "virtualServers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "ports"],
+            "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,30}$", "not": {"const": "default"}},
+              "host": {"type": "string"},
+              "ports": {
+                "type": "object",
+                "required": ["acct"],
+                "additionalProperties": false,
+                "properties": {
+                  "acct": {"type": "integer", "minimum": 1, "maximum": 65535},
+                  "auth": {"type": "integer", "minimum": 1, "maximum": 65535},
+                  "radsec": {"type": "integer", "minimum": 1, "maximum": 65535},
+                  "dtls": {"type": "integer", "minimum": 1, "maximum": 65535},
+                  "tcpAuth": {"type": "integer", "minimum": 1, "maximum": 65535},
+                  "tcpAcct": {"type": "integer", "minimum": 1, "maximum": 65535},
+                  "tacacsTls": {"type": "integer", "minimum": 1, "maximum": 65535},
+                  "tacacsPlain": {"type": "integer", "minimum": 1, "maximum": 65535}
+                }
+              },
+              "config": {"type": "object"}
             }
           }
         },

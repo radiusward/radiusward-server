@@ -122,6 +122,25 @@ server:
   #    tacacs: true
   #    tacacsIdentity: core-sw-1.mgmt.example   # a name the certificate must carry; unset: any certificate of the CA
   #    tacacsKey: change-me                      # plain TACACS+; or tacacsKeyExistingSecret/tacacsKeyExistingSecretKey
+  #    virtualServer: harbour-guests             # the virtual server it belongs to (below); default when unset
+  # Virtual servers (ADR 0074, docs/configuration.md): RADIUS services on ports of their own, each with its own NAS
+  # entries (nas[].virtualServer). Their ports are added to the Services, the pods and the network policy, and
+  # listed in server.exposed.ports. A port changes with a rolling restart; the UDP ones also with a reload.
+  virtualServers: []
+  #  - name: harbour-guests
+  #    host: ""                     # the address its sockets listen on; default: all
+  #    ports:
+  #      acct: 21813                # UDP, required
+  #      auth: 21812                # UDP, required with auth.enabled
+  #      radsec: 22083              # optional: RadSec, needs radsec.enabled
+  #      dtls: 22084                # optional: DTLS (UDP), needs radsec.dtls.enabled in config
+  #      tcpAuth: 22812             # optional: RADIUS over TCP, both or neither, needs radius.tcp.enabled in config
+  #      tcpAcct: 22813
+  #      tacacsTls: 3301            # optional: TACACS+ over TLS, needs tacacs.enabled and tacacs.tls
+  #      tacacsPlain: 4950          # optional: plain TACACS+
+  #    config:                      # further virtual-server.<name>.* keys, e.g. stores of its own
+  #      auth.stores: guests
+  #      auth.store.guests.type: file
   auth:
     enabled: false                 # true needs at least one store
     # identity stores, asked in order

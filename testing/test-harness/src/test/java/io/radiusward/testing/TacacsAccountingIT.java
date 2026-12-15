@@ -316,6 +316,7 @@ class TacacsAccountingIT {
                 for (Path f : files.filter(p -> p.toString().endsWith(".jsonl")).toList()) {
                     java.nio.file.Files.readAllLines(f).stream()
                             .filter(l -> l.startsWith("{\"type\":\"tacacs\""))
+                            .filter(l -> l.endsWith("}")) // a line still being written is read again next time
                             .forEach(lines::add);
                 }
             } catch (java.io.IOException | java.io.UncheckedIOException e) {
