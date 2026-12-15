@@ -44,6 +44,7 @@ class ProtocolRoundTripTest {
         encoder.sessionId("00000A1B");
         encoder.putRawAttributes(RAW, 0, RAW.length);
         encoder.nasDevice("ap-17");
+        encoder.virtualServer("harbour");
         return MessageHeaderEncoder.ENCODED_LENGTH + encoder.encodedLength();
     }
 
@@ -78,7 +79,27 @@ class ProtocolRoundTripTest {
         assertThat(d.idleTimeoutMinutes()).isEqualTo(15);
         assertThat(d.flags().deviceUnknown()).isFalse();
         assertThat(d.nasDevice()).isEqualTo("ap-17");
+        assertThat(d.virtualServer()).isEqualTo("harbour");
         assertThat(MessageHeaderDecoder.ENCODED_LENGTH + d.encodedLength()).isEqualTo(length);
+    }
+
+    /** A command from a RADIUS server before schema version 10 has no virtual server: read as empty (default's). */
+    @Test
+    void aCommandOfVersion9HasNoVirtualServer() {
+        AccountingCommandEncoder encoder = new AccountingCommandEncoder();
+        MessageHeaderEncoder header = new MessageHeaderEncoder();
+        encoder.wrapAndApplyHeader(buffer, 0, header).correlationId(1L).nasId(2).statusType(1L);
+        header.version(9);
+        encoder.sessionId("s");
+        encoder.putRawAttributes(RAW, 0, RAW.length);
+        encoder.nasDevice("");
+        headerDecoder.wrap(buffer, 0);
+        AccountingCommandDecoder d = new AccountingCommandDecoder().wrapAndApplyHeader(buffer, 0, headerDecoder);
+        assertThat(d.actingVersion()).isEqualTo(9);
+        assertThat(d.sessionId()).isEqualTo("s");
+        d.skipRawAttributes();
+        assertThat(d.nasDevice()).isEmpty();
+        assertThat(d.virtualServer()).isEmpty();
     }
 
     @Test

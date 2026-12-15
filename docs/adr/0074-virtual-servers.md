@@ -1,6 +1,6 @@
 # ADR 0074: Virtual RADIUS servers, split by ports
 
-Status: Accepted (2026-12-15); V1, V2, V3 and V4a done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
+Status: Accepted (2026-12-15); V1, V2, V3, V4a and V4b done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
 ADR 0023 (Simultaneous-Use), ADR 0058 (authentication log) and ADR 0005 (state versions). Plan: V1–V6 below.
 
 ## Context
@@ -129,8 +129,10 @@ must also live somewhere other than the properties file, written through an API 
   its virtual server; the store sweep leaves virtual servers with stores of their own alone; EAP-SIM/AKA sequence
   numbers stay per card.
 - **V4** — in three parts. **V4a**: the virtual server in the authentication log (a `virtual_server` column, added to
-  an older table; the JSON lines name it for one other than `default`) and in traces. **V4b**: in accounting records,
-  from the command through the cluster to every sink. **V4c**: API tokens scoped to a virtual server.
+  an older table; the JSON lines name it for one other than `default`) and in traces. **V4b**: in accounting records: an appended `virtualServer` in the
+  command (schema version 10, empty for `default`, not read by the cluster, so no state version), passed by the
+  exporter to events and session snapshots; a `virtual_server` column in the PostgreSQL sink (V6), `virtual_server` in
+  the JSON of the file and Kafka sinks for one other than `default`; a closure without an event keeps the stored value. **V4c**: API tokens scoped to a virtual server.
 - **V5** — RadSec, DTLS, TCP and TACACS+ ports per virtual server; ports opened and closed without a restart and
   kept open after a change until closed; `server.exposed.ports` and the chart's values.
 - **V6** — the configuration database: tables and migrations, sealed secrets, the write API, polling, port state

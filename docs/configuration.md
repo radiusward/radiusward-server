@@ -171,7 +171,9 @@ nas.harbour-aps.virtual-server = harbour-guests
   ```
 - **Named in the logs**: the authentication log has the virtual server of every decision (`virtual_server` in
   PostgreSQL; `"virtualServer"` in the JSON lines, there only for one other than `default`, so `default`'s lines read
-  as before), and a trace's first line says `of virtual server <name>`. Accounting records follow (V4b).
+  as before), and a trace's first line says `of virtual server <name>`. So do the accounting records: the
+  PostgreSQL sink's `virtual_server` in `accounting_session` and `accounting_event` (rows from before read
+  `default`), and `virtual_server` in the JSON of the file and Kafka sinks (only for one other than `default`).
 - **Its own users in the cluster**: sessions, Simultaneous-Use and the look-ups of CoA and Disconnect by user name are
   kept apart per virtual server, so "alice" in one is not "alice" in another. `default`'s are as before; CoA by user
   takes `virtual-server=<name>` (default `default`), by NAS entry and session it needs nothing (an entry is one

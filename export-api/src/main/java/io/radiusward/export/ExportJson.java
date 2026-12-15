@@ -55,6 +55,7 @@ public final class ExportJson {
         field(out, "committed_at", Instant.ofEpochMilli(e.commitTime()).toString());
         field(out, "nas_id", e.nasId());
         field(out, "nas_device", e.nasDevice());
+        virtualServer(out, e.virtualServer());
         field(out, "server_id", e.serverId());
         name(out, "session_key");
         if (e.sessionKey() == null) {
@@ -93,6 +94,7 @@ public final class ExportJson {
         field(out, "version", s.projectionVersion());
         field(out, "nas_id", s.nasId());
         field(out, "nas_device", s.nasDevice());
+        virtualServer(out, s.virtualServer());
         field(out, "acct_session_id", s.acctSessionId());
         field(out, "state", s.state().name().toLowerCase(Locale.ROOT));
         field(out, "close_cause", s.closeCause().name().toLowerCase(Locale.ROOT));
@@ -215,5 +217,15 @@ public final class ExportJson {
     /** A UUID as {@link UUID#toString()} writes it. */
     private static void uuid(JsonBytes out, UUID id) {
         out.uuid(id.getMostSignificantBits(), id.getLeastSignificantBits());
+    }
+
+    /**
+     * {@code virtual_server} (ADR 0074): only for one other than {@code default}, so {@code default}'s records read as
+     * before virtual servers; absent too when a change does not know it (a closure without an event of its own).
+     */
+    private static void virtualServer(JsonBytes out, String virtualServer) {
+        if (virtualServer != null && !virtualServer.equals("default")) {
+            field(out, "virtual_server", virtualServer);
+        }
     }
 }
