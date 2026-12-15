@@ -749,4 +749,59 @@ class UdpAgentTest {
                 .isNotEqualTo(c.get(0).sessionHi());
         assertThat(stats.get(ServerStats.Counter.IDENTITY_FALLBACK)).isEqualTo(2);
     }
+
+    @Test
+    void aVirtualServersSocketCountsItsOwnNasEntriesAndAnswersFromItself() throws Exception {
+        String secret = new String(SECRET, java.nio.charset.StandardCharsets.US_ASCII);
+        io.radiusward.common.config.Config settings = io.radiusward.common.config.Config.of(java.util.Map.of(
+                "virtual-server.harbour.accounting.port", "0",
+                "nas.local.address", "127.0.0.1",
+                "nas.local.secret", secret,
+                "nas.local.id", "1001",
+                "nas.hotel.address", "127.0.0.1",
+                "nas.hotel.secret", secret,
+                "nas.hotel.id", "2002",
+                "nas.hotel.virtual-server", "harbour"));
+        VirtualServerStats counters = new VirtualServerStats(2);
+        toCluster = ring();
+        fromCluster = ring();
+        agent = new UdpAgent(
+                config(Duration.ZERO, 1024),
+                NasRegistry.configured(settings),
+                FORMATS,
+                toCluster,
+                fromCluster,
+                stats,
+                () -> clock[0]);
+        agent.virtualServers(VirtualServers.from(settings, "127.0.0.1", 0, -1), counters);
+        agent.onStart();
+        assertThat(agent.localPort(1)).isPositive().isNotEqualTo(agent.localPort(0));
+        client = DatagramChannel.open().bind(new InetSocketAddress("127.0.0.1", 0));
+        client.configureBlocking(false);
+        client.connect(new InetSocketAddress("127.0.0.1", agent.localPort(1))); // receives from that port only
+
+        byte[] start = fixture("cisco", "start");
+        send(start);
+        List<Command> onHarbour = commands();
+        assertThat(onHarbour).hasSize(1);
+        assertThat(onHarbour.get(0).nasId())
+                .as("harbour's entry for the address")
+                .isEqualTo(2002);
+        commit(onHarbour.get(0).correlationId(), Outcome.APPLIED);
+        byte[] response = receive();
+        assertThat(response).as("answered from harbour's socket").isNotNull();
+        assertThat(verifiesAgainst(response, start)).isTrue();
+
+        client.close();
+        client = DatagramChannel.open().bind(new InetSocketAddress("127.0.0.1", 0));
+        client.configureBlocking(false);
+        client.connect(new InetSocketAddress("127.0.0.1", agent.localPort(0)));
+        send(fixture("cisco", "stop"));
+        assertThat(commands().get(0).nasId())
+                .as("default's entry on default's port")
+                .isEqualTo(1001);
+        assertThat(counters.accounting(1)).isEqualTo(1);
+        assertThat(counters.accounting(0)).isEqualTo(1);
+        assertThat(counters.unknownNas(1)).isZero();
+    }
 }

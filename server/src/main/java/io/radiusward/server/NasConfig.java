@@ -10,8 +10,10 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * NAS entries from {@code nas.<name>.*}: address or CIDR range (IPv4 or IPv6), or none for an entry identified by its
@@ -80,6 +82,39 @@ final class NasConfig {
                     network6));
         }
         return clients;
+    }
+
+    /**
+     * The virtual server of every entry by name ({@code nas.<name>.virtual-server}, {@code default} when absent): its
+     * index in {@code names} ({@link VirtualServers#names}). An entry of another virtual server is reached over UDP on
+     * that virtual server's ports only, so it needs an address and none of the other transports (ADR 0074, V1).
+     */
+    static Map<String, Integer> virtualServers(Config config, List<NasClient> clients, List<String> names) {
+        Map<String, Integer> of = new HashMap<>();
+        for (NasClient c : clients) {
+            String prefix = "nas." + c.name() + ".";
+            String vs = config.string(prefix + "virtual-server", VirtualServers.DEFAULT)
+                    .trim();
+            int index = names.indexOf(vs);
+            if (index < 0) {
+                throw new ConfigException(
+                        prefix + "virtual-server: no virtual server " + vs + "; known: " + String.join(", ", names));
+            }
+            if (index > 0) {
+                if (c.certificateOnly()) {
+                    throw new ConfigException(prefix + "virtual-server: an entry of " + vs + " needs an address: it is"
+                            + " reached over UDP on " + vs + "'s ports");
+                }
+                for (String transport : List.of("radsec", "dtls", "tcp", "tacacs")) {
+                    if (config.bool(prefix + transport, false)) {
+                        throw new ConfigException(prefix + transport + ": an entry of " + vs + " is reached over UDP"
+                                + " only for now; " + transport + " stays with default");
+                    }
+                }
+            }
+            of.put(c.name(), index);
+        }
+        return of;
     }
 
     /** An entry without an address, known by the {@code identity} of its {@code transport} certificate. */

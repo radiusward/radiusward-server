@@ -55,6 +55,8 @@ public final class RadiusServer implements AutoCloseable {
     private final StoreSweep sweep;
     private final CoaRelay coaRelay;
     private final DynamicClients dynamicClients;
+    private final VirtualServers virtualServers;
+    private final VirtualServerStats virtualServerStats;
 
     /** What {@link ServerAssembly} built and started; {@code null} for what is not configured. */
     record Parts(
@@ -77,7 +79,9 @@ public final class RadiusServer implements AutoCloseable {
             StoreSweep sweep,
             CoaApi coaApi,
             CoaRelay coaRelay,
-            TacacsAgent tacacsAgent) {}
+            TacacsAgent tacacsAgent,
+            VirtualServers virtualServers,
+            VirtualServerStats virtualServerStats) {}
 
     RadiusServer(Parts p) {
         this.config = p.config();
@@ -100,6 +104,8 @@ public final class RadiusServer implements AutoCloseable {
         this.sweep = p.sweep();
         this.coaApi = p.coaApi();
         this.coaRelay = p.coaRelay();
+        this.virtualServers = p.virtualServers();
+        this.virtualServerStats = p.virtualServerStats();
     }
 
     /** An accounting-only RADIUS server. */
@@ -124,6 +130,7 @@ public final class RadiusServer implements AutoCloseable {
         private TacacsConfig tacacs = TacacsConfig.DISABLED;
         private CoaConfig coa = CoaConfig.DISABLED;
         private ProxyConfig proxy = ProxyConfig.DISABLED;
+        private VirtualServers virtualServers;
 
         private Builder(ServerConfig config, NasRegistry registry) {
             this.config = config;
@@ -175,8 +182,20 @@ public final class RadiusServer implements AutoCloseable {
             return this;
         }
 
+        /**
+         * Virtual servers besides {@code default} on ports of their own (ADR 0074); the registry must have been made
+         * from the same configuration ({@link NasRegistry#from}). Without: {@code default} only.
+         */
+        public Builder virtualServers(VirtualServers virtualServers) {
+            this.virtualServers = virtualServers;
+            return this;
+        }
+
         public RadiusServer start() {
-            return ServerAssembly.start(config, registry, auth, handlerFactory, radsec, coa, proxy, tacacs);
+            VirtualServers servers = virtualServers != null
+                    ? virtualServers
+                    : VirtualServers.only(config.listenHost(), config.listenPort(), auth.enabled() ? auth.port() : -1);
+            return ServerAssembly.start(config, registry, auth, handlerFactory, radsec, coa, proxy, tacacs, servers);
         }
     }
 
@@ -201,6 +220,11 @@ public final class RadiusServer implements AutoCloseable {
                 .tacacs(TacacsConfig.from(config, serverConfig.listenHost()))
                 .coa(CoaConfig.from(config))
                 .proxy(ProxyConfig.from(config))
+                .virtualServers(VirtualServers.from(
+                        config,
+                        serverConfig.listenHost(),
+                        serverConfig.listenPort(),
+                        auth.enabled() ? auth.port() : -1))
                 .start();
         server.rejectDelay(delay);
         return server;
@@ -382,6 +406,13 @@ public final class RadiusServer implements AutoCloseable {
      * @throws io.radiusward.common.config.ConfigException if the configuration does not load
      */
     public synchronized String reload(io.radiusward.common.config.Config raw) {
+        VirtualServers.VirtualServer first = virtualServers.get(0);
+        if (!VirtualServers.from(raw, first.host(), first.accountingPort(), first.authPort())
+                .all()
+                .equals(virtualServers.all())) {
+            throw new io.radiusward.common.config.ConfigException("virtual-server: virtual servers and their ports"
+                    + " change with a restart only; nothing was reloaded");
+        }
         NasRegistry fresh = NasRegistry.configured(raw);
         java.time.Duration delay = rejectDelay(raw);
         TacacsRulesFile tacacsRules = tacacsAgent != null && tacacsAgent.authorizations() != null
@@ -480,10 +511,93 @@ public final class RadiusServer implements AutoCloseable {
             authStats.counters().write(json);
             json.end();
         }
+        json.object("virtualServers");
+        for (VirtualServers.VirtualServer v : virtualServers.all()) {
+            json.object(v.name())
+                    .field("source", "file")
+                    .field("host", v.host())
+                    .object("accounting")
+                    .field("port", udpAgent.localPort(v.index()))
+                    .field("state", udpAgent.localPort(v.index()) >= 0 ? "listening" : "starting")
+                    .field("requests", virtualServerStats.accounting(v.index()))
+                    .end();
+            if (authAgent != null) {
+                json.object("auth")
+                        .field("port", authAgent.localPort(v.index()))
+                        .field("state", authAgent.localPort(v.index()) >= 0 ? "listening" : "starting")
+                        .field("requests", virtualServerStats.access(v.index()))
+                        .end();
+            }
+            json.field("unknownNas", virtualServerStats.unknownNas(v.index())).end();
+        }
+        json.end();
         return json.object("log")
                 .field("dropped", NonBlockingQueueFullPolicy.dropped())
                 .end()
                 .finish();
+    }
+
+    /** Requests per virtual server and socket (ADR 0074), {@code default} included. */
+    private void writeVirtualServers(PrometheusWriter w, String id) {
+        w.counter(
+                "radiusward_server_virtual_server_requests_total",
+                "RADIUS packets per virtual server and socket, before they are checked");
+        for (VirtualServers.VirtualServer v : virtualServers.all()) {
+            w.sample(
+                    virtualServerStats.accounting(v.index()),
+                    "server",
+                    id,
+                    "virtual_server",
+                    v.name(),
+                    "socket",
+                    "accounting");
+            if (authAgent != null) {
+                w.sample(
+                        virtualServerStats.access(v.index()),
+                        "server",
+                        id,
+                        "virtual_server",
+                        v.name(),
+                        "socket",
+                        "auth");
+            }
+        }
+        w.counter(
+                "radiusward_server_virtual_server_unknown_nas_total",
+                "Packets from addresses that are no NAS entry of the virtual server they reached");
+        for (VirtualServers.VirtualServer v : virtualServers.all()) {
+            w.sample(virtualServerStats.unknownNas(v.index()), "server", id, "virtual_server", v.name());
+        }
+    }
+
+    /** The NAS entries, of every virtual server. */
+    NasRegistry registry() {
+        return registry;
+    }
+
+    /** The virtual servers of this RADIUS server (ADR 0074), {@code default} first. */
+    public VirtualServers virtualServers() {
+        return virtualServers;
+    }
+
+    /** Requests per virtual server. */
+    public VirtualServerStats virtualServerStats() {
+        return virtualServerStats;
+    }
+
+    /** The accounting port of virtual server {@code name} actually bound; waits briefly for the bind. */
+    public int accountingPort(String name) {
+        awaitBound(() -> stats.bound());
+        return udpAgent.localPort(virtualServers.named(name).index());
+    }
+
+    /** The authentication port of virtual server {@code name} actually bound, -1 when authentication is off. */
+    public int authPort(String name) {
+        if (authAgent == null) {
+            return -1;
+        }
+        awaitBound(() -> authStats.bound());
+        return authAgent.localPort(virtualServers.named(name).index());
     }
 
     /** {@code /metrics}: every packet counter by result, pending requests, cache size, connection, JVM. */
@@ -515,6 +629,7 @@ public final class RadiusServer implements AutoCloseable {
             }
         }
         writeCertificateExpiry(w, id);
+        writeVirtualServers(w, id);
         if (radsecAgent != null) {
             radsecAgent.writeMetrics(w, id);
         }

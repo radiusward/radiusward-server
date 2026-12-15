@@ -23,8 +23,27 @@ final class RadsecLink {
 
     /** Requests: route (8), NAS index (4), packet. Replies: route (8), packet. */
     static final int PACKET_MSG = 1;
-    /** The route of a packet that came over UDP: answered from the socket. */
+    /** The route of a packet that came over UDP on {@code default}'s socket: answered from that socket. */
     static final long UDP = -1;
+
+    /**
+     * The route of a packet that came over UDP on the socket of virtual server {@code socket} (ADR 0074): -1 for
+     * {@code default}, -2, -3 … for the others, answered from the same socket. These values have bits 16–63 all set,
+     * which no TACACS+ route has ({@link TacacsLink}), and a RadSec route is never negative.
+     */
+    static long udp(int socket) {
+        return -1L - socket;
+    }
+
+    /** Whether a route is a datagram's (from any virtual server's socket). */
+    static boolean isUdp(long route) {
+        return route < 0 && route >= -VirtualServers.MAX;
+    }
+
+    /** The socket (virtual server index) of a datagram's route. */
+    static int udpSocket(long route) {
+        return (int) (-1L - route);
+    }
 
     private static final int RING_CAPACITY = 1 << 20;
 
@@ -57,7 +76,7 @@ final class RadsecLink {
             int length,
             java.net.InetSocketAddress to,
             long route) {
-        if (route != UDP) {
+        if (!isUdp(route)) {
             return toRadsec != null && reply(toRadsec, route, view, 0, length); // no ring: no RadSec
         }
         buffer.clear().limit(length);

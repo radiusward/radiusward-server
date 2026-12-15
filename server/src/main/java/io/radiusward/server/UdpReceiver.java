@@ -32,13 +32,25 @@ final class UdpReceiver {
     }
 
     private final String purpose;
-    private final ByteBuffer receiveBuffer = BufferUtil.allocateDirectAligned(RadiusPacket.MAX_LENGTH + 64, 64);
-    private final UnsafeBuffer received = new UnsafeBuffer(receiveBuffer);
+    private final ByteBuffer receiveBuffer;
+    private final UnsafeBuffer received;
     private DatagramChannel channel;
 
     /** @param purpose what the socket receives, for the log ({@code RADIUS accounting}) */
     UdpReceiver(String purpose) {
         this.purpose = purpose;
+        this.receiveBuffer = BufferUtil.allocateDirectAligned(RadiusPacket.MAX_LENGTH + 64, 64);
+        this.received = new UnsafeBuffer(receiveBuffer);
+    }
+
+    /**
+     * A further socket of the same agent (another virtual server's, ADR 0074), receiving into {@code first}'s buffer:
+     * the agent handles one packet at a time, and reads it from one place whichever socket it came from.
+     */
+    UdpReceiver(String purpose, UdpReceiver first) {
+        this.purpose = purpose;
+        this.receiveBuffer = first.receiveBuffer;
+        this.received = first.received;
     }
 
     void open(String host, int port, int socketReceiveBuffer) throws IOException {

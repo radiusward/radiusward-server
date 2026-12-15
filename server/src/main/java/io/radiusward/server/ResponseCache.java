@@ -107,8 +107,11 @@ final class ResponseCache {
             DirectBuffer received) {
         int auth = packet.authenticatorOffset();
         return key(
-                route == RadsecLink.UDP ? from.getAddress().hashCode() : RadsecLink.generation(route),
-                route == RadsecLink.UDP ? from.getPort() : RadsecLink.connection(route),
+                RadsecLink.isUdp(route) ? from.getAddress().hashCode() : RadsecLink.generation(route),
+                // the virtual server's socket too: the same NAS may send to two of them
+                RadsecLink.isUdp(route)
+                        ? from.getPort() | RadsecLink.udpSocket(route) << 16
+                        : RadsecLink.connection(route),
                 packet.identifier(),
                 received.getLong(auth),
                 received.getLong(auth + 8));
