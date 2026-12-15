@@ -6,7 +6,6 @@ package io.radiusward.server;
 
 import io.radiusward.common.management.PrometheusWriter;
 import java.util.ArrayList;
-import java.util.IdentityHashMap;
 import java.util.List;
 
 /**
@@ -17,61 +16,93 @@ import java.util.List;
  */
 final class VirtualServerHandlers implements AccessHandler, AutoCloseable {
 
-    /** By virtual server index; the same object where a virtual server uses {@code default}'s. */
-    private final AccessHandler[] byVirtualServer;
-    /** The slot of each virtual server's handler in the context's state array. */
-    private final int[] slot;
+    /** The handlers by virtual server, each one's state slot, how many distinct: replaced whole on a reload (V5a). */
+    private record Table(AccessHandler[] byVirtualServer, int[] slot, int distinct, List<AccessHandler> own) {}
 
-    private final int distinct;
-    /** The handlers of their own, besides {@code default}'s: closed with this. */
-    private final List<AccessHandler> own;
+    private volatile Table table;
 
     VirtualServerHandlers(AccessHandler[] byVirtualServer) {
-        this.byVirtualServer = byVirtualServer.clone();
-        this.slot = new int[byVirtualServer.length];
-        IdentityHashMap<AccessHandler, Integer> slots = new IdentityHashMap<>();
+        this.table = table(byVirtualServer, List.of());
+    }
+
+    /**
+     * The handlers by index; a handler already here keeps its state slot, so the workers' caches survive a reload, and
+     * a new one is added after them.
+     */
+    private static Table table(AccessHandler[] byVirtualServer, List<AccessHandler> order) {
+        AccessHandler[] by = byVirtualServer.clone();
+        int[] slot = new int[by.length];
+        List<AccessHandler> slots = new ArrayList<>(order);
         List<AccessHandler> others = new ArrayList<>();
-        for (int i = 0; i < byVirtualServer.length; i++) {
-            AccessHandler h = byVirtualServer[i];
-            Integer s = slots.get(h);
-            if (s == null) {
+        for (int i = 0; i < by.length; i++) {
+            AccessHandler h = by[i] == null ? by[0] : by[i]; // an index a reload removed: default's, never used
+            by[i] = h;
+            int s = indexOf(slots, h);
+            if (s < 0) {
                 s = slots.size();
-                slots.put(h, s);
-                if (i > 0) {
-                    others.add(h);
-                }
+                slots.add(h);
             }
             slot[i] = s;
+            if (i > 0 && h != by[0] && indexOf(others, h) < 0) {
+                others.add(h);
+            }
         }
-        this.distinct = slots.size();
-        this.own = List.copyOf(others);
+        return new Table(by, slot, slots.size(), List.copyOf(others));
+    }
+
+    private static int indexOf(List<AccessHandler> list, AccessHandler h) {
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i) == h) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** The handlers after a reload (V5a): grown by new virtual servers, the existing ones as they were. */
+    synchronized void replace(AccessHandler[] byVirtualServer) {
+        Table t = table;
+        List<AccessHandler> order = new ArrayList<>();
+        for (int i = 0; i < t.byVirtualServer().length; i++) {
+            if (indexOf(order, t.byVirtualServer()[i]) < 0) {
+                order.add(t.byVirtualServer()[i]);
+            }
+        }
+        this.table = table(byVirtualServer, order);
     }
 
     /** Whether any virtual server decides with a handler of its own. */
     boolean any() {
-        return distinct > 1;
+        return table.distinct() > 1;
     }
 
     AccessHandler forVirtualServer(int index) {
-        return byVirtualServer[index];
+        AccessHandler[] by = table.byVirtualServer();
+        return index < by.length ? by[index] : by[0];
     }
 
-    /** The handlers of virtual servers' own, without {@code default}'s. */
+    /** How many virtual servers it has handlers for. */
+    int size() {
+        return table.byVirtualServer().length;
+    }
+
+    /** The handlers of their own, without {@code default}'s. */
     List<AccessHandler> own() {
-        return own;
+        return table.own();
     }
 
     @Override
     public int handle(AccessContext context) {
+        Table t = table;
         int index = context.virtualServer();
         Object[] states = context.handlerState() instanceof Object[] s ? s : null;
-        if (states == null) {
-            states = new Object[distinct]; // once per worker context
+        if (states == null || states.length < t.distinct()) {
+            states = states == null ? new Object[t.distinct()] : java.util.Arrays.copyOf(states, t.distinct());
         }
-        int at = slot[index];
+        int at = t.slot()[index];
         context.handlerState(states[at]);
         try {
-            return byVirtualServer[index].handle(context);
+            return t.byVirtualServer()[index].handle(context);
         } finally {
             states[at] = context.handlerState();
             context.handlerState(states);
@@ -81,13 +112,13 @@ final class VirtualServerHandlers implements AccessHandler, AutoCloseable {
     /** {@code default}'s series only: a virtual server's own stores would repeat its labels. */
     @Override
     public void writeMetrics(PrometheusWriter w, String radiusServer) {
-        byVirtualServer[0].writeMetrics(w, radiusServer);
+        table.byVirtualServer()[0].writeMetrics(w, radiusServer);
     }
 
     /** Closes the virtual servers' own handlers; {@code default}'s is the RADIUS server's to close. */
     @Override
     public void close() throws Exception {
-        for (AccessHandler h : own) {
+        for (AccessHandler h : table.own()) {
             if (h instanceof AutoCloseable c) {
                 c.close();
             }

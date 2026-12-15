@@ -129,8 +129,8 @@ final class AuthAgent implements Agent, Proxy.Replies {
 
     void rejectDelay(int index, java.time.Duration delay) {
         long[] next = rejectDelayByVirtualServer == null
-                ? new long[Math.max(index + 1, sockets.size())]
-                : java.util.Arrays.copyOf(rejectDelayByVirtualServer, Math.max(index + 1, sockets.size()));
+                ? new long[Math.max(index + 1, VirtualServers.MAX)]
+                : java.util.Arrays.copyOf(rejectDelayByVirtualServer, Math.max(index + 1, VirtualServers.MAX));
         if (rejectDelayByVirtualServer == null) {
             java.util.Arrays.fill(next, -1);
         }
@@ -144,9 +144,8 @@ final class AuthAgent implements Agent, Proxy.Replies {
      */
     private long rejectDelay(int slot) {
         long[] byVirtualServer = rejectDelayByVirtualServer;
-        long route = slots.route[slot];
-        if (byVirtualServer != null && RadsecLink.isUdp(route)) {
-            int index = RadsecLink.udpSocket(route);
+        if (byVirtualServer != null) {
+            int index = slots.virtualServer[slot];
             if (index > 0 && index < byVirtualServer.length && byVirtualServer[index] >= 0) {
                 return byVirtualServer[index];
             }
@@ -255,6 +254,21 @@ final class AuthAgent implements Agent, Proxy.Replies {
                 (from, route, length) -> onPacket(from, null, route, length));
     }
 
+    /** The virtual servers after a reload (V5a): their sockets change when the agent next receives. */
+    void virtualServersChanged(VirtualServers servers) {
+        sockets.plan(servers);
+    }
+
+    /** The sockets of every virtual server and their state, for {@code /state} and the API; any thread. */
+    java.util.List<VirtualServerSockets.Port> ports() {
+        return sockets.ports();
+    }
+
+    /** Closes a port a virtual server moved away from (V5a); done when the agent next receives. */
+    void closePort(int virtualServer, int port) {
+        sockets.close(virtualServer, port);
+    }
+
     @Override
     public void onStart() {
         try {
@@ -338,7 +352,7 @@ final class AuthAgent implements Agent, Proxy.Replies {
             stats.increment(AuthStats.Counter.MALFORMED);
             return;
         }
-        int virtualServer = radsecNas != null ? 0 : RadsecLink.udpSocket(route);
+        int virtualServer = radsecNas != null ? 0 : sockets.virtualServer(route);
         NasClient nas = radsecNas != null ? radsecNas : registry.lookup(virtualServer, from.getAddress());
         if (virtualServerStats != null) {
             virtualServerStats.access(virtualServer, nas == null);
@@ -398,6 +412,7 @@ final class AuthAgent implements Agent, Proxy.Replies {
         slots.requestLength[slot] = packet.length();
         slots.source[slot] = from;
         slots.route[slot] = route;
+        slots.virtualServer[slot] = virtualServer; // the worker's stores, keys and log (ADR 0074)
         slots.nas[slot] = nas;
         slots.cacheKey[slot] = key;
         if (!slots.work.offer(slots.ids[slot])) {

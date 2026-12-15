@@ -126,8 +126,8 @@ public final class NasRegistry {
      * up on demand stay. Requests already received keep the entry they arrived with.
      */
     void replace(NasRegistry other) {
-        if (other.tables.length != tables.length) {
-            throw new ConfigException("virtual-server: virtual servers were added or removed; that needs a restart");
+        if (other.tables.length < tables.length) {
+            throw new IllegalArgumentException("virtual server indexes are never given back while the server runs");
         }
         this.virtualServerOf = other.virtualServerOf;
         this.all = other.all;
@@ -140,9 +140,17 @@ public final class NasRegistry {
 
     /** The configured entries alone, without {@code nas.dynamic.*} (a reload keeps the running lookups). */
     static NasRegistry configured(Config config) {
+        return configured(config, null);
+    }
+
+    /** As after a reload (V5a): the virtual servers keep the indexes {@code previous} gave them. */
+    static NasRegistry configured(Config config, VirtualServers previous) {
         List<NasClient> clients = NasConfig.entries(config);
-        List<String> names = VirtualServers.names(config);
-        return new NasRegistry(clients, NasConfig.virtualServers(config, clients, names), names.size());
+        Map<String, Integer> indexes = VirtualServers.indexes(config, previous);
+        int capacity = Math.max(
+                previous == null ? 0 : previous.size(),
+                indexes.values().stream().mapToInt(Integer::intValue).max().orElse(0) + 1);
+        return new NasRegistry(clients, NasConfig.virtualServers(config, clients, indexes), capacity);
     }
 
     public static NasRegistry from(Config config) {

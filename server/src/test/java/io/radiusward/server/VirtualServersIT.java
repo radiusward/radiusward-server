@@ -192,17 +192,20 @@ class VirtualServersIT {
             }
 
             Map<String, String> moved = new HashMap<>(settings);
-            moved.put("virtual-server.marina.auth.port", "21899");
-            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(moved))))
-                    .as("ports change with a restart only")
-                    .hasMessageContaining("change with a restart only");
-            moved.put("virtual-server.marina.auth.port", "0");
             moved.put("nas.pier.address", "127.0.0.1");
             radius.reload(Config.of(moved));
             byte[] afterReload = AuthAgentTest.accessRequest(4, "arctangent", true, false);
             AuthAgentTest.assertSignedReplyTo(
                     exchange(afterReload, marinaPort).packet(), afterReload, RadiusCode.ACCESS_ACCEPT);
         }
+    }
+
+    private static HttpResponse<String> post(HttpClient client, String url, String token) throws Exception {
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url)).POST(HttpRequest.BodyPublishers.noBody());
+        if (token != null) {
+            b.header("Authorization", "Bearer " + token);
+        }
+        return client.send(b.build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private static HttpResponse<String> get(HttpClient client, String url, String token) throws Exception {
@@ -504,6 +507,148 @@ class VirtualServersIT {
                     .isNull();
             byte[] after = AuthAgentTest.accessRequest(5, "nemo", "arctangent", fresh);
             AuthAgentTest.assertSignedReplyTo(exchange(after, port).packet(), after, RadiusCode.ACCESS_ACCEPT, fresh);
+        }
+    }
+
+    /**
+     * V5a: a reload moves a virtual server's port (the old one drains until closed), adds one (its port opens, with
+     * stores of its own if it has them) and removes one (its port closes), all without a restart.
+     */
+    @Test
+    void aReloadMovesAddsAndRemovesVirtualServersWithoutARestart() throws Exception {
+        Path staff = Files.writeString(dir.resolve("staff"), "nemo    Cleartext-Password := \"arctangent\"\n");
+        Path guests = Files.writeString(dir.resolve("guests"), "guest-1 Cleartext-Password := \"lounge-pass\"\n");
+        String secret = new String(AuthAgentTest.SECRET, StandardCharsets.US_ASCII);
+        Map<String, String> settings = new HashMap<>(Map.of(
+                "auth.stores", "staff",
+                "auth.store.staff.type", "file",
+                "auth.store.staff.path", staff.toString(),
+                "auth.plugins.dir", dir.resolve("no-plugins").toString(),
+                "auth.reject.delay", "0s",
+                "virtual-server.harbour.accounting.port", "0",
+                "virtual-server.harbour.auth.port", "0",
+                "nas.local.address", "127.0.0.1",
+                "nas.local.secret", secret));
+        settings.putAll(Map.of(
+                "nas.hotel.address", "127.0.0.1",
+                "nas.hotel.secret", secret,
+                "nas.hotel.virtual-server", "harbour"));
+        Config config = Config.of(settings);
+        AuthConfig auth = new AuthConfig(true, 0, 2, 256, 4096, Duration.ofSeconds(10));
+        ServerConfig server =
+                UdpAgentTest.config(Duration.ZERO, 1024, dir.resolve("aeron").toString());
+        try (RadiusServer radius = RadiusServer.builder(server, NasRegistry.from(config))
+                .auth(auth)
+                .handlerFactory(RadiusServer.storeHandler(config, auth))
+                .virtualServers(VirtualServers.from(config, server.listenHost(), server.listenPort(), 0))
+                .virtualServerHandlers((dictionary, v) -> VirtualServerAuth.own(config, v.name())
+                        ? RadiusServer.storeHandler(VirtualServerAuth.of(config, v.name()), auth)
+                                .apply(dictionary)
+                        : null)
+                .start()) {
+            int before = radius.authPort("harbour");
+            assertThat(decide(before, "nemo", "arctangent")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+
+            // 1. harbour moves to another port: the new one answers, the old one drains
+            int after = io.radiusward.testing.Ports.freePort();
+            settings.put("virtual-server.harbour.auth.port", Integer.toString(after));
+            radius.reload(Config.of(settings));
+            Await.until(Duration.ofSeconds(5), "harbour on its new port", () -> radius.authPort("harbour") == after);
+            assertThat(decide(after, "nemo", "arctangent")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+            assertThat(decide(before, "nemo", "arctangent"))
+                    .as("draining: still answers")
+                    .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+            assertThat(radius.stateJson()).contains("\"draining\":\"" + before + "\"");
+
+            // 2. closed through the API: the old port goes quiet
+            com.sun.net.httpserver.HttpServer http =
+                    com.sun.net.httpserver.HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            http.createContext("/virtual-servers", new VirtualServersApi(TOKEN, radius));
+            http.start();
+            try (HttpClient client = HttpClient.newHttpClient()) {
+                String base = "http://127.0.0.1:" + http.getAddress().getPort() + "/virtual-servers";
+                HttpResponse<String> listed = get(client, base, TOKEN);
+                assertThat(listed.body())
+                        .contains("\"port\":" + before + ",\"state\":\"draining\"")
+                        .contains("\"port\":" + after + ",\"state\":\"listening\"");
+                assertThat(post(client, base + "/nowhere/ports/" + before + "/close", TOKEN)
+                                .statusCode())
+                        .isEqualTo(404);
+                assertThat(post(client, base + "/harbour/ports/" + before + "/close", null)
+                                .statusCode())
+                        .isEqualTo(401);
+                HttpResponse<String> closed = post(client, base + "/harbour/ports/" + before + "/close", TOKEN);
+                assertThat(closed.statusCode()).isEqualTo(202);
+                assertThat(closed.body()).contains("\"closing\":" + before);
+            } finally {
+                http.stop(0);
+            }
+            Await.until(
+                    Duration.ofSeconds(5),
+                    "the old port closed",
+                    () -> radius.ports("auth").stream().noneMatch(p -> p.port() == before));
+            assertThat(exchange(AuthAgentTest.accessRequest(9, "nemo", "arctangent", AuthAgentTest.SECRET), before))
+                    .isNull();
+
+            // 3. marina is added: its port opens
+            settings.putAll(Map.of(
+                    "virtual-server.marina.accounting.port", "0",
+                    "virtual-server.marina.auth.port", "0",
+                    "nas.pier.address", "127.0.0.1",
+                    "nas.pier.secret", secret,
+                    "nas.pier.virtual-server", "marina"));
+            radius.reload(Config.of(settings));
+            Await.until(Duration.ofSeconds(5), "marina listening", () -> radius.authPort("marina") > 0);
+            int marina = radius.authPort("marina");
+            assertThat(decide(marina, "nemo", "arctangent")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+
+            // 4. lounge is added with stores of its own: it decides with them only
+            settings.putAll(Map.of(
+                    "virtual-server.lounge.accounting.port", "0",
+                    "virtual-server.lounge.auth.port", "0",
+                    "virtual-server.lounge.auth.stores", "guests",
+                    "virtual-server.lounge.auth.store.guests.type", "file",
+                    "virtual-server.lounge.auth.store.guests.path", guests.toString(),
+                    "nas.desk.address", "127.0.0.1",
+                    "nas.desk.secret", secret,
+                    "nas.desk.virtual-server", "lounge"));
+            radius.reload(Config.of(settings));
+            Await.until(Duration.ofSeconds(5), "lounge listening", () -> radius.authPort("lounge") > 0);
+            int lounge = radius.authPort("lounge");
+            assertThat(decide(lounge, "guest-1", "lounge-pass")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+            assertThat(decide(lounge, "nemo", "arctangent"))
+                    .as("its own store only")
+                    .isEqualTo(RadiusCode.ACCESS_REJECT);
+            assertThat(radius.authentication(
+                                    radius.virtualServers().named("lounge").index())
+                            .own())
+                    .isTrue();
+
+            // 5. marina is removed: its port closes
+            settings.keySet().removeIf(k -> k.startsWith("virtual-server.marina.") || k.startsWith("nas.pier."));
+            radius.reload(Config.of(settings));
+            Await.until(
+                    Duration.ofSeconds(5),
+                    "marina's port closed",
+                    () -> radius.ports("auth").stream().noneMatch(p -> p.port() == marina));
+            assertThat(exchange(AuthAgentTest.accessRequest(10, "nemo", "arctangent", AuthAgentTest.SECRET), marina))
+                    .isNull();
+            assertThat(radius.virtualServers().named("marina")).isNull();
+            assertThat(radius.virtualServers().named("lounge").index())
+                    .as("indexes stay")
+                    .isEqualTo(3);
+
+            // 6. a new virtual server with proxy settings of its own waits for a restart
+            Map<String, String> proxied = new HashMap<>(settings);
+            proxied.putAll(Map.of(
+                    "virtual-server.pier2.accounting.port", "0",
+                    "virtual-server.pier2.auth.port", "0",
+                    "virtual-server.pier2.proxy.enabled", "false"));
+            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(proxied))))
+                    .hasMessageContaining("starts with a restart");
+            assertThat(radius.virtualServers().named("pier2"))
+                    .as("nothing reloaded")
+                    .isNull();
         }
     }
 }

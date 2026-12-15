@@ -90,17 +90,18 @@ final class NasConfig {
      * index in {@code names} ({@link VirtualServers#names}). An entry of another virtual server is reached over UDP on
      * that virtual server's ports only, so it needs an address and none of the other transports (ADR 0074, V1).
      */
-    static Map<String, Integer> virtualServers(Config config, List<NasClient> clients, List<String> names) {
+    static Map<String, Integer> virtualServers(Config config, List<NasClient> clients, Map<String, Integer> indexes) {
         Map<String, Integer> of = new HashMap<>();
         for (NasClient c : clients) {
             String prefix = "nas." + c.name() + ".";
             String vs = config.string(prefix + "virtual-server", VirtualServers.DEFAULT)
                     .trim();
-            int index = names.indexOf(vs);
-            if (index < 0) {
-                throw new ConfigException(
-                        prefix + "virtual-server: no virtual server " + vs + "; known: " + String.join(", ", names));
+            Integer found = indexes.get(vs);
+            if (found == null) {
+                throw new ConfigException(prefix + "virtual-server: no virtual server " + vs + "; known: "
+                        + String.join(", ", indexes.keySet()));
             }
+            int index = found;
             if (index > 0) {
                 if (c.certificateOnly()) {
                     throw new ConfigException(prefix + "virtual-server: an entry of " + vs + " needs an address: it is"

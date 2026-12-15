@@ -24,9 +24,9 @@ final class AccessWorker extends SlotWorker {
 
     private final AccessSlots slots;
     /** By virtual server: what its users' keys mix in (ADR 0074, V3); {@code default}'s only without any. */
-    private long[] userSalts = {0};
+    private volatile long[] userSalts = {0};
     /** By virtual server: its name, for the authentication log and traces (V4). */
-    private String[] virtualServerNames = {VirtualServers.DEFAULT};
+    private volatile String[] virtualServerNames = {VirtualServers.DEFAULT};
 
     private final AccessHandler handler;
     private final AuthStats stats;
@@ -74,8 +74,7 @@ final class AccessWorker extends SlotWorker {
     int decide(int slot) {
         NasClient nas = slots.nas[slot];
         context.reset(slots.requests, AccessSlots.requestOffset(slot), slots.requestLength[slot], nas);
-        long route = slots.route[slot];
-        int virtualServer = RadsecLink.isUdp(route) ? RadsecLink.udpSocket(route) : 0; // other transports: default
+        int virtualServer = slots.virtualServer[slot]; // as its socket's slot says; other transports: default
         context.virtualServer(virtualServer);
         context.userSalt(userSalts[virtualServer]);
         Tracer t = tracer;

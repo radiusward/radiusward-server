@@ -101,8 +101,23 @@ public final class CoaService {
     /** The virtual servers whose users can be named (ADR 0074, V3); {@code default} only without. */
     private volatile VirtualServers virtualServers;
 
-    void virtualServers(VirtualServers servers) {
+    /** Every name an index has had since start (V5a): a NAS entry's index finds one while a reload swaps them. */
+    private volatile String[] namesByIndex = {VirtualServers.DEFAULT};
+
+    synchronized void virtualServers(VirtualServers servers) {
+        String[] names = java.util.Arrays.copyOf(namesByIndex, Math.max(namesByIndex.length, servers.size()));
+        for (VirtualServers.VirtualServer v : servers.all()) {
+            names[v.index()] = v.name(); // an index is never given to another name
+        }
+        this.namesByIndex = names;
         this.virtualServers = servers;
+    }
+
+    /** The name of the virtual server of NAS entry {@code nas}. */
+    String virtualServerOf(NasClient nas) {
+        int index = registry.virtualServerOf(nas);
+        String[] names = namesByIndex;
+        return index < names.length && names[index] != null ? names[index] : VirtualServers.DEFAULT;
     }
 
     /** Disconnect-Request to every active session of the user (of {@code default}). */
@@ -132,11 +147,7 @@ public final class CoaService {
                 .filter(c -> c.name().equals(nasName))
                 .findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("no NAS entry " + nasName));
-        VirtualServers servers = virtualServers;
-        int index = registry.virtualServerOf(nas);
-        return servers == null || index == 0
-                ? VirtualServers.DEFAULT
-                : servers.get(index).name();
+        return virtualServerOf(nas);
     }
 
     /** The salt of a virtual server this RADIUS server has; an unknown one is the caller's mistake. */

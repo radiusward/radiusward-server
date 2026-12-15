@@ -55,9 +55,11 @@ public final class RadiusServer implements AutoCloseable {
     private final StoreSweep sweep;
     private final CoaRelay coaRelay;
     private final DynamicClients dynamicClients;
-    private final VirtualServers virtualServers;
+    private volatile VirtualServers virtualServers; // replaced by a reload (V5a)
     private final VirtualServerStats virtualServerStats;
-    private final VirtualServerHandlers virtualServerHandlers; // null: every virtual server decides with default's
+    private final VirtualServerHandlers virtualServerHandlers; // null without authentication
+    /** Builds the handler of a virtual server with authentication settings of its own; {@code null}: none. */
+    private final java.util.function.BiFunction<Dictionary, VirtualServers.VirtualServer, AccessHandler> ownHandlers;
 
     /** What {@link ServerAssembly} built and started; {@code null} for what is not configured. */
     record Parts(
@@ -83,7 +85,8 @@ public final class RadiusServer implements AutoCloseable {
             TacacsAgent tacacsAgent,
             VirtualServers virtualServers,
             VirtualServerStats virtualServerStats,
-            VirtualServerHandlers virtualServerHandlers) {}
+            VirtualServerHandlers virtualServerHandlers,
+            java.util.function.BiFunction<Dictionary, VirtualServers.VirtualServer, AccessHandler> ownHandlers) {}
 
     RadiusServer(Parts p) {
         this.config = p.config();
@@ -109,6 +112,7 @@ public final class RadiusServer implements AutoCloseable {
         this.virtualServers = p.virtualServers();
         this.virtualServerStats = p.virtualServerStats();
         this.virtualServerHandlers = p.virtualServerHandlers();
+        this.ownHandlers = p.ownHandlers();
     }
 
     /** An accounting-only RADIUS server. */
@@ -458,14 +462,20 @@ public final class RadiusServer implements AutoCloseable {
      * @throws io.radiusward.common.config.ConfigException if the configuration does not load
      */
     public synchronized String reload(io.radiusward.common.config.Config raw) {
-        VirtualServers.VirtualServer first = virtualServers.get(0);
-        if (!VirtualServers.from(raw, first.host(), first.accountingPort(), first.authPort())
-                .all()
-                .equals(virtualServers.all())) {
-            throw new io.radiusward.common.config.ConfigException("virtual-server: virtual servers and their ports"
-                    + " change with a restart only; nothing was reloaded");
+        VirtualServers current = virtualServers;
+        VirtualServers.VirtualServer first = current.get(0);
+        // ADR 0074, V5a: virtual servers come and go and move their ports with a reload; default's ports do not
+        VirtualServers next = VirtualServers.from(raw, first.host(), first.accountingPort(), first.authPort(), current);
+        for (VirtualServers.VirtualServer v : next.all()) {
+            if (v.index() > 0 && current.byIndex(v.index()) == null && VirtualServerProxy.own(raw, v.name())) {
+                throw new io.radiusward.common.config.ConfigException("virtual-server." + v.name() + ".proxy: a new"
+                        + " virtual server with proxy settings of its own starts with a restart; nothing was reloaded");
+            }
         }
-        for (VirtualServers.VirtualServer v : virtualServers.all()) {
+        for (VirtualServers.VirtualServer v : current.all()) {
+            if (next.byIndex(v.index()) == null) {
+                continue; // removed
+            }
             boolean ownNow =
                     virtualServerHandlers != null && virtualServerHandlers.forVirtualServer(v.index()) != handler;
             if (v.index() > 0 && authAgent != null && VirtualServerAuth.own(raw, v.name()) != ownNow) {
@@ -474,29 +484,30 @@ public final class RadiusServer implements AutoCloseable {
                         + " nothing was reloaded");
             }
         }
-        NasRegistry fresh = NasRegistry.configured(raw);
+        NasRegistry fresh = NasRegistry.configured(raw, current);
         java.time.Duration delay = rejectDelay(raw);
-        java.time.Duration[] delays = new java.time.Duration[virtualServers.size()];
+        java.time.Duration[] delays = new java.time.Duration[next.size()];
         java.util.List<StoreAccessHandler> ownStores = new java.util.ArrayList<>();
         java.util.List<AuthStores> ownNextStores = new java.util.ArrayList<>();
         java.util.List<AccessPolicies> ownPolicies = new java.util.ArrayList<>();
-        for (VirtualServers.VirtualServer v : virtualServers.all()) {
+        for (VirtualServers.VirtualServer v : next.all()) {
             io.radiusward.common.config.Config view = VirtualServerAuth.of(raw, v.name());
             delays[v.index()] = rejectDelay(view);
-            if (virtualServerHandlers != null
+            if (current.byIndex(v.index()) != null
+                    && virtualServerHandlers != null
                     && virtualServerHandlers.forVirtualServer(v.index()) != handler
                     && virtualServerHandlers.forVirtualServer(v.index()) instanceof StoreAccessHandler own) {
-                AuthStores next = AuthStores.from(
+                AuthStores ownNext = AuthStores.from(
                         view, workers.size(), dictionary, own.stores().plugins());
                 try {
                     ownPolicies.add(AccessPolicies.from(view, dictionary));
                 } catch (RuntimeException e) {
-                    next.close();
+                    ownNext.close();
                     ownNextStores.forEach(AuthStores::close);
                     throw e;
                 }
                 ownStores.add(own);
-                ownNextStores.add(next);
+                ownNextStores.add(ownNext);
             }
         }
         TacacsRulesFile tacacsRules = tacacsAgent != null && tacacsAgent.authorizations() != null
@@ -523,11 +534,59 @@ public final class RadiusServer implements AutoCloseable {
                 throw e;
             }
         }
+        // built last: a reload that fails before here leaves nothing behind
+        AccessHandler[] nextHandlers = null; // by index, a new virtual server's own built here (V5a)
+        if (virtualServerHandlers != null) {
+            nextHandlers = new AccessHandler[next.size()];
+            for (int i = 0; i < nextHandlers.length; i++) {
+                nextHandlers[i] =
+                        i < virtualServerHandlers.size() ? virtualServerHandlers.forVirtualServer(i) : handler;
+            }
+            for (VirtualServers.VirtualServer v : next.all()) {
+                boolean added = v.index() > 0 && current.byIndex(v.index()) == null;
+                if (added && handler instanceof StoreAccessHandler defaults && VirtualServerAuth.own(raw, v.name())) {
+                    try { // from the reloaded settings: the start-up ones do not know it
+                        io.radiusward.common.config.Config view = VirtualServerAuth.of(raw, v.name());
+                        StoreAccessHandler own = new StoreAccessHandler(
+                                AuthStores.from(
+                                        view,
+                                        workers.size(),
+                                        dictionary,
+                                        defaults.stores().plugins()),
+                                dictionary,
+                                System::currentTimeMillis);
+                        own.policies(AccessPolicies.from(view, dictionary));
+                        own.proxyInner(defaults.innerProxy()); // default's realms: it has none of its own
+                        nextHandlers[v.index()] = own;
+                    } catch (RuntimeException e) {
+                        closeNew(nextHandlers);
+                        ownNextStores.forEach(AuthStores::close);
+                        if (nextStores != null) {
+                            nextStores.close();
+                        }
+                        throw e;
+                    }
+                } else if (added) {
+                    nextHandlers[v.index()] = handler;
+                }
+            }
+        }
         int before = registry.clients().size();
+        if (coaService != null) {
+            coaService.virtualServers(next); // names first: a new entry's index is known before the entry
+        }
         registry.replace(fresh);
+        if (nextHandlers != null) {
+            virtualServerHandlers.replace(nextHandlers);
+        }
+        for (AccessWorker worker : workers) {
+            worker.virtualServers(next); // its keys and names before its sockets open
+        }
         rejectDelay(delay);
         for (int i = 1; i < delays.length; i++) {
-            rejectDelay(i, delays[i]);
+            if (delays[i] != null) { // null: an index a reload removed
+                rejectDelay(i, delays[i]);
+            }
         }
         for (int i = 0; i < ownStores.size(); i++) {
             ownStores.get(i).reload(ownNextStores.get(i), java.time.Duration.ofSeconds(30));
@@ -543,12 +602,74 @@ public final class RadiusServer implements AutoCloseable {
         if (tacacsRules != null) {
             tacacsRules.use(nextTacacs);
         }
+        udpAgent.virtualServersChanged(next); // sockets opened, moved and closed when the agents next receive
+        if (authAgent != null) {
+            authAgent.virtualServersChanged(next);
+        }
+        this.virtualServers = next;
         String summary = "NAS entries: " + fresh.clients().size() + " (were " + before + ")"
+                + ", virtual servers: " + next.all().size() + " (were "
+                + current.all().size() + ")"
                 + (stores != null ? ", stores: " + String.join(", ", nextStores.order()) : "")
                 + (nextTacacs != null ? ", TACACS+ rules: " + nextTacacs.size() : "")
                 + (ownStores.isEmpty() ? "" : ", virtual servers with their own stores: " + ownStores.size());
         LOG.info("configuration reloaded: {}", summary);
         return summary;
+    }
+
+    /** A virtual server's draining ports and the reason a new one failed (V5a), next to the one it listens on. */
+    private static void otherPorts(JsonWriter json, java.util.List<VirtualServerSockets.Port> ports, int index) {
+        StringBuilder draining = new StringBuilder();
+        String failed = null;
+        for (VirtualServerSockets.Port p : ports) {
+            if (p.virtualServer() != index) {
+                continue;
+            }
+            if (p.state() == VirtualServerSockets.State.DRAINING) {
+                draining.append(draining.isEmpty() ? "" : ",").append(p.port());
+            } else if (p.state() == VirtualServerSockets.State.FAILED) {
+                failed = p.error();
+            }
+        }
+        if (!draining.isEmpty()) {
+            json.field("draining", draining.toString());
+        }
+        if (failed != null) {
+            json.field("failed", failed);
+        }
+    }
+
+    /** Closes the handlers a failed reload built for new virtual servers. */
+    private void closeNew(AccessHandler[] built) {
+        for (int i = 0; i < built.length; i++) {
+            if (built[i] != null
+                    && built[i] != handler
+                    && (i >= virtualServerHandlers.size() || built[i] != virtualServerHandlers.forVirtualServer(i))
+                    && built[i] instanceof AutoCloseable c) {
+                CloseHelper.quietClose(c);
+            }
+        }
+    }
+
+    /**
+     * Closes the port {@code port} virtual server {@code name} moved away from (V5a), on both sockets where it drains;
+     * {@code false} for an unknown virtual server.
+     */
+    public boolean closePort(String name, int port) {
+        VirtualServers.VirtualServer v = virtualServers.named(name);
+        if (v == null || v.index() == 0) {
+            return false;
+        }
+        udpAgent.closePort(v.index(), port);
+        if (authAgent != null) {
+            authAgent.closePort(v.index(), port);
+        }
+        return true;
+    }
+
+    /** Every socket of the virtual servers and its state: accounting, then authentication. */
+    public java.util.List<VirtualServerSockets.Port> ports(String socket) {
+        return socket.equals("auth") ? (authAgent == null ? java.util.List.of() : authAgent.ports()) : udpAgent.ports();
     }
 
     /** The CoA HTTP API for the management server ({@code /coa/}), {@code null} without {@code coa.api.token}. */
@@ -611,14 +732,16 @@ public final class RadiusServer implements AutoCloseable {
                     .object("accounting")
                     .field("port", udpAgent.localPort(v.index()))
                     .field("state", udpAgent.localPort(v.index()) >= 0 ? "listening" : "starting")
-                    .field("requests", virtualServerStats.accounting(v.index()))
-                    .end();
+                    .field("requests", virtualServerStats.accounting(v.index()));
+            otherPorts(json, udpAgent.ports(), v.index());
+            json.end();
             if (authAgent != null) {
                 json.object("auth")
                         .field("port", authAgent.localPort(v.index()))
                         .field("state", authAgent.localPort(v.index()) >= 0 ? "listening" : "starting")
-                        .field("requests", virtualServerStats.access(v.index()))
-                        .end();
+                        .field("requests", virtualServerStats.access(v.index()));
+                otherPorts(json, authAgent.ports(), v.index());
+                json.end();
             }
             json.field("authentication", authentication(v.index()).own() ? "own" : "default")
                     .field("proxy", proxying(v.index()).settings())

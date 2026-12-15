@@ -121,7 +121,7 @@ answers it, with its own NAS entries ([ADR 0074](adr/0074-virtual-servers.md)). 
 | `virtual-server.<name>.auth.port` | — | its UDP authentication port; required while `server.auth.enabled`, refused without it |
 | `virtual-server.<name>.listen.host` | `server.listen.host` | the address its sockets listen on |
 | `virtual-server.<name>.api.token` | — | a bearer token that reaches this virtual server only, on the CoA, trace and virtual servers APIs; at least 16 characters, its own (never another's or an API's own token), use `${env:...}`; changes with a restart |
-| `config.api.token` | — | bearer token of `GET /virtual-servers` and `GET /virtual-servers/<name>` on the management port; at least 16 characters, use `${env:...}`; without it there is no API |
+| `config.api.token` | — | bearer token of `GET /virtual-servers`, `GET /virtual-servers/<name>` and `POST /virtual-servers/<name>/ports/<port>/close` on the management port; at least 16 characters, use `${env:...}`; without it there is no API |
 
 ```properties
 virtual-server.harbour-guests.accounting.port = 21813
@@ -189,14 +189,25 @@ nas.harbour-aps.virtual-server = harbour-guests
   virtual server it logs in to. A session that started before a server ran this version keeps its old key until it
   ends.
 - **Reload** applies changed NAS entries, their virtual server included, and each virtual server's own stores,
-  rules and reject delay; adding or removing a virtual server, changing its ports, or giving it authentication
-  settings of its own or taking them away needs a restart (a reload that tries is refused and changes nothing).
-- **Seen in** `/state` (`virtualServers`: ports, their state, requests, packets from unknown addresses, `authentication`
+  rules and reject delay, and adds, removes and moves virtual servers without a restart (V5a):
+  - a **new** one opens its ports, with authentication settings of its own if it has them;
+  - a **removed** one closes its ports (its NAS entries went with it);
+  - one whose **port or address changed** opens the new port and keeps the old one answering, `draining`, so NAS
+    clients can be moved over; close it with `POST /virtual-servers/<name>/ports/<port>/close` (`202`; `404` for an
+    unknown virtual server) or a restart. A new port that cannot be bound is reported `failed` with the reason, and
+    the old one keeps listening.
+
+  Still with a restart only: `default`'s ports, giving an existing virtual server authentication settings of its own
+  or taking them away, a new virtual server with proxy settings of its own, and API tokens (a reload that tries the
+  first three is refused and changes nothing). A removed virtual server's number is not given to another until a
+  restart; after 255 added since start a reload asks for one.
+- **Seen in** `/state` (`virtualServers`: ports, their state, `draining` ports and the reason a new one `failed`,
+  requests, packets from unknown addresses, `authentication`
   `own` or `default`, `proxy` `own`, `default` or `none`), `/metrics`
   (`radiusward_server_virtual_server_requests_total{virtual_server, socket}`,
   `radiusward_server_virtual_server_unknown_nas_total{virtual_server}`) and `GET /virtual-servers` with
-  `config.api.token` (the same, each one's NAS entries by name, its stores in order and the realms it proxies; never
-  a secret).
+  `config.api.token` (the same, a draining or failed port as a further entry with its `state`, each one's NAS
+  entries by name, its stores in order and the realms it proxies; never a secret).
 - **On Kubernetes** a virtual server's ports are not yet in the chart's Service: add them as extra ports.
 
 ## NAS entries from a database (server)

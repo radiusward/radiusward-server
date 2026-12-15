@@ -1,6 +1,6 @@
 # ADR 0074: Virtual RADIUS servers, split by ports
 
-Status: Accepted (2026-12-15); V1 to V4 done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
+Status: Accepted (2026-12-15); V1 to V4 and V5a done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
 ADR 0023 (Simultaneous-Use), ADR 0058 (authentication log) and ADR 0005 (state versions). Plan: V1–V6 below.
 
 ## Context
@@ -136,6 +136,13 @@ must also live somewhere other than the properties file, written through an API 
   trace and virtual servers APIs, next to their own tokens: its users and NAS entries only, trace conditions limited
   to its ports, itself only in the listing.
 - **V5** — RadSec, DTLS, TCP and TACACS+ ports per virtual server; ports opened and closed without a restart and
-  kept open after a change until closed; `server.exposed.ports` and the chart's values.
+  kept open after a change until closed; `server.exposed.ports` and the chart's values. **V5a**: a reload adds,
+  removes and moves file-defined virtual servers' UDP ports. The agents apply the new set on their own threads when
+  they next receive; a moved port keeps answering (`draining`) until `POST /virtual-servers/{name}/ports/{port}/close`
+  or a restart, and a port that cannot be bound is reported `failed` while the old one stays. Numbers stay: a kept
+  virtual server keeps its index, a new one gets the next never given, a removed one's is not given again until a
+  restart, so routes, arrays and cluster keys by index never point at another. A socket slot is never reused either.
+  A new virtual server gets its own authentication handler from the reloaded settings; one with proxy settings of
+  its own, and `default`'s ports, still start with a restart.
 - **V6** — the configuration database: tables and migrations, sealed secrets, the write API, polling, port state
   rows.

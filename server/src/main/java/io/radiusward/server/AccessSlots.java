@@ -25,6 +25,7 @@ final class AccessSlots {
     final int[] requestLength;
     final InetSocketAddress[] source;
     final long[] route; // RadsecLink.UDP, or the RadSec connection to answer on
+    final int[] virtualServer; // the virtual server the request arrived on (ADR 0074)
     final NasClient[] nas;
     final long[] cacheKey;
     final ByteBuffer[] replies; // direct, for DatagramChannel.send
@@ -43,6 +44,7 @@ final class AccessSlots {
         this.requestLength = new int[capacity];
         this.source = new InetSocketAddress[capacity];
         this.route = new long[capacity];
+        this.virtualServer = new int[capacity];
         this.nas = new NasClient[capacity];
         this.cacheKey = new long[capacity];
         this.replies = new ByteBuffer[capacity];
