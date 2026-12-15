@@ -58,13 +58,14 @@ final class AuthLog implements AutoCloseable {
         }
     }
 
-    static final String CREATE_TABLE = "CREATE TABLE IF NOT EXISTS %s (id bigserial PRIMARY KEY,"
+    /**
+     * The table, and on one from before virtual servers the column (its rows were {@code default}'s), in one call. The
+     * name is {@code auth.log.sql.table}, checked against a plain identifier pattern when the log is configured.
+     */
+    static final String CREATE_TABLE = "CREATE TABLE IF NOT EXISTS %1$s (id bigserial PRIMARY KEY,"
             + " authdate timestamptz NOT NULL, nas text NOT NULL, username text, calling_station_id text,"
-            + " reply text NOT NULL, reason text, virtual_server text NOT NULL DEFAULT 'default')";
-
-    /** A table from before virtual servers gains the column; its rows were {@code default}'s. */
-    static final String ADD_VIRTUAL_SERVER =
-            "ALTER TABLE %s ADD COLUMN IF NOT EXISTS virtual_server text NOT NULL DEFAULT 'default'";
+            + " reply text NOT NULL, reason text, virtual_server text NOT NULL DEFAULT 'default');"
+            + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS virtual_server text NOT NULL DEFAULT 'default'";
 
     private final ArrayBlockingQueue<Entry> queue;
     private final Path dir;
@@ -186,7 +187,6 @@ final class AuthLog implements AutoCloseable {
             if (!tableReady) {
                 try (Statement s = c.createStatement()) {
                     s.execute(CREATE_TABLE.formatted(table));
-                    s.execute(ADD_VIRTUAL_SERVER.formatted(table));
                 }
                 tableReady = true;
             }
