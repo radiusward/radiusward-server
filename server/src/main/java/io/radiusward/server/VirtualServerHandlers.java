@@ -17,7 +17,19 @@ import java.util.List;
 final class VirtualServerHandlers implements AccessHandler, AutoCloseable {
 
     /** The handlers by virtual server, each one's state slot, how many distinct: replaced whole on a reload (V5a). */
-    private record Table(AccessHandler[] byVirtualServer, int[] slot, int distinct, List<AccessHandler> own) {}
+    private static final class Table { // a class, not a record: arrays, compared by identity only
+        final AccessHandler[] byVirtualServer;
+        final int[] slot;
+        final int distinct;
+        final List<AccessHandler> own;
+
+        Table(AccessHandler[] byVirtualServer, int[] slot, int distinct, List<AccessHandler> own) {
+            this.byVirtualServer = byVirtualServer;
+            this.slot = slot;
+            this.distinct = distinct;
+            this.own = own;
+        }
+    }
 
     private volatile Table table;
 
@@ -63,9 +75,9 @@ final class VirtualServerHandlers implements AccessHandler, AutoCloseable {
     synchronized void replace(AccessHandler[] byVirtualServer) {
         Table t = table;
         List<AccessHandler> order = new ArrayList<>();
-        for (int i = 0; i < t.byVirtualServer().length; i++) {
-            if (indexOf(order, t.byVirtualServer()[i]) < 0) {
-                order.add(t.byVirtualServer()[i]);
+        for (int i = 0; i < t.byVirtualServer.length; i++) {
+            if (indexOf(order, t.byVirtualServer[i]) < 0) {
+                order.add(t.byVirtualServer[i]);
             }
         }
         this.table = table(byVirtualServer, order);
@@ -73,22 +85,22 @@ final class VirtualServerHandlers implements AccessHandler, AutoCloseable {
 
     /** Whether any virtual server decides with a handler of its own. */
     boolean any() {
-        return table.distinct() > 1;
+        return table.distinct > 1;
     }
 
     AccessHandler forVirtualServer(int index) {
-        AccessHandler[] by = table.byVirtualServer();
+        AccessHandler[] by = table.byVirtualServer;
         return index < by.length ? by[index] : by[0];
     }
 
     /** How many virtual servers it has handlers for. */
     int size() {
-        return table.byVirtualServer().length;
+        return table.byVirtualServer.length;
     }
 
     /** The handlers of their own, without {@code default}'s. */
     List<AccessHandler> own() {
-        return table.own();
+        return table.own;
     }
 
     @Override
@@ -96,13 +108,13 @@ final class VirtualServerHandlers implements AccessHandler, AutoCloseable {
         Table t = table;
         int index = context.virtualServer();
         Object[] states = context.handlerState() instanceof Object[] s ? s : null;
-        if (states == null || states.length < t.distinct()) {
-            states = states == null ? new Object[t.distinct()] : java.util.Arrays.copyOf(states, t.distinct());
+        if (states == null || states.length < t.distinct) {
+            states = states == null ? new Object[t.distinct] : java.util.Arrays.copyOf(states, t.distinct);
         }
-        int at = t.slot()[index];
+        int at = t.slot[index];
         context.handlerState(states[at]);
         try {
-            return t.byVirtualServer()[index].handle(context);
+            return t.byVirtualServer[index].handle(context);
         } finally {
             states[at] = context.handlerState();
             context.handlerState(states);
@@ -112,13 +124,13 @@ final class VirtualServerHandlers implements AccessHandler, AutoCloseable {
     /** {@code default}'s series only: a virtual server's own stores would repeat its labels. */
     @Override
     public void writeMetrics(PrometheusWriter w, String radiusServer) {
-        table.byVirtualServer()[0].writeMetrics(w, radiusServer);
+        table.byVirtualServer[0].writeMetrics(w, radiusServer);
     }
 
     /** Closes the virtual servers' own handlers; {@code default}'s is the RADIUS server's to close. */
     @Override
     public void close() throws Exception {
-        for (AccessHandler h : table.own()) {
+        for (AccessHandler h : table.own) {
             if (h instanceof AutoCloseable c) {
                 c.close();
             }
