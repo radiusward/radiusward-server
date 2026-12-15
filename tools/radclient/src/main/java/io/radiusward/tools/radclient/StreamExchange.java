@@ -65,17 +65,28 @@ final class StreamExchange {
         }
     }
 
+    /** A connected socket, TLS with its handshake done; nothing left open when connecting or the handshake fails. */
     private static Socket connect(InetSocketAddress server, int millis, SSLContext tls) throws IOException {
         Socket plain = new Socket();
-        plain.connect(server, millis);
-        if (tls == null) {
-            return plain;
+        try {
+            plain.connect(server, millis);
+            if (tls == null) {
+                return plain;
+            }
+            SSLSocket socket = (SSLSocket)
+                    tls.getSocketFactory().createSocket(plain, server.getHostString(), server.getPort(), true);
+            try {
+                socket.setUseClientMode(true);
+                socket.setSoTimeout(millis);
+                socket.startHandshake(); // a refused certificate fails here, not as a missing answer
+                return socket;
+            } catch (IOException | RuntimeException e) {
+                socket.close(); // closes the plain socket under it too
+                throw e;
+            }
+        } catch (IOException | RuntimeException e) {
+            plain.close();
+            throw e;
         }
-        SSLSocket socket =
-                (SSLSocket) tls.getSocketFactory().createSocket(plain, server.getHostString(), server.getPort(), true);
-        socket.setUseClientMode(true);
-        socket.setSoTimeout(millis);
-        socket.startHandshake(); // a refused certificate fails here, not as a missing answer
-        return socket;
     }
 }
