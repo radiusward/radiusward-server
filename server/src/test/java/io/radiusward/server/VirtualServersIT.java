@@ -282,4 +282,100 @@ class VirtualServersIT {
         assertThat(reply).as("an answer from port " + port).isNotNull();
         return reply.packet()[0] & 0xFF;
     }
+
+    /**
+     * V2b: default proxies partner.example, harbour only its own hotel.example, marina has proxy settings of its own
+     * with proxying off: a realm goes where the virtual server whose port the request reached sends it, or nowhere.
+     */
+    @Test
+    void aVirtualServerWithRealmsOfItsOwnProxiesToItsOwnHomeServersOnly() throws Exception {
+        FakeHomeServer partner = new FakeHomeServer("secret-p");
+        FakeHomeServer hotel = new FakeHomeServer("secret-h");
+        try {
+            Path staff = Files.writeString(dir.resolve("staff"), "nemo    Cleartext-Password := \"arctangent\"\n");
+            String secret = new String(AuthAgentTest.SECRET, StandardCharsets.US_ASCII);
+            Map<String, String> settings = new HashMap<>(Map.ofEntries(
+                    Map.entry("server.id", "1"),
+                    Map.entry("server.listen.host", "127.0.0.1"),
+                    Map.entry("server.listen.port", "0"),
+                    Map.entry("server.aeron.dir", dir.resolve("aeron").toString()),
+                    Map.entry("cluster.members", "localhost"),
+                    Map.entry("cluster.base.port", Integer.toString(io.radiusward.testing.Ports.freePortBase(1))),
+                    Map.entry("server.auth.enabled", "true"),
+                    Map.entry("server.auth.port", "0"),
+                    Map.entry("auth.stores", "staff"),
+                    Map.entry("auth.store.staff.type", "file"),
+                    Map.entry("auth.store.staff.path", staff.toString()),
+                    Map.entry("auth.plugins.dir", dir.resolve("no-plugins").toString()),
+                    Map.entry("auth.reject.delay", "0s"),
+                    Map.entry("proxy.enabled", "true"),
+                    Map.entry("home.p.address", "127.0.0.1:" + partner.port()),
+                    Map.entry("home.p.secret", "secret-p"),
+                    Map.entry("pool.partner.servers", "p"),
+                    Map.entry("realm.partner.name", "partner.example"),
+                    Map.entry("realm.partner.pool", "partner")));
+            settings.putAll(Map.ofEntries(
+                    Map.entry("virtual-server.harbour.accounting.port", "0"),
+                    Map.entry("virtual-server.harbour.auth.port", "0"),
+                    Map.entry("virtual-server.harbour.proxy.enabled", "true"),
+                    Map.entry("virtual-server.harbour.home.h.address", "127.0.0.1:" + hotel.port()),
+                    Map.entry("virtual-server.harbour.home.h.secret", "secret-h"),
+                    Map.entry("virtual-server.harbour.pool.hotel.servers", "h"),
+                    Map.entry("virtual-server.harbour.realm.hotel.name", "hotel.example"),
+                    Map.entry("virtual-server.harbour.realm.hotel.pool", "hotel"),
+                    Map.entry("virtual-server.marina.accounting.port", "0"),
+                    Map.entry("virtual-server.marina.auth.port", "0"),
+                    Map.entry("virtual-server.marina.proxy.enabled", "false"),
+                    Map.entry("nas.local.address", "127.0.0.1"),
+                    Map.entry("nas.local.secret", secret),
+                    Map.entry("nas.hotel.address", "127.0.0.1"),
+                    Map.entry("nas.hotel.secret", secret),
+                    Map.entry("nas.hotel.virtual-server", "harbour"),
+                    Map.entry("nas.pier.address", "127.0.0.1"),
+                    Map.entry("nas.pier.secret", secret),
+                    Map.entry("nas.pier.virtual-server", "marina")));
+            Config config = Config.of(settings);
+            try (RadiusServer radius = RadiusServer.fromConfig(config, NasRegistry.from(config), AuthPlugins.NONE)) {
+                int defaultPort = radius.authPort("default");
+                int harbourPort = radius.authPort("harbour");
+                int marinaPort = radius.authPort("marina");
+
+                assertThat(decide(harbourPort, "anna@hotel.example", "x")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+                assertThat(hotel.requests).extracting(FakeHomeServer.Seen::user).containsExactly("anna@hotel.example");
+                assertThat(decide(harbourPort, "bob@partner.example", "x"))
+                        .as("default's realm is not harbour's: decided here, an unknown user")
+                        .isEqualTo(RadiusCode.ACCESS_REJECT);
+
+                assertThat(decide(defaultPort, "bob@partner.example", "x")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+                assertThat(partner.requests)
+                        .extracting(FakeHomeServer.Seen::user)
+                        .containsExactly("bob@partner.example");
+                assertThat(decide(defaultPort, "anna@hotel.example", "x"))
+                        .as("harbour's realm is not default's")
+                        .isEqualTo(RadiusCode.ACCESS_REJECT);
+
+                assertThat(decide(marinaPort, "bob@partner.example", "x"))
+                        .as("marina proxies nothing, whatever default does")
+                        .isEqualTo(RadiusCode.ACCESS_REJECT);
+                assertThat(partner.requests).hasSize(1);
+                assertThat(hotel.requests).hasSize(1);
+
+                assertThat(radius.proxying(0))
+                        .isEqualTo(new RadiusServer.Proxying("default", List.of("partner.example")));
+                assertThat(radius.proxying(1)).isEqualTo(new RadiusServer.Proxying("own", List.of("hotel.example")));
+                assertThat(radius.proxying(2)).isEqualTo(new RadiusServer.Proxying("none", List.of()));
+                assertThat(radius.metrics()).contains("home=\"p\"").contains("home=\"h\"");
+            }
+
+            Map<String, String> twice = new HashMap<>(settings);
+            twice.put("virtual-server.harbour.home.p.address", "127.0.0.1:1");
+            twice.put("virtual-server.harbour.home.p.secret", "s");
+            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> VirtualServerProxy.from(
+                            Config.of(twice), VirtualServers.from(Config.of(twice), "127.0.0.1", 0, 0))))
+                    .hasMessageContaining("home server names are unique across virtual servers");
+        } finally {
+            partner.close();
+            hotel.close();
+        }
+    }
 }

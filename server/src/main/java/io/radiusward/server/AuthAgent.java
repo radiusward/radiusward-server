@@ -63,6 +63,14 @@ final class AuthAgent implements Agent, Proxy.Replies {
     private final ReplyCache cache;
     private final RadsecLink radsec;
     private Proxy proxy;
+    /**
+     * By virtual server (ADR 0074, V2b): {@code default}'s at 0, a virtual server's own, {@code default}'s again where
+     * it has none, or {@code null} where it proxies nothing; {@code null} array: {@code default}'s for all.
+     */
+    private Proxy[] proxies;
+    /** Each proxy once, to open, poll and close. */
+    private Proxy[] distinctProxies = new Proxy[0];
+
     private final MessageHandler radsecHandler = this::onRadsec;
     private final MessageHandler tacacsHandler = this::onTacacs;
     private TacacsLink tacacs;
@@ -178,6 +186,49 @@ final class AuthAgent implements Agent, Proxy.Replies {
 
     void proxy(ProxyConfig config, io.radiusward.radius.dictionary.Dictionary dictionary) {
         this.proxy = new Proxy(config, this, config.requireMessageAuthenticator(), dictionary);
+        this.distinctProxies = proxies == null ? new Proxy[] {proxy} : distinct();
+    }
+
+    /**
+     * The virtual servers' own proxy settings (ADR 0074, V2b), by index; {@code null} where one uses {@code
+     * default}'s. Set before the agent starts, after {@link #proxy} for {@code default}'s if it proxies.
+     */
+    void proxies(ProxyConfig[] byVirtualServer, io.radiusward.radius.dictionary.Dictionary dictionary) {
+        Proxy[] by = new Proxy[byVirtualServer.length];
+        by[0] = proxy;
+        for (int i = 1; i < by.length; i++) {
+            ProxyConfig own = byVirtualServer[i];
+            by[i] = own == null
+                    ? proxy
+                    : own.enabled() ? new Proxy(own, this, own.requireMessageAuthenticator(), dictionary) : null;
+        }
+        this.proxies = by;
+        this.distinctProxies = distinct();
+    }
+
+    private Proxy[] distinct() {
+        java.util.List<Proxy> list = new java.util.ArrayList<>();
+        if (proxy != null) {
+            list.add(proxy);
+        }
+        if (proxies != null) {
+            for (Proxy p : proxies) {
+                if (p != null && list.stream().noneMatch(q -> q == p)) {
+                    list.add(p);
+                }
+            }
+        }
+        return list.toArray(Proxy[]::new);
+    }
+
+    /** The proxy of virtual server {@code index}, {@code null} when it proxies nothing. */
+    Proxy proxy(int index) {
+        return proxies == null ? proxy : proxies[index];
+    }
+
+    /** Every proxy once: {@code default}'s and the virtual servers' own. */
+    Proxy[] proxies() {
+        return distinctProxies;
     }
 
     Proxy proxy() {
@@ -207,8 +258,8 @@ final class AuthAgent implements Agent, Proxy.Replies {
     @Override
     public void onStart() {
         try {
-            if (proxy != null) {
-                proxy.open(radiusServer.listenHost());
+            for (Proxy p : distinctProxies) {
+                p.open(radiusServer.listenHost());
             }
             socket.open(radiusServer.listenHost(), config.port(), radiusServer.socketReceiveBuffer());
         } catch (IOException e) {
@@ -247,8 +298,8 @@ final class AuthAgent implements Agent, Proxy.Replies {
                 work += tacacs.toAuth.read(tacacsHandler, room);
             }
         }
-        if (proxy != null) {
-            work += proxy.poll(now);
+        for (int i = 0; i < distinctProxies.length; i++) {
+            work += distinctProxies[i].poll(now);
         }
         for (Integer id = slots.done.poll(); id != null; id = slots.done.poll()) {
             done(id);
@@ -321,12 +372,13 @@ final class AuthAgent implements Agent, Proxy.Replies {
             return;
         }
 
-        if (proxy != null) {
+        Proxy realms = proxy(virtualServer); // its own realms, default's, or none (ADR 0074, V2b)
+        if (realms != null) {
             int at = packet.findAttribute(USER_NAME); // a proxied realm goes to its home servers (ADR 0037)
             ProxyConfig.Realm realm =
-                    at < 0 ? null : proxy.config().realmOf(received, packet.valueOffset(at), packet.valueLength(at));
+                    at < 0 ? null : realms.config().realmOf(received, packet.valueOffset(at), packet.valueLength(at));
             if (realm != null) {
-                int taken = proxy.offer(packet, realm, nas, from, route, key, now);
+                int taken = realms.offer(packet, realm, nas, from, route, key, now);
                 if (taken == Proxy.TAKEN) {
                     cache.markInFlight(key);
                     stats.increment(AuthStats.Counter.PROXIED);
@@ -434,8 +486,8 @@ final class AuthAgent implements Agent, Proxy.Replies {
 
     @Override
     public void onClose() {
-        if (proxy != null) {
-            proxy.close();
+        for (Proxy p : distinctProxies) {
+            p.close();
         }
         stats.bound(false);
         sockets.close();

@@ -153,16 +153,33 @@ nas.harbour-aps.virtual-server = harbour-guests
   A virtual server's own stores do not show in `/metrics` yet (their names could repeat `default`'s); its own EAP
   certificate does, as `radiusward_tls_certificate_expiry_timestamp_seconds{use="eap:<name>"}`. The TACACS+ groups,
   the CoA sweep of stores and the inner proxy's realms are `default`'s.
-- **Still shared** for now: proxy realms and home servers, and the cluster's sessions (a user name is the same person
-  in every virtual server); the next steps of the ADR give each its own.
+- **Proxying of its own**: `virtual-server.<name>.proxy.*`, `.realm.*`, `.pool.*` and `.home.*` take the keys of
+  [Proxying](#proxying-server). With any of them a virtual server proxies to its own realms and home servers only;
+  without `proxy.enabled = true` among them it proxies nothing, whatever `default` does. With none it uses
+  `default`'s. A virtual server with its own authentication settings and `proxy.inner` sends its inner users to its
+  own realms. Home server names are unique across virtual servers (their metrics stay apart); CoA from home servers
+  (`home.<id>.coa`) is relayed for `default`'s only, and the `radius` sink forwards the accounting of `default`'s
+  realms. As for `default`, proxy settings change with a restart.
+
+  ```properties
+  virtual-server.harbour-guests.proxy.enabled         = true
+  virtual-server.harbour-guests.home.chain-a.address  = 198.51.100.7:1812
+  virtual-server.harbour-guests.home.chain-a.secret   = ${env:CHAIN_SECRET}
+  virtual-server.harbour-guests.pool.chain.servers    = chain-a
+  virtual-server.harbour-guests.realm.chain.name      = hotelchain.example
+  virtual-server.harbour-guests.realm.chain.pool      = chain
+  ```
+- **Still shared** for now: the cluster's sessions (a user name is the same person in every virtual server); the next
+  steps of the ADR give each its own.
 - **Reload** applies changed NAS entries, their virtual server included, and each virtual server's own stores,
   rules and reject delay; adding or removing a virtual server, changing its ports, or giving it authentication
   settings of its own or taking them away needs a restart (a reload that tries is refused and changes nothing).
 - **Seen in** `/state` (`virtualServers`: ports, their state, requests, packets from unknown addresses, `authentication`
-  `own` or `default`), `/metrics`
+  `own` or `default`, `proxy` `own`, `default` or `none`), `/metrics`
   (`radiusward_server_virtual_server_requests_total{virtual_server, socket}`,
   `radiusward_server_virtual_server_unknown_nas_total{virtual_server}`) and `GET /virtual-servers` with
-  `config.api.token` (the same, each one's NAS entries by name and its stores in order; never a secret).
+  `config.api.token` (the same, each one's NAS entries by name, its stores in order and the realms it proxies; never
+  a secret).
 - **On Kubernetes** a virtual server's ports are not yet in the chart's Service: add them as extra ports.
 
 ## NAS entries from a database (server)

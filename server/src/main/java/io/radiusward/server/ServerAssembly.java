@@ -48,7 +48,8 @@ final class ServerAssembly {
             ProxyConfig proxy,
             TacacsConfig tacacs,
             VirtualServers virtualServers,
-            java.util.function.BiFunction<Dictionary, VirtualServers.VirtualServer, AccessHandler> ownHandlers) {
+            java.util.function.BiFunction<Dictionary, VirtualServers.VirtualServer, AccessHandler> ownHandlers,
+            ProxyConfig[] ownProxies) {
         if (registry.virtualServers() != virtualServers.size()) {
             throw new IllegalArgumentException("the NAS registry has " + registry.virtualServers()
                     + " virtual servers, the configuration " + virtualServers.size()
@@ -154,9 +155,20 @@ final class ServerAssembly {
                         if (byVirtualServer != null) {
                             for (AccessHandler own : byVirtualServer.own()) {
                                 if (own instanceof StoreAccessHandler s) {
-                                    s.proxyInner(inner); // proxy realms are shared until V2b
+                                    s.proxyInner(inner); // one with realms of its own gets its own below
                                 }
                             }
+                        }
+                    }
+                }
+                if (ownProxies != null && java.util.Arrays.stream(ownProxies).anyMatch(java.util.Objects::nonNull)) {
+                    authAgent.proxies(ownProxies, dictionary); // ADR 0074, V2b
+                    for (VirtualServers.VirtualServer v : virtualServers.all()) {
+                        ProxyConfig own = ownProxies[v.index()];
+                        AccessHandler h = byVirtualServer == null ? null : byVirtualServer.forVirtualServer(v.index());
+                        if (own != null && h != handler && h instanceof StoreAccessHandler s) {
+                            // its inner users go to its own realms, or none: never default's
+                            s.proxyInner(own.enabled() && own.inner() ? new InnerProxy(own) : null);
                         }
                     }
                 }

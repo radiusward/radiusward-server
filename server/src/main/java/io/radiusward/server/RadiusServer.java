@@ -135,6 +135,7 @@ public final class RadiusServer implements AutoCloseable {
         private ProxyConfig proxy = ProxyConfig.DISABLED;
         private VirtualServers virtualServers;
         private java.util.function.BiFunction<Dictionary, VirtualServers.VirtualServer, AccessHandler> ownHandlers;
+        private ProxyConfig[] ownProxies;
 
         private Builder(ServerConfig config, NasRegistry registry) {
             this.config = config;
@@ -205,12 +206,31 @@ public final class RadiusServer implements AutoCloseable {
             return this;
         }
 
+        /**
+         * The proxy settings of virtual servers with their own (ADR 0074, V2b), by index; {@code null} entries use
+         * {@code default}'s ({@link VirtualServerProxy#from}).
+         */
+        public Builder virtualServerProxies(ProxyConfig[] ownProxies) {
+            this.ownProxies = ownProxies;
+            return this;
+        }
+
         public RadiusServer start() {
             VirtualServers servers = virtualServers != null
                     ? virtualServers
                     : VirtualServers.only(config.listenHost(), config.listenPort(), auth.enabled() ? auth.port() : -1);
             return ServerAssembly.start(
-                    config, registry, auth, handlerFactory, radsec, coa, proxy, tacacs, servers, ownHandlers);
+                    config,
+                    registry,
+                    auth,
+                    handlerFactory,
+                    radsec,
+                    coa,
+                    proxy,
+                    tacacs,
+                    servers,
+                    ownHandlers,
+                    ownProxies);
         }
     }
 
@@ -242,6 +262,7 @@ public final class RadiusServer implements AutoCloseable {
                 .coa(CoaConfig.from(config))
                 .proxy(ProxyConfig.from(config))
                 .virtualServers(virtualServers)
+                .virtualServerProxies(VirtualServerProxy.from(config, virtualServers))
                 .virtualServerHandlers((dictionary, v) -> VirtualServerAuth.own(config, v.name())
                         ? storeHandler(VirtualServerAuth.of(config, v.name()), auth, plugins)
                                 .apply(dictionary)
@@ -600,6 +621,7 @@ public final class RadiusServer implements AutoCloseable {
                         .end();
             }
             json.field("authentication", authentication(v.index()).own() ? "own" : "default")
+                    .field("proxy", proxying(v.index()).settings())
                     .field("unknownNas", virtualServerStats.unknownNas(v.index()))
                     .end();
         }
@@ -655,6 +677,25 @@ public final class RadiusServer implements AutoCloseable {
      * @param stores its identity stores in the order they are asked; empty without authentication
      */
     public record Authentication(boolean own, java.util.List<String> stores) {}
+
+    /**
+     * Where a virtual server's proxied realms go (ADR 0074, V2b).
+     *
+     * @param settings {@code own}, {@code default} or {@code none} (proxying off for it)
+     * @param realms the realms it proxies, in the order they are matched
+     */
+    public record Proxying(String settings, java.util.List<String> realms) {}
+
+    /** Where virtual server {@code index}'s proxied realms go. */
+    public Proxying proxying(int index) {
+        Proxy p = authAgent == null ? null : authAgent.proxy(index);
+        Proxy defaults = authAgent == null ? null : authAgent.proxy(0);
+        String settings = p == null ? "none" : index > 0 && p != defaults ? "own" : "default";
+        java.util.List<String> realms = p == null
+                ? java.util.List.of()
+                : p.config().realms().stream().map(ProxyConfig.Realm::name).toList();
+        return new Proxying(settings, realms);
+    }
 
     /** How virtual server {@code index} decides logins. */
     public Authentication authentication(int index) {
@@ -742,8 +783,10 @@ public final class RadiusServer implements AutoCloseable {
         if (handler instanceof StoreAccessHandler stores && stores.innerProxy() != null) {
             stores.innerProxy().writeMetrics(w, id);
         }
-        if (authAgent != null && authAgent.proxy() != null) {
-            authAgent.proxy().writeMetrics(w, id);
+        if (authAgent != null) {
+            for (Proxy p : authAgent.proxies()) { // home server names are unique across virtual servers
+                p.writeMetrics(w, id);
+            }
         }
         if (authLog != null) {
             authLog.writeMetrics(w, id);
