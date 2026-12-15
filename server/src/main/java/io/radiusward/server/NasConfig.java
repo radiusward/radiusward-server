@@ -106,12 +106,22 @@ final class NasConfig {
                 String own = "virtual-server." + vs + ".";
                 boolean radsec = config.has(own + "radsec.port");
                 boolean dtls = config.has(own + "dtls.port");
+                boolean tacacsTls = config.has(own + "tacacs.tls.port");
                 if (c.certificateOnly()
                         && !(radsec && config.bool(prefix + "radsec", false))
-                        && !(dtls && config.bool(prefix + "dtls", false))) {
+                        && !(dtls && config.bool(prefix + "dtls", false))
+                        && !(tacacsTls && config.bool(prefix + "tacacs", false))) {
                     throw new ConfigException(prefix + "virtual-server: an entry of " + vs + " needs an address, or"
-                            + " radsec = true and " + own + "radsec.port (or dtls and " + own + "dtls.port) to be"
-                            + " found by its certificate");
+                            + " radsec = true and " + own + "radsec.port (or dtls and " + own + "dtls.port, tacacs and "
+                            + own + "tacacs.tls.port) to be found by its certificate");
+                }
+                if (config.bool(prefix + "tacacs", false) && !tacacsTls) {
+                    throw new ConfigException(
+                            prefix + "tacacs: " + vs + " has no TACACS+ TLS port; set " + own + "tacacs.tls.port");
+                }
+                if (config.has(prefix + "tacacs.key") && !config.has(own + "tacacs.plain.port")) {
+                    throw new ConfigException(prefix + "tacacs.key: " + vs + " has no plain TACACS+ port; set " + own
+                            + "tacacs.plain.port");
                 }
                 if (config.bool(prefix + "dtls", false) && !dtls) {
                     throw new ConfigException(prefix + "dtls: " + vs + " has no DTLS port; set " + own + "dtls.port");
@@ -123,10 +133,6 @@ final class NasConfig {
                 if (config.bool(prefix + "tcp", false) && !config.has(own + "tcp.auth.port")) {
                     throw new ConfigException(prefix + "tcp: " + vs + " has no TCP ports; set " + own + "tcp.auth.port"
                             + " and " + own + "tcp.accounting.port");
-                }
-                if (config.bool(prefix + "tacacs", false)) {
-                    throw new ConfigException(prefix + "tacacs: an entry of " + vs + " is reached over UDP, RadSec,"
-                            + " TCP and DTLS for now; TACACS+ stays with default");
                 }
             }
             of.put(c.name(), index);

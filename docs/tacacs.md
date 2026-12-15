@@ -31,6 +31,11 @@ TLS. Each listener opens only when some device uses it.
 A TACACS+ device is a NAS entry with a RADIUS secret like any other: the RADIUS server signs the internal
 Access-Request of its logins with it.
 
+A [virtual server](configuration.md#virtual-servers-server) may have TACACS+ ports of its own
+(`virtual-server.<name>.tacacs.tls.port`, `.tacacs.plain.port`) with the same certificate and CA: its devices
+(`nas.<name>.virtual-server`) connect there, are found only among its entries, and log in with its identity stores.
+The rules file is shared and names devices.
+
 ## Ports on each deployment
 
 Ports 300 and 49 are below 1024, and radiusward runs as an unprivileged user everywhere:

@@ -65,7 +65,8 @@ members' configuration rolls the members.
 | `node.zoneSpread` | `false` | also spread members over zones |
 | `node.export.postgres.*` | off | the PostgreSQL sink; password from `existingSecret` or `password` |
 | `node.export.kafka.*` | off | the Kafka sink, a plug-in copied in by an init container ([below](#kafka-export)) |
-| `server.nas[]` | — | `name`, `address` (address or CIDR), `secret` or `existingSecret`/`existingSecretKey`, `vendor`, `id`; for TACACS+ `tacacs`, `tacacsIdentity`, `tacacsKey` or `tacacsKeyExistingSecret`/`tacacsKeyExistingSecretKey` |
+| `server.nas[]` | — | `name`, `address` (address or CIDR), `secret` or `existingSecret`/`existingSecretKey`, `vendor`, `id`, `virtualServer`; for TACACS+ `tacacs`, `tacacsIdentity`, `tacacsKey` or `tacacsKeyExistingSecret`/`tacacsKeyExistingSecretKey` |
+| `server.virtualServers[]` | — | [virtual servers](../configuration.md#virtual-servers-server): `name`, `host`, `ports` (`acct`, `auth` with `server.auth.enabled`, optional `radsec`, `dtls`, `tcpAuth` and `tcpAcct`, `tacacsTls`, `tacacsPlain`) and `config` (more `virtual-server.<name>.*` keys). Their ports join the Services (named `vs<n>-acct`, `vs<n>-auth`, …), the pods and the network policy; NAS entries join one with `server.nas[].virtualServer`. The chart writes `server.exposed.ports` from the same list, so a port missing from the Service, added through `server.config`, shows up as `notExposed` |
 | `server.auth.stores[]` | — | `file` (`users` or a Secret with the users file), `sql` (`url`, `user`, password Secret); `chap`, `mschap` |
 | `server.auth.eap.methods`, `.tls.existingSecret` | — | EAP methods and the server certificate Secret (`tls.crt`, `tls.key`, `ca.crt`) |
 | `server.radsec.enabled`, `.existingSecret` | off | RadSec on 2083/tcp with that certificate Secret |

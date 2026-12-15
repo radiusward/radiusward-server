@@ -272,6 +272,16 @@ public final class RadiusServer implements AutoCloseable {
                                 .apply(dictionary)
                         : null)
                 .start();
+        for (VirtualServers.VirtualServer v : virtualServers.all()) { // V5e: a port the Service does not carry
+            java.util.List<String> missing = server.notExposed(v);
+            if (!missing.isEmpty()) {
+                LOG.warn(
+                        "virtual server {} listens on {}, which server.exposed.ports leaves out: NAS clients outside"
+                                + " the pod cannot reach them; add them to the Service",
+                        v.name(),
+                        String.join(", ", missing));
+            }
+        }
         server.rejectDelay(delay);
         for (int i = 1; i < delays.length; i++) {
             server.rejectDelay(i, delays[i]);
@@ -473,8 +483,8 @@ public final class RadiusServer implements AutoCloseable {
             VirtualServers.VirtualServer was = current.named(name);
             VirtualServers.VirtualServer now = next.named(name);
             if (!peerPorts(was).equals(peerPorts(now))) {
-                throw new io.radiusward.common.config.ConfigException("virtual-server." + name + ": RadSec, TCP and"
-                        + " DTLS ports change with a restart, as the NAS entries using them do; nothing was"
+                throw new io.radiusward.common.config.ConfigException("virtual-server." + name + ": RadSec, TCP,"
+                        + " DTLS and TACACS+ ports change with a restart, as the NAS entries using them do; nothing was"
                         + " reloaded");
             }
         }
@@ -651,9 +661,12 @@ public final class RadiusServer implements AutoCloseable {
         }
     }
 
+    private static final java.util.List<Integer> NO_PEER_PORTS =
+            new VirtualServers.VirtualServer("", 1, "", 0, -1).peerPorts(); // as many as it has, all -1
+
     /** A virtual server's RadSec, TCP and DTLS ports, the same for one without them and one that is not there. */
     private static java.util.List<Integer> peerPorts(VirtualServers.VirtualServer v) {
-        return v == null || v.index() == 0 ? java.util.List.of(-1, -1, -1, -1) : v.peerPorts();
+        return v == null || v.index() == 0 ? NO_PEER_PORTS : v.peerPorts();
     }
 
     /** Closes the handlers a failed reload built for new virtual servers. */
@@ -772,12 +785,26 @@ public final class RadiusServer implements AutoCloseable {
                         .field("state", "listening")
                         .end();
             }
+            if (v.tacacsTlsPort() >= 0 || v.tacacsPlainPort() >= 0) { // V5d
+                json.object("tacacs");
+                if (v.tacacsTlsPort() >= 0) {
+                    json.field("tlsPort", streamPort(v.name(), "tacacs-tls"));
+                }
+                if (v.tacacsPlainPort() >= 0) {
+                    json.field("plainPort", streamPort(v.name(), "tacacs-plain"));
+                }
+                json.field("state", "listening").end();
+            }
             if (v.tcpAuthPort() >= 0) {
                 json.object("tcp")
                         .field("authPort", streamPort(v.name(), "tcp-auth"))
                         .field("accountingPort", streamPort(v.name(), "tcp-accounting"))
                         .field("state", "listening")
                         .end();
+            }
+            java.util.List<String> notExposed = notExposed(v);
+            if (!notExposed.isEmpty()) { // V5e: listening, but not in server.exposed.ports
+                json.field("notExposed", String.join(",", notExposed));
             }
             json.field("authentication", authentication(v.index()).own() ? "own" : "default")
                     .field("proxy", proxying(v.index()).settings())
@@ -931,6 +958,13 @@ public final class RadiusServer implements AutoCloseable {
      */
     public int streamPort(String name, String listener) {
         VirtualServers.VirtualServer v = virtualServers.named(name);
+        if (v != null && listener.startsWith("tacacs-")) { // V5d
+            if (tacacsAgent == null) {
+                return -1;
+            }
+            awaitBound(() -> tacacsAgent.bound());
+            return tacacsAgent.localPort(v.index(), listener.equals("tacacs-tls"));
+        }
         if (radsecAgent == null || v == null) {
             return -1;
         }
@@ -944,6 +978,44 @@ public final class RadiusServer implements AutoCloseable {
                     case "dtls" -> -1;
                     default -> throw new IllegalArgumentException(listener);
                 });
+    }
+
+    /**
+     * Every port virtual server {@code v} listens on, as {@code port/udp} or {@code port/tcp}, with what it is for
+     * ({@code accounting}, {@code auth}, {@code radsec}, {@code dtls}, {@code tcp-auth}, {@code tcp-accounting},
+     * {@code tacacs-tls}, {@code tacacs-plain}); {@code default}'s included.
+     */
+    public java.util.Map<String, String> listening(VirtualServers.VirtualServer v) {
+        java.util.Map<String, String> ports = new java.util.LinkedHashMap<>();
+        put(ports, accountingPort(v.name()), "udp", "accounting"); // once bound
+        put(ports, authPort(v.name()), "udp", "auth");
+        for (String listener :
+                java.util.List.of("radsec", "dtls", "tcp-auth", "tcp-accounting", "tacacs-tls", "tacacs-plain")) {
+            put(ports, streamPort(v.name(), listener), listener.equals("dtls") ? "udp" : "tcp", listener);
+        }
+        return ports;
+    }
+
+    private static void put(java.util.Map<String, String> ports, int port, String protocol, String what) {
+        if (port > 0) {
+            ports.put(port + "/" + protocol, what);
+        }
+    }
+
+    /** The ports {@code v} listens on that {@code server.exposed.ports} leaves out (V5e); none when it is not set. */
+    public java.util.List<String> notExposed(VirtualServers.VirtualServer v) {
+        java.util.List<String> missing = new java.util.ArrayList<>();
+        VirtualServers servers = virtualServers;
+        if (servers.exposed(1, false) == null) {
+            return missing; // server.exposed.ports not set: nothing is said
+        }
+        listening(v).forEach((port, what) -> {
+            String[] p = port.split("/");
+            if (Boolean.FALSE.equals(servers.exposed(Integer.parseInt(p[0]), p[1].equals("tcp")))) {
+                missing.add(port);
+            }
+        });
+        return missing;
     }
 
     /** {@code /metrics}: every packet counter by result, pending requests, cache size, connection, JVM. */

@@ -39,6 +39,15 @@ server:
       tacacs: true
       tacacsIdentity: core-sw-1.mgmt.example
       tacacsKey: ci-only-tacacs
+    - name: harbour-aps
+      address: 81.2.69.160/29
+      secret: ci-only
+      virtualServer: harbour-guests
+  virtualServers:
+    - name: harbour-guests
+      ports: {acct: 21813, auth: 21812, radsec: 22083}
+      config:
+        auth.reject.delay: 0s
   auth:
     enabled: true
     stores:

@@ -27,6 +27,9 @@ data:
     {{- with $n.id }}
     nas.{{ $n.name }}.id={{ . }}
     {{- end }}
+    {{- with $n.virtualServer }}
+    nas.{{ $n.name }}.virtual-server={{ . }}
+    {{- end }}
     {{- if $n.tacacs }}
     nas.{{ $n.name }}.tacacs=true
     {{- with $n.tacacsIdentity }}
@@ -95,6 +98,41 @@ data:
     tacacs.rules=/etc/radiusward/tacacs/tacacs.rules
     {{- end }}
     {{- end }}
+    {{- range $v := $g.virtualServers }}
+    {{- $k := printf "virtual-server.%s." $v.name }}
+    {{- with $v.host }}
+    {{ $k }}listen.host={{ . }}
+    {{- end }}
+    {{- with $v.ports }}
+    {{ $k }}accounting.port={{ .acct }}
+    {{- if $g.auth.enabled }}
+    {{ $k }}auth.port={{ .auth }}
+    {{- end }}
+    {{- with .radsec }}
+    {{ $k }}radsec.port={{ . }}
+    {{- end }}
+    {{- with .dtls }}
+    {{ $k }}dtls.port={{ . }}
+    {{- end }}
+    {{- with .tcpAuth }}
+    {{ $k }}tcp.auth.port={{ . }}
+    {{- end }}
+    {{- with .tcpAcct }}
+    {{ $k }}tcp.accounting.port={{ . }}
+    {{- end }}
+    {{- with .tacacsTls }}
+    {{ $k }}tacacs.tls.port={{ . }}
+    {{- end }}
+    {{- with .tacacsPlain }}
+    {{ $k }}tacacs.plain.port={{ . }}
+    {{- end }}
+    {{- end }}
+    {{- range $key, $value := $v.config }}
+    {{ $k }}{{ $key }}={{ $value }}
+    {{- end }}
+    {{- end }}
+    # the container ports the Services carry: a virtual server's port missing here is reported (ADR 0074, V5e)
+    server.exposed.ports={{ include "radiusward.exposedPorts" $g }}
     {{- range $k, $v := $g.config }}
     {{ $k }}={{ $v }}
     {{- end }}

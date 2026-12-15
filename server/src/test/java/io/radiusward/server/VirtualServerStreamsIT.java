@@ -145,7 +145,7 @@ class VirtualServerStreamsIT {
             Map<String, String> moved = new HashMap<>(settings);
             moved.put("virtual-server.harbour.tcp.auth.port", Integer.toString(io.radiusward.testing.Ports.freePort()));
             assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(moved))))
-                    .hasMessageContaining("RadSec, TCP and DTLS ports change with a restart");
+                    .hasMessageContaining("DTLS and TACACS+ ports change with a restart");
             assertThat(tcp(harbourTcp, "guest-1", "lounge-pass", HOTEL))
                     .as("nothing reloaded")
                     .isEqualTo(RadiusCode.ACCESS_ACCEPT);
@@ -224,7 +224,101 @@ class VirtualServerStreamsIT {
             Map<String, String> moved = new HashMap<>(settings);
             moved.put("virtual-server.harbour.dtls.port", Integer.toString(io.radiusward.testing.Ports.freePort()));
             assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(moved))))
-                    .hasMessageContaining("RadSec, TCP and DTLS ports change with a restart");
+                    .hasMessageContaining("DTLS and TACACS+ ports change with a restart");
+        }
+    }
+
+    /** V5d: a virtual server's TACACS+ listeners, plain and TLS, bound to its devices only. */
+    @Test
+    void eachVirtualServerAnswersItsOwnDevicesOnItsOwnTacacsListeners() throws Exception {
+        Map<String, String> settings = new HashMap<>(Map.of(
+                "tacacs.enabled", "true",
+                "tacacs.tls.port", "0",
+                "tacacs.plain.port", "0",
+                "tacacs.tls.certificate", pki.serverPem.toString(),
+                "tacacs.tls.key", pki.serverKey.toString(),
+                "tacacs.tls.ca", pki.caPem.toString(),
+                "tacacs.auth.timeout", "500ms"));
+        settings.putAll(Map.of(
+                "nas.local.address", "127.0.0.1",
+                "nas.local.secret", "radius-secret",
+                "nas.local.tacacs", "true",
+                "nas.local.tacacs.key", "default-key",
+                "virtual-server.harbour.accounting.port", "0",
+                "virtual-server.harbour.tacacs.tls.port", "0",
+                "virtual-server.harbour.tacacs.plain.port", "0"));
+        settings.putAll(Map.of(
+                "nas.hotel.address", "127.0.0.1",
+                "nas.hotel.secret", "hotel-secret",
+                "nas.hotel.tacacs.key", "harbour-key",
+                "nas.hotel.virtual-server", "harbour",
+                "nas.venue.tacacs", "true",
+                "nas.venue.tacacs.identity", "venue-1",
+                "nas.venue.virtual-server", "harbour"));
+        Config config = Config.of(settings);
+        ServerConfig server = UdpAgentTest.config(
+                Duration.ZERO, 1024, dir.resolve("aeron-tacacs").toString());
+        try (RadiusServer radius = RadiusServer.builder(server, NasRegistry.from(config))
+                .tacacs(TacacsConfig.from(config, "127.0.0.1"))
+                .virtualServers(VirtualServers.from(config, "127.0.0.1", server.listenPort(), -1))
+                .start()) {
+            TacacsAgent agent = radius.tacacsAgent();
+            int harbourPlain = radius.streamPort("harbour", "tacacs-plain");
+            int harbourTls = radius.streamPort("harbour", "tacacs-tls");
+            assertThat(harbourPlain).isPositive().isNotEqualTo(radius.tacacsPort(false));
+            assertThat(harbourTls).isPositive().isNotEqualTo(radius.tacacsPort(true));
+
+            // plain: the same address is local on default's port and hotel on harbour's, each with its own key
+            assertThat(accounted(TacacsTestClient.plain(radius.tacacsPort(false), "default-key")))
+                    .isTrue();
+            assertThat(accounted(TacacsTestClient.plain(harbourPlain, "harbour-key")))
+                    .as("hotel's key on harbour's port")
+                    .isTrue();
+            assertThat(accounted(TacacsTestClient.plain(harbourPlain, "default-key")))
+                    .as("local's key is not hotel's: the answer does not reveal")
+                    .isFalse();
+
+            // TLS: venue by its certificate on harbour's listener; default's certificate refused there
+            assertThat(accounted(TacacsTestClient.tls(
+                            harbourTls, TestPki.clientContext(pki.client("venue-1"), pki.ca, "TLSv1.3"))))
+                    .isTrue();
+            assertThat(agent.get(true, TacacsAgent.Counter.NAS_REFUSED)).isZero();
+            assertThat(accounted(TacacsTestClient.tls(
+                            harbourTls, TestPki.clientContext(pki.client("nas-1"), pki.ca, "TLSv1.3"))))
+                    .as("local allows TLS, but not on harbour's listener")
+                    .isFalse();
+            assertThat(agent.get(true, TacacsAgent.Counter.NAS_REFUSED)).isEqualTo(1);
+
+            assertThat(radius.stateJson())
+                    .contains("\"tacacs\":{\"tlsPort\":" + harbourTls + ",\"plainPort\":" + harbourPlain);
+            Map<String, String> moved = new HashMap<>(settings);
+            moved.put(
+                    "virtual-server.harbour.tacacs.plain.port",
+                    Integer.toString(io.radiusward.testing.Ports.freePort()));
+            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(moved))))
+                    .hasMessageContaining("DTLS and TACACS+ ports change with a restart");
+        }
+    }
+
+    /** Whether one accounting request is answered with a reply that reads (ERROR here: no cluster). */
+    private static boolean accounted(TacacsTestClient device) throws IOException {
+        try (device) {
+            device.send(device.acctRequest(0x2002, 0, "task_id=7", "service=shell"));
+            byte[] answer = device.receive();
+            if (answer == null) {
+                return false;
+            }
+            io.radiusward.tacacs.codec.TacacsPacket p = new io.radiusward.tacacs.codec.TacacsPacket();
+            if (p.wrapReply(new org.agrona.concurrent.UnsafeBuffer(answer), 0, answer.length, 1 << 16)
+                    != io.radiusward.tacacs.codec.TacacsStatus.OK) {
+                return false;
+            }
+            io.radiusward.tacacs.codec.AcctReply r = new io.radiusward.tacacs.codec.AcctReply();
+            return r.wrap(new org.agrona.concurrent.UnsafeBuffer(answer), p.bodyOffset(), p.bodyLength())
+                            == io.radiusward.tacacs.codec.TacacsStatus.OK
+                    && r.status() == io.radiusward.tacacs.codec.Tacacs.ACCT_STATUS_ERROR;
+        } catch (IOException e) {
+            return false; // refused: closed after the handshake
         }
     }
 

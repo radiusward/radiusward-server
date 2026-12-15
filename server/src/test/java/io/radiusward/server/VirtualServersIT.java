@@ -638,6 +638,19 @@ class VirtualServersIT {
                     .as("indexes stay")
                     .isEqualTo(3);
 
+            // V5e: with server.exposed.ports, a listening port the Service leaves out is named
+            assertThat(radius.stateJson()).doesNotContain("notExposed");
+            int loungeAccounting = radius.accountingPort("lounge");
+            settings.put("server.exposed.ports", lounge + "/udp");
+            radius.reload(Config.of(settings));
+            assertThat(radius.notExposed(radius.virtualServers().named("lounge")))
+                    .containsExactly(loungeAccounting + "/udp");
+            assertThat(radius.stateJson()).contains("\"notExposed\":\"" + loungeAccounting + "/udp\"");
+            settings.remove("server.exposed.ports");
+            radius.reload(Config.of(settings));
+            assertThat(radius.notExposed(radius.virtualServers().named("lounge")))
+                    .isEmpty();
+
             // 6. a new virtual server with proxy settings of its own waits for a restart
             Map<String, String> proxied = new HashMap<>(settings);
             proxied.putAll(Map.of(

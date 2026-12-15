@@ -124,6 +124,48 @@ prometheus.io/path: /metrics
 {{- end -}}
 
 {{/* RADIUS ports of a server Service */}}
+{{/*
+Every port of the virtual servers (ADR 0074): name (at most 15 characters), port, protocol, as a JSON list. The
+Services, the container ports, the network policy and server.exposed.ports are all made from it, so they agree.
+*/}}
+{{- define "radiusward.virtualServerPorts" -}}
+{{- $out := list -}}
+{{- range $i, $v := .virtualServers -}}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9-]{0,30}$" ($v.name | default "")) -}}
+{{- fail (printf "server.virtualServers[%d].name: lower-case letters, digits and -, at most 31 characters" $i) -}}
+{{- end -}}
+{{- if eq $v.name "default" }}{{ fail "server.virtualServers[].name: default is configured by server.* itself" }}{{ end -}}
+{{- $p := printf "vs%d-" (add1 $i) -}}
+{{- $ports := $v.ports | default dict -}}
+{{- $out = append $out (dict "name" (print $p "acct") "port" (required (printf "server.virtualServers[%d].ports.acct is required" $i) $ports.acct) "protocol" "UDP") -}}
+{{- if $.auth.enabled -}}
+{{- $out = append $out (dict "name" (print $p "auth") "port" (required (printf "server.virtualServers[%d].ports.auth is required with server.auth.enabled" $i) $ports.auth) "protocol" "UDP") -}}
+{{- end -}}
+{{- with $ports.radsec }}{{ $out = append $out (dict "name" (print $p "radsec") "port" . "protocol" "TCP") }}{{ end -}}
+{{- with $ports.dtls }}{{ $out = append $out (dict "name" (print $p "dtls") "port" . "protocol" "UDP") }}{{ end -}}
+{{- with $ports.tcpAuth }}{{ $out = append $out (dict "name" (print $p "tcpauth") "port" . "protocol" "TCP") }}{{ end -}}
+{{- with $ports.tcpAcct }}{{ $out = append $out (dict "name" (print $p "tcpacct") "port" . "protocol" "TCP") }}{{ end -}}
+{{- with $ports.tacacsTls }}{{ $out = append $out (dict "name" (print $p "tacacs") "port" . "protocol" "TCP") }}{{ end -}}
+{{- with $ports.tacacsPlain }}{{ $out = append $out (dict "name" (print $p "tacplain") "port" . "protocol" "TCP") }}{{ end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
+{{/* The container ports the Services carry, as server.exposed.ports takes them: 1812/udp,2083/tcp,... */}}
+{{- define "radiusward.exposedPorts" -}}
+{{- $l := list (printf "%v/udp" .ports.auth) (printf "%v/udp" .ports.acct) -}}
+{{- if .coa.enabled }}{{ $l = append $l (printf "%v/udp" .coa.port) }}{{ end -}}
+{{- if .radsec.enabled }}{{ $l = append $l (printf "%v/tcp" .radsec.port) }}{{ end -}}
+{{- if .tacacs.enabled -}}
+{{- if .tacacs.tls.existingSecret }}{{ $l = append $l (printf "%v/tcp" .tacacs.tls.containerPort) }}{{ end -}}
+{{- if include "radiusward.tacacsPlain" . }}{{ $l = append $l (printf "%v/tcp" .tacacs.plain.containerPort) }}{{ end -}}
+{{- end -}}
+{{- range (include "radiusward.virtualServerPorts" . | fromJsonArray) -}}
+{{- $l = append $l (printf "%d/%s" (int .port) (lower .protocol)) -}}
+{{- end -}}
+{{- join "," $l -}}
+{{- end -}}
+
 {{- define "radiusward.serverPorts" -}}
 - {name: auth, port: {{ .ports.auth }}, targetPort: auth, protocol: UDP}
 - {name: acct, port: {{ .ports.acct }}, targetPort: acct, protocol: UDP}
@@ -140,6 +182,9 @@ prometheus.io/path: /metrics
 {{- if include "radiusward.tacacsPlain" . }}
 - {name: tacacs-plain, port: {{ .tacacs.plain.port }}, targetPort: tacacs-plain, protocol: TCP}
 {{- end }}
+{{- end }}
+{{- range (include "radiusward.virtualServerPorts" . | fromJsonArray) }}
+- {name: {{ .name }}, port: {{ int .port }}, targetPort: {{ .name }}, protocol: {{ .protocol }}}
 {{- end }}
 {{- end -}}
 

@@ -187,7 +187,19 @@ class VirtualServersTest {
                         "h",
                         "nas.x.tacacs",
                         "true")))
-                .hasMessageContaining("nas.x.tacacs: an entry of h is reached over UDP, RadSec, TCP and DTLS for now");
+                .hasMessageContaining("nas.x.tacacs: h has no TACACS+ TLS port");
+        assertThatThrownBy(() -> NasRegistry.configured(config(
+                        v.get(0),
+                        v.get(1),
+                        "nas.x.address",
+                        "10.0.0.1",
+                        "nas.x.secret",
+                        "s",
+                        "nas.x.virtual-server",
+                        "h",
+                        "nas.x.tacacs.key",
+                        "k")))
+                .hasMessageContaining("nas.x.tacacs.key: h has no plain TACACS+ port");
         assertThat(NasRegistry.configured(config(
                                 v.get(0),
                                 v.get(1),
@@ -263,7 +275,8 @@ class VirtualServersTest {
         VirtualServers.VirtualServer h =
                 VirtualServers.from(both, "0.0.0.0", 1813, -1).named("h");
         assertThat(h)
-                .isEqualTo(new VirtualServers.VirtualServer("h", 1, "0.0.0.0", 21813, -1, 22083, 22812, 22813, -1));
+                .isEqualTo(new VirtualServers.VirtualServer(
+                        "h", 1, "0.0.0.0", 21813, -1, 22083, 22812, 22813, -1, -1, -1));
         assertThat(h.streams()).isTrue();
         assertThat(VirtualServers.from(both, "0.0.0.0", 1813, -1).get(0).streams())
                 .as("default's are radsec.* and radius.tcp.*")
@@ -349,6 +362,61 @@ class VirtualServersTest {
                         .named("h")
                         .dtlsPort())
                 .isEqualTo(22084);
+        refused(
+                config("virtual-server.h.accounting.port", "21813", "virtual-server.h.tacacs.plain.port", "2049"),
+                -1,
+                "virtual-server.h.tacacs.plain.port: needs tacacs.enabled");
+        refused(
+                config(
+                        "tacacs.enabled",
+                        "true",
+                        "virtual-server.h.accounting.port",
+                        "21813",
+                        "virtual-server.h.tacacs.tls.port",
+                        "2300"),
+                -1,
+                "virtual-server.h.tacacs.tls.port: needs tacacs.tls.ca");
+        refused(
+                config(
+                        "tacacs.enabled",
+                        "true",
+                        "nas.r.tacacs.key",
+                        "k",
+                        "virtual-server.h.accounting.port",
+                        "21813",
+                        "virtual-server.h.tacacs.plain.port",
+                        "49"),
+                -1,
+                "virtual-server.h.tacacs.plain.port: TCP port 49 is already taken by tacacs.plain.port");
+        assertThat(VirtualServers.from(
+                                config(
+                                        "tacacs.enabled",
+                                        "true",
+                                        "virtual-server.h.accounting.port",
+                                        "21813",
+                                        "virtual-server.h.tacacs.plain.port",
+                                        "49"),
+                                "0.0.0.0",
+                                1813,
+                                -1)
+                        .named("h")
+                        .tacacsPlainPort())
+                .as("default's plain port is open only when a device has a key")
+                .isEqualTo(49);
+    }
+
+    @Test
+    void exposedPortsAreUdpOrTcpPortsAndSayNothingWhenUnset() {
+        VirtualServers none = VirtualServers.from(config(), "0.0.0.0", 1813, -1);
+        assertThat(none.exposed(1813, false)).as("not set: nothing said").isNull();
+        VirtualServers some =
+                VirtualServers.from(config("server.exposed.ports", "1813/udp, 2083/TCP"), "0.0.0.0", 1813, -1);
+        assertThat(some.exposed(1813, false)).isTrue();
+        assertThat(some.exposed(1813, true)).as("TCP is another port").isFalse();
+        assertThat(some.exposed(2083, true)).isTrue();
+        assertThat(some.exposed(-1, true)).as("not bound").isNull();
+        refused(config("server.exposed.ports", "1813"), -1, "server.exposed.ports: 1813 is not a port/udp or port/tcp");
+        refused(config("server.exposed.ports", "70000/udp"), -1, "server.exposed.ports: 70000/udp is not");
     }
 
     @Test
