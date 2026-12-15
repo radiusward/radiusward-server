@@ -322,6 +322,8 @@ def steps_table(w, limit):
     for s in sorted(w["steps"], key=lambda s: (s["target_rps"], order[id(s)])):
         if s.get("problems"):
             verdict = "✗ " + "; ".join(pretty(p) for p in s["problems"]) + (" (load-limited)" if s.get("load_limited") else "")
+            if s.get("repeated"):
+                verdict += " — tried again, the next try decides"
         else:
             verdict = "✓ passed" + (" — the ceiling" if s.get("rps") == w["ceiling_rps"] else "")
         cls = " class='best'" if s.get("rps") == w["ceiling_rps"] and not s.get("problems") else ""

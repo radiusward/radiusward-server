@@ -124,6 +124,9 @@ class FakeStack:
     def restarts(self):
         return {}
 
+    def restart_details(self, names, since):
+        return {}
+
     def cpu_stats(self):
         return {}
 
@@ -132,11 +135,22 @@ class LadderTest(unittest.TestCase):
     """The ladder against a fake system: radiusward carries `capacity` requests/s, each generator sends at most
     `per_generator` requests/s."""
 
-    def run_ladder(self, steps, capacity, per_generator, generators=1, max_generators=4, resolution=0.1, reset=False):
+    def run_ladder(self, steps, capacity, per_generator, generators=1, max_generators=4, resolution=0.1, reset=False,
+                   step_retries=0, eap_warmup=0, workload="accounting", noisy=()):
+        """`noisy`: rates whose first try meets a noisy moment (p99 over the limit, every request answered)."""
         calls = []
+        self.warmups = []
+        tried = set()
 
         def fake_generators(workload, rate, seconds, count, image, first_session, interim):
+            if seconds == eap_warmup and eap_warmup and seconds != 10:
+                self.warmups.append(rate)
+                return []
             calls.append((rate, count, first_session))
+            if rate in noisy and rate not in tried:
+                tried.add(rate)
+                return [load_line(int(rate * seconds / count), int(rate * seconds / count), 0, seconds, 2.0, 900.0)
+                        for _ in range(count)]
             arrived = min(rate, count * per_generator)
             answered = min(arrived, capacity)
             p99 = 20.0 if arrived <= capacity else 2000.0
@@ -144,14 +158,15 @@ class LadderTest(unittest.TestCase):
                     for _ in range(count)]
 
         args = types.SimpleNamespace(duration=10, interim=60, generators=generators, max_generators=max_generators,
-                                     resolution=resolution, p99_limit=500.0, pause=0, reset=reset)
+                                     resolution=resolution, p99_limit=500.0, pause=0, reset=reset,
+                                     step_retries=step_retries, eap_warmup=eap_warmup)
         self.stack = FakeStack()
         with mock.patch.object(bench, "STACK", self.stack), \
                 mock.patch.object(bench, "generators", fake_generators), \
                 mock.patch.object(bench, "scrape", lambda url: {}), \
                 mock.patch.object(bench, "log", lambda msg: None), \
                 mock.patch.object(bench.time, "sleep", lambda s: None):
-            result = bench.ladder("accounting", steps, args, "image", 400_000_000)
+            result = bench.ladder(workload, steps, args, "image", 400_000_000)
         return result, calls
 
     def test_climbs_until_a_step_fails_then_bisects_to_the_resolution(self):
@@ -183,6 +198,43 @@ class LadderTest(unittest.TestCase):
         self.assertEqual(result["ceiling_rps"], 3000.0, "what arrived and was answered: a lower bound")
         self.assertIn("only 3000.0 of 4000", result["stopped_by"])
         self.assertNotIn(8000, [r for r, _, _ in calls], "no higher rate after a load-limited step")
+
+    def test_a_step_slow_only_once_is_tried_again_and_the_ladder_goes_on(self):
+        result, calls = self.run_ladder([1000, 2000, 4000], capacity=10_000, per_generator=100_000, step_retries=1,
+                                        noisy={2000})
+        self.assertEqual([r for r, _, _ in calls], [1000, 2000, 2000, 4000], "2000/s twice, then on")
+        self.assertIsNone(result["stopped_by"])
+        self.assertEqual(result["ceiling_rps"], 4000.0)
+        first = [s for s in result["steps"] if s["target_rps"] == 2000][0]
+        self.assertTrue(first.get("repeated"), "the noisy try stays in the result, marked")
+
+    def test_without_retries_a_noisy_step_stops_the_climb(self):
+        result, calls = self.run_ladder([1000, 2000, 4000], capacity=10_000, per_generator=100_000, step_retries=0,
+                                        noisy={2000})
+        self.assertNotIn(4000, [r for r, _, _ in calls])
+
+    def test_a_step_that_lost_requests_is_not_tried_again(self):
+        result, calls = self.run_ladder([1000, 2000, 4000], capacity=3000, per_generator=100_000, step_retries=1)
+        rates = [r for r, _, _ in calls]
+        self.assertEqual(rates.count(4000), 1, "only 3000 of 4000/s arrived, slowly: saturation, not noise")
+        step = bench.combine([load_line(6000, 5900, 100, 60, 2.0, 900.0)], 100, "accounting", 60)
+        step["problems"], step["load_limited"] = bench.verdict(step, 500.0)
+        self.assertFalse(bench.only_slow(step), "unanswered requests are not noise")
+        step = bench.combine([load_line(6000, 6000, 0, 60, 2.0, 900.0)], 100, "accounting", 60)
+        step["restarts"] = {"server-a": 1}
+        step["problems"], step["load_limited"] = bench.verdict(step, 500.0)
+        self.assertFalse(bench.only_slow(step), "a restart is not noise")
+
+    def test_an_eap_ladder_warms_a_fresh_stack_up_first_unrecorded(self):
+        result, calls = self.run_ladder([50, 100], capacity=10_000, per_generator=100_000, eap_warmup=20,
+                                        workload="eap-tls")
+        self.assertEqual(self.warmups, [50], "once, at the first rate, before measuring")
+        self.assertEqual([r for r, _, _ in calls], [50, 100])
+        self.run_ladder([50, 100], capacity=10_000, per_generator=100_000, eap_warmup=20, workload="accounting")
+        self.assertEqual(self.warmups, [], "only EAP ladders")
+        self.run_ladder([500, 1000, 2000], capacity=1200, per_generator=100_000, eap_warmup=20, workload="peap", reset=True)
+        self.assertEqual(self.stack.resets, len(self.warmups) - 1, "after each fresh stack, once more")
+        self.assertGreaterEqual(len(self.warmups), 2)
 
     def test_the_number_of_probes_is_capped(self):
         result, calls = self.run_ladder(list(range(100, 10_000, 100)), capacity=100_000, per_generator=100_000)
@@ -270,6 +322,45 @@ class OverloadTest(unittest.TestCase):
         step["disk_free_bytes"], step["restarts"] = 20 << 30, {"node-1": 0}
         self.assertEqual(bench.verdict(step, 500.0)[0], [])
 
+    def test_a_restart_names_its_cause_from_the_exit_code_memory_kill_and_log(self):
+        step = bench.combine([load_line(6000, 6000, 0, 60, 2.0, 9.0)], 100, "accounting", 60)
+        step["restarts"] = {"server-a": 1}
+        step["restart_details"] = {"server-a": {"exit_codes": [3], "oom_killed": False, "log_tail": [
+            "12:00:01 INFO accepted", "Exception in thread \"main\" java.lang.OutOfMemoryError: Java heap space",
+            "\tat io.radiusward.server.Ring.offer(Ring.java:42)"]}}
+        reasons = bench.verdict(step, 500.0)[0]
+        self.assertIn("restarted during the step: server-a ×1 (exit code 3; Exception in thread \"main\" "
+                      "java.lang.OutOfMemoryError: Java heap space)", reasons)
+        step["restart_details"] = {"server-a": {"exit_codes": [137], "oom_killed": True, "log_tail": ["last words"]}}
+        self.assertIn("restarted during the step: server-a ×1 (exit code 137; killed for memory; last words)",
+                      bench.verdict(step, 500.0)[0])
+        step["restart_details"] = {}
+        self.assertIn("restarted during the step: server-a ×1", bench.verdict(step, 500.0)[0])
+
+    def test_restart_details_come_from_docker_events_and_logs(self):
+        events = "\n".join([
+            '{"status":"oom","Action":"oom","Actor":{"Attributes":{"name":"radiusward-server-a-1"}}}',
+            '{"status":"die","Action":"die","Actor":{"Attributes":{"exitCode":"137","name":"radiusward-server-a-1"}}}',
+            "not json"])
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            if cmd[:2] == ["docker", "events"]:
+                return subprocess.CompletedProcess(cmd, 0, events, "")
+            return subprocess.CompletedProcess(
+                cmd, 0, "2026-12-13T19:24:01.1Z line 1\n\n2026-12-13T19:24:01.5Z line 2\n",
+                "2026-12-13T19:24:01.123456789Z java.lang.OutOfMemoryError\n")
+
+        with mock.patch.object(bench, "run", fake_run):
+            details = bench.LocalStack(types.SimpleNamespace()).restart_details(["server-a"], 1_700_000_000)
+        self.assertEqual(details["server-a"], {"exit_codes": [137], "oom_killed": True,
+                                               "log_tail": ["line 1", "java.lang.OutOfMemoryError", "line 2"]},
+                         "stdout and stderr back in the order they were written")
+        self.assertIn("container=radiusward-server-a-1", calls[0])
+        self.assertIn("1700000000", calls[0])
+        self.assertEqual(calls[1][:4], ["docker", "logs", "--timestamps", "--since"])
+
 
 class RadsecTest(unittest.TestCase):
     """The RadSec workloads: the generators' command lines, the certificates and the reconnect storm."""
@@ -335,6 +426,13 @@ class RadsecTest(unittest.TestCase):
                                        "p50_ms": 3.5, "p99_ms": 140.0, "rps": 200.0})
         self.assertEqual(step["rps"], 200.0)
         self.assertEqual(bench.verdict(step, 500.0), ([], False))
+        spread = ("eap: latency p90 12.0 ms, p99.9 2900.0 ms, max 3100.0 ms; over 500 ms 29 (25 in the first 10 s,"
+                  " 3 waited for a resend)")
+        slow = bench.combine([eap(2870, 0, 2242.4), spread], 50, "eap-tls", 60)
+        self.assertEqual({k: slow["eap"][k] for k in ("p90_ms", "p999_ms", "max_ms", "slow", "slow_early", "slow_resent")},
+                         {"p90_ms": 12.0, "p999_ms": 2900.0, "max_ms": 3100.0, "slow": 29, "slow_early": 25, "slow_resent": 3})
+        self.assertIn("p99 2242.4 ms > 500.0 ms (29 logins over 500 ms: 25 in the first 10 s, 3 waited for a resend)",
+                      bench.verdict(slow, 500.0)[0])
         failed = bench.combine([eap(5990, 10, 120.0)], 100, "peap", 60)
         reasons, limited = bench.verdict(failed, 500.0)
         self.assertIn("10 EAP logins failed, 0 rejected", reasons)

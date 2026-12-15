@@ -228,4 +228,41 @@ class EapLoadTest {
         assertThat(EapLoad.Method.parse(" PEAP ")).isEqualTo(EapLoad.Method.PEAP);
         assertThat(EapLoad.Method.parse("pap")).isNull();
     }
+
+    @Test
+    void theSpreadTellsSlowLoginsAtTheStartFromOnesThatWaitedForAResend() {
+        // latencies and when each login began, in microseconds; timeout 3 s
+        long[] latencies = {9_000, 12_000, 2_400_000, 700_000, 3_050_000, 8_000, 10_000, 11_000, 9_500, 10_500};
+        long[] starts = {
+            100_000,
+            200_000,
+            1_000_000,
+            30_000_000,
+            40_000_000,
+            41_000_000,
+            42_000_000,
+            43_000_000,
+            44_000_000,
+            45_000_000
+        };
+        EapLoad.Spread s = EapLoad.Spread.of(latencies, starts, 3_000_000);
+        assertThat(s.slow()).isEqualTo(3); // 2.4 s, 0.7 s, 3.05 s
+        assertThat(s.slowEarly()).isEqualTo(1); // the 2.4 s one began at 1 s
+        assertThat(s.slowResent()).isEqualTo(1); // only 3.05 s reached the timeout
+        assertThat(s.maxMicros()).isEqualTo(3_050_000);
+        assertThat(s.p90Micros()).isEqualTo(2_400_000);
+        assertThat(s.p999Micros()).isEqualTo(3_050_000);
+        EapLoad.Spread none = EapLoad.Spread.of(new long[0], new long[0], 3_000_000);
+        assertThat(none.slow()).isZero();
+        assertThat(none.maxMicros()).isZero();
+    }
+
+    @Test
+    void aRunPrintsTheSpreadOfItsLatencies() {
+        Run r = load("peap");
+        assertThat(r.out())
+                .containsPattern(
+                        "eap: latency p90 [\\d.]+ ms, p99\\.9 [\\d.]+ ms, max [\\d.]+ ms; over 500 ms \\d+ \\(\\d+ in the first 10 s,"
+                                + " \\d+ waited for a resend\\)");
+    }
 }

@@ -37,6 +37,19 @@ class HelpersTest(unittest.TestCase):
         self.assertEqual(pages.pretty("3 accounting requests unanswered after 4 attempts"),
                          "3 accounting requests unanswered after 4 attempts")
 
+    def test_the_new_reasons_read_as_plain_words_too(self):
+        self.assertEqual(
+            pages.pretty("p99 2242.4 ms > 500.0 ms (29 logins over 500 ms: 25 in the first 10 s, 3 waited for a resend)"),
+            "p99 2,242 ms, over 500 ms (29 logins over 500 ms: 25 in the first 10 s, 3 waited for a resend)")
+        w = {"ceiling_rps": 4000.0, "steps": [
+            {"target_rps": 2000, "rps": 1990.0, "p99_ms": 900.0, "generators": 4, "problems": ["p99 900.0 ms > 500.0 ms"],
+             "load_limited": False, "repeated": True},
+            {"target_rps": 2000, "rps": 1995.0, "p99_ms": 80.0, "generators": 4, "problems": [], "load_limited": False},
+            {"target_rps": 4000, "rps": 4000.0, "p99_ms": 90.0, "generators": 4, "problems": [], "load_limited": False}]}
+        table = pages.steps_table(w, 500.0)
+        self.assertIn("tried again, the next try decides", table)
+        self.assertEqual(pages.per_rate(w["steps"])[0]["p99_ms"], 80.0, "the try after it is the one shown")
+
     def test_only_the_radius_packet_path_is_in_its_table(self):
         jmh = [{"benchmark": "io.radiusward.benchmarks.CodecBenchmark.extract", "score": 20.0, "error": 1.0,
                 "unit": "ops/us"},

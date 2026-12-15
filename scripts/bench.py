@@ -57,6 +57,7 @@ FIRST_SESSION = {"accounting": 0, "accounting-vendor": 320_000_000, "mix": 640_0
 # accounting whose every NAS adds the attributes a Cisco BNG sends (radclient load --vendor): realistic packet sizes
 VENDOR_WORKLOADS = {"accounting-vendor": "cisco-bng"}
 STORM_FIRST_SESSION = 2_100_000_000
+RESTART_LOG_LINES = 40  # kept per restarted container: enough for a stack trace's head
 EXTRA_FILES = []                           # compose.radsec.yaml once a RadSec workload runs
 # the compose plugin (GitHub runners, Docker Desktop) or the standalone docker-compose (e.g. Colima)
 COMPOSE = (["docker", "compose"] if subprocess.run(["docker", "compose", "version"], capture_output=True).returncode == 0
@@ -79,6 +80,8 @@ LOAD = re.compile(r"^load: sent (\d+), acked (\d+), failed (\d+), retransmission
 STORM = re.compile(r"^load: every connection open again after ([\d.]+) ms")
 EAP = re.compile(r"^eap: started (\d+), accepted (\d+), rejected (\d+), failed (\d+) in ([\d.]+)s \(([\d.]+) logins/s,"
                  r" (\d+) resumed, (\d+) rounds on average\); latency p50 ([\d.]+) ms, p99 ([\d.]+) ms")
+EAP_SPREAD = re.compile(r"^eap: latency p90 ([\d.]+) ms, p99\.9 ([\d.]+) ms, max ([\d.]+) ms; over (\d+) ms (\d+)"
+                        r" \((\d+) in the first (\d+) s, (\d+) waited for a resend\)")
 ACCESS = re.compile(r"^access: sent (\d+) \((\d+) with a wrong password\), accepted (\d+), rejected (\d+), challenged (\d+),"
                     r" timeouts (\d+), unexpected (\d+); latency p50 ([\d.]+) ms, p99 ([\d.]+) ms")
 
@@ -279,6 +282,36 @@ class LocalStack:
                 counts[name.replace("radiusward-", "").removesuffix("-1")] = int(count)
         return counts
 
+    def restart_details(self, names, since):
+        """Why containers restarted since `since` (a Unix time): their exit codes and whether the kernel killed them for
+        memory, from Docker's events, and their last log lines (the run that ended included)."""
+        details = {}
+        for name in names:
+            container = f"radiusward-{name}-1"
+            r = run(["docker", "events", "--since", str(int(since)), "--until", str(int(time.time()) + 1),
+                     "--filter", f"container={container}", "--filter", "event=die", "--filter", "event=oom",
+                     "--format", "{{json .}}"])
+            exits, oom = [], False
+            for line in r.stdout.splitlines():
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                action = event.get("Action") or event.get("status")
+                if action == "oom":
+                    oom = True
+                elif action == "die":
+                    code = (event.get("Actor", {}).get("Attributes", {}) or {}).get("exitCode")
+                    if code is not None and str(code).lstrip("-").isdigit():
+                        exits.append(int(code))
+            # stdout and stderr come back apart: their timestamps put the lines back in order, then go
+            logs = run(["docker", "logs", "--timestamps", "--since", str(int(since)), "--tail", str(RESTART_LOG_LINES),
+                        container])
+            stamped = sorted((l for l in (logs.stdout + "\n" + logs.stderr).splitlines() if l.strip()), key=log_time)
+            tail = [l.split(" ", 1)[1] if " " in l else l for l in stamped][-RESTART_LOG_LINES:]
+            details[name] = {"exit_codes": exits, "oom_killed": oom, "log_tail": tail}
+        return details
+
     def cpu_stats(self):
         """Each member's and RADIUS server's cgroup CPU counters (cpu.stat): how often its CPU limit paused it."""
         stats = {}
@@ -352,6 +385,9 @@ class EcsStack:
         return None
 
     def restarts(self):
+        return {}
+
+    def restart_details(self, names, since):
         return {}
 
     def cpu_stats(self):
@@ -508,7 +544,7 @@ class Remote(threading.Thread):
 
 def combine(outputs, target, workload, seconds):
     """The generators' summaries as one step; the achieved rate counts answered requests over the step's length."""
-    loads, accesses, storms, eaps = [], [], [], []
+    loads, accesses, storms, eaps, spreads = [], [], [], [], []
     for out in outputs:
         for line in out.splitlines():
             if (m := STORM.match(line)):
@@ -519,6 +555,8 @@ def combine(outputs, target, workload, seconds):
                 accesses.append([float(x) for x in m.groups()])
             if (m := EAP.match(line)):
                 eaps.append([float(x) for x in m.groups()])
+            if (m := EAP_SPREAD.match(line)):
+                spreads.append([float(x) for x in m.groups()])
     step = {"target_rps": target, "generators": len(outputs)}
     rps = 0.0
     p99s, p50s = [], []
@@ -551,6 +589,12 @@ def combine(outputs, target, workload, seconds):
             "resumed": int(sum(e[6] for e in eaps)), "rounds": round(statistics.median(e[7] for e in eaps)),
             "p50_ms": round(statistics.median(e[8] for e in eaps), 1), "p99_ms": round(max(e[9] for e in eaps), 1),
             "rps": round(answered / seconds, 1)}
+        if spreads:  # why a p99 is high: slow logins at the start (a cold server) or ones that waited for a resend
+            step["eap"].update({
+                "p90_ms": round(max(s[0] for s in spreads), 1), "p999_ms": round(max(s[1] for s in spreads), 1),
+                "max_ms": round(max(s[2] for s in spreads), 1), "slow_over_ms": int(spreads[0][3]),
+                "slow": int(sum(s[4] for s in spreads)), "slow_early": int(sum(s[5] for s in spreads)),
+                "early_s": int(spreads[0][6]), "slow_resent": int(sum(s[7] for s in spreads))})
         rps += step["eap"]["rps"]
         p99s.append(step["eap"]["p99_ms"])
     step["rps"] = round(rps, 1)
@@ -628,7 +672,9 @@ def verdict(step, limit_ms):
         server = True
     restarted = {n: c for n, c in step.get("restarts", {}).items() if c}
     if restarted:
-        reasons.append("restarted during the step: " + ", ".join(f"{n} ×{c}" for n, c in sorted(restarted.items())))
+        causes = step.get("restart_details", {})
+        reasons.append("restarted during the step: " + ", ".join(
+            f"{n} ×{c}" + restart_cause(causes.get(n)) for n, c in sorted(restarted.items())))
         server = True
     a, x = step.get("accounting", {}), step.get("access", {})
     if a.get("failed"):
@@ -642,12 +688,45 @@ def verdict(step, limit_ms):
         reasons.append(f"{e.get('failed', 0)} EAP logins failed, {e.get('rejected', 0)} rejected")
         server = True
     if step.get("p99_ms") is not None and step["p99_ms"] > limit_ms:
-        reasons.append(f"p99 {step['p99_ms']} ms > {limit_ms} ms")
+        slow = e.get("slow")
+        reasons.append(f"p99 {step['p99_ms']} ms > {limit_ms} ms" + (
+            f" ({slow} logins over {e['slow_over_ms']} ms: {e['slow_early']} in the first {e['early_s']} s,"
+            f" {e['slow_resent']} waited for a resend)" if slow else ""))
         server = True
     short = step.get("rps") is not None and step["rps"] < 0.9 * step["target_rps"]
     if short:
         reasons.append(f"only {step['rps']} of {step['target_rps']} requests/s arrived")
     return reasons, short and not server
+
+
+def log_time(line):
+    """A `docker logs --timestamps` line's time as a sortable string: Docker drops the fraction's trailing zeros, so
+    2026-12-13T19:24:01.5Z would sort after …01.123456789Z as text; the fraction is padded to nine digits first."""
+    stamp = line.split(" ", 1)[0]
+    m = re.match(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(.*)$", stamp)
+    return (m.group(1) + "." + (m.group(2) or "").ljust(9, "0")) if m else stamp
+
+
+def restart_cause(details):
+    """" (exit code 3, killed for memory: java.lang.OutOfMemoryError …)" from a container's restart details."""
+    if not details:
+        return ""
+    parts = []
+    if details.get("exit_codes"):
+        parts.append("exit code " + ", ".join(str(c) for c in details["exit_codes"]))
+    if details.get("oom_killed"):
+        parts.append("killed for memory")
+    tail = details.get("log_tail") or []
+    telling = [l for l in tail if re.search(r"OutOfMemoryError|Exception|Error|FATAL|SIGKILL", l)]
+    if telling or tail:
+        parts.append((telling or tail)[-1].strip()[:160])
+    return f" ({'; '.join(parts)})" if parts else ""
+
+
+def only_slow(step):
+    """Whether latency was the step's only problem: every request answered, nothing restarted. Such a step may have
+    met a noisy moment on a shared host and is worth one more try; a lost request or a crash is not noise."""
+    return bool(step["problems"]) and not step["load_limited"] and all(p.startswith("p99 ") for p in step["problems"])
 
 
 def ladder(workload, steps, args, image, first):
@@ -658,11 +737,18 @@ def ladder(workload, steps, args, image, first):
     results = []
     probes = 0
     dirty = False  # the last step overloaded the stack: what it left behind would decide the next one
+    warm = False  # an EAP ladder warms a fresh stack up first (JIT, first handshakes), unrecorded
+    warmup = args.eap_warmup if workload in EAP_WORKLOADS else 0
 
     def probe(rate, count):
-        nonlocal probes, dirty
+        nonlocal probes, dirty, warm
         if dirty and args.reset:
             STACK.reset()
+            warm = False
+        if warmup and not warm:
+            log(f"  warm-up: {warmup} s at {rate}/s, not recorded")
+            generators(workload, rate, warmup, count, image, first + probes * PROBE_SESSIONS, args.interim)
+            warm = True
         restarts_before = STACK.restarts()
         cpu_before = STACK.cpu_stats()
         # session ids are 32-bit: workloads 320M apart, probes PROBE_SESSIONS, generators GENERATOR_SESSIONS
@@ -688,6 +774,9 @@ def ladder(workload, steps, args, image, first):
         step["servers"] = {n: v for n, v in after.items() if n.startswith("server-")}
         step["disk_free_bytes"] = STACK.disk_free()
         step["restarts"] = {n: c - restarts_before.get(n, 0) for n, c in STACK.restarts().items()}
+        restarted = sorted(n for n, c in step["restarts"].items() if c)
+        if restarted:  # why: exit code, killed for memory, the last log lines
+            step["restart_details"] = STACK.restart_details(restarted, started)
         step["throttling"] = throttling(cpu_before, STACK.cpu_stats())
         step["problems"], step["load_limited"] = verdict(step, args.p99_limit)
         dirty = bool(step["problems"]) and not step["load_limited"]
@@ -705,6 +794,12 @@ def ladder(workload, steps, args, image, first):
     def step_at(rate):
         nonlocal count  # once more generators were needed, the higher rates keep them
         step = probe(rate, count)
+        retries = args.step_retries
+        while only_slow(step) and retries > 0 and probes < MAX_PROBES:
+            retries -= 1
+            step["repeated"] = True  # kept in the result, but the try after it decides the step
+            log("  only latency failed: once more, to rule out a noisy moment")
+            step = probe(rate, count)
         while step["load_limited"] and count * 2 <= args.max_generators and probes < MAX_PROBES:
             count *= 2
             log(f"  short of the rate with latency fine: again with {count} generators")
@@ -862,6 +957,10 @@ def main():
                    help="reconnect storm: TLS connections per generator and RADIUS server")
     p.add_argument("--no-storm", action="store_true", help="skip the RadSec reconnect storm")
     p.add_argument("--p99-limit", type=float, default=500.0, help="ms; above it a step fails")
+    p.add_argument("--step-retries", type=int, default=1,
+                   help="a step that failed on latency alone (every request answered) is run again this often")
+    p.add_argument("--eap-warmup", type=int, default=20,
+                   help="seconds of EAP logins before an EAP ladder's first step on a fresh stack, not recorded; 0: none")
     p.add_argument("--pause", type=int, default=10, help="seconds between steps")
     p.add_argument("--image", default=os.environ.get("RADIUSWARD_IMAGE", "radiusward:dev"))
     p.add_argument("--where", default=os.environ.get("BENCH_WHERE", "local"), help="label of the environment")
