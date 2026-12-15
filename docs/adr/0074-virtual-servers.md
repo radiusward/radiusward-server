@@ -1,0 +1,125 @@
+# ADR 0074: Virtual RADIUS servers, split by ports
+
+Status: Proposed (2026-12-15). Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
+ADR 0023 (Simultaneous-Use), ADR 0058 (authentication log) and ADR 0005 (state versions). Plan: V1–V6 below.
+
+## Context
+One radiusward cluster serves one set of NAS entries, identity stores, EAP methods and certificates, rules, pools and
+realms. Operators who run several services on one cluster — staff 802.1X next to guest Wi‑Fi for a hotel, a marina
+and a VPN, or one service per customer of a managed Wi‑Fi provider — want them apart: their own secrets and NAS
+clients, their own stores and certificates, their own accounting, login log and traces, and a user name in one that
+is not the same person in another. Today the only ways are a cluster per service (more members, more operations) or
+per-NAS-entry options, which stop short: `auth.stores`, the reply vendors and the idle timeout are per entry, but
+EAP, certificates, TOTP, rules, pools, realms, the authentication log, traces, the API token and the cluster's session
+state are global.
+
+Guest access points behind NAT make it harder: many APs share one public address and one catch-all entry, so the
+source address cannot tell two customers apart. Attributes such as the SSID or Called-Station-Id could, but they are
+read only after the packet is authenticated, and the shared secret has to be chosen before that.
+
+Management tools and scripts should create and change these services while the servers run, so the configuration
+must also live somewhere other than the properties file, written through an API that validates it once.
+
+## Decision
+- **A virtual server is a named RADIUS service on ports of its own; the port a request arrives on decides which one
+  answers it.** Each has its own UDP authentication and accounting pair, and where it uses them its own RadSec, DTLS,
+  TCP and TACACS+ (plain, TLS) ports, and optionally its own listening address. Within a virtual server, NAS entries
+  work as today: by source address, by certificate, or one catch-all entry with the virtual server's shared secret
+  behind NAT. A port belongs to one virtual server; using it twice is refused.
+- **`default` is today's configuration.** The existing keys (`server.auth.port`, `server.listen.*`, `radsec.*`,
+  `nas.*`, `auth.*` and so on) describe the virtual server `default`. A cluster that defines no other virtual server
+  behaves exactly as before; nothing has to be migrated.
+- **What belongs to a virtual server**: its ports and listening address; its NAS entries (`nas.<name>.virtual-server`,
+  `default` when absent) and catch-all; identity stores in order and the methods it allows; EAP methods, the server
+  certificate and the trusted client CAs for EAP-TLS, RadSec, DTLS and TACACS+ over TLS; TOTP; the reject delay;
+  rules; IP pools; proxy realms; the scope of its API tokens. **What stays shared**: the cluster, the management port, the
+  sinks (every record names its virtual server), metrics (labelled by virtual server), logging.
+- **Isolated where it matters.** The cluster keys sessions, Simultaneous-Use and counters by virtual server and user,
+  so "alice" in one is not "alice" in another, and a CoA or Disconnect by user reaches only the sessions of the
+  virtual server it names. The authentication log, accounting records and traces carry the virtual server. Inside the
+  cluster a virtual server is a small number assigned once and never reused, so events stay compact; sinks and logs
+  show its name.
+- **Two sources, one model.** A virtual server comes from the configuration file (`virtual-server.<name>.<key>`) or
+  from the servers' configuration database. A name defined in both is refused. File-defined ones, `default` among
+  them, are read-only through the API. The database row holds the same `key = value` pairs the file would, as one
+  JSON object, read by the same parser and the same validation: one model, two places to write it.
+  Names are lower-case letters, digits and `-`, at most 31 characters, and never change: they name Helm values,
+  accounting columns and Kafka keys.
+- **The configuration database** is PostgreSQL, set by `config.sql.url` / `.user` / `.password` on every RADIUS
+  server; without it, only file-defined virtual servers exist. Tables, created and migrated by the servers with
+  `SqlMigrations` as the sinks do: `virtual_server` (name, number, settings JSON, `version`, changed at and by),
+  `virtual_server_secret` (the catch-all's shared secret and, during a rotation, the previous one with its end;
+  sealed with AES-GCM under `config.secrets.key-file`, which only the RADIUS servers hold), `server_port_state`.
+  NAS entries kept in a database, planned separately, would join this database.
+- **Each RADIUS server applies a change by itself.** It checks the table's highest `version` every
+  `config.sql.poll` (default 5 s), builds and validates the new model off the hot path and swaps it in as a reload
+  does (ADR 0054); ports are opened and closed without a restart. A row that does not validate keeps the previous
+  model for that virtual server, is logged once and is reported in its port state. A changed port does not move at
+  once: the old one keeps answering, so NAS clients can be moved, until it is closed through the API.
+- **Port state is written, not asked for.** Each server writes a row per port in `server_port_state` (server id,
+  virtual server, transport, address and port, listening or the bind error, requests in the last minute, updated at)
+  on every check, and reports the same in `/state`. A row older than three checks means the server stopped reporting.
+  The API returns these rows with the virtual server, so a client needs neither the list of servers nor a route to
+  each one.
+- **"In the Service".** On Kubernetes the Helm chart lists the ports it exposes in `server.exposed.ports`; the servers
+  report each port as exposed or not, so a port that listens but is missing from the Service shows up. Without the
+  setting nothing is reported about it; no access to the Kubernetes API is needed.
+- **An API on the management port** writes and reads them, with a bearer token `config.api.token` (at least 16
+  characters, as `coa.api.token`; tokens scoped to a virtual server come with V4), JSON in and out:
+
+  | Request | Answer |
+  |---|---|
+  | `GET /virtual-servers` | every virtual server: source (`file` or `database`), ports, port state, requests per second |
+  | `GET /virtual-servers/{name}` | its settings without secrets, its `version`, port state per server |
+  | `POST /virtual-servers` | creates one; a catch-all's shared secret is generated and returned in this answer only |
+  | `PUT /virtual-servers/{name}` with `If-Match: <version>` | replaces its settings; `412` when someone changed it since |
+  | `DELETE /virtual-servers/{name}` | removes one from the database; `409` for a file-defined one |
+  | `POST /virtual-servers/{name}/secret/rotate` with `{"overlap": "24h"}` | a new secret, returned once; the old one is accepted until the overlap ends |
+  | `POST /virtual-servers/{name}/secret/end-overlap` | only the new secret from now on |
+  | `POST /virtual-servers/{name}/ports/{port}/close` | closes a port kept open after a change |
+  | `GET /virtual-servers/{name}/impact` | what deleting it stops: sessions, NAS clients and devices, ports |
+
+  A refused change answers `422` with `[{"field", "message"}]`. Every change is logged with the token's name and the
+  fields changed, never a secret. The same validation runs for the file at start and on reload.
+- **Validation**: ports free and not used twice, from 1024 unless the server may bind lower ones (the image runs as
+  an unprivileged user; its Service can still offer a low port on a higher container port, as the chart does for
+  TACACS+ 49 → 4949, and `server.exposed.ports` lists the container ports); at least one transport; a catch-all over UDP needs its source ranges and never accepts `0.0.0.0/0` or `::/0` (over RadSec it
+  may, since certificates decide); Message-Authenticator is always required on a catch-all; TLS transports need a
+  server certificate and at least one trusted CA; an identity store backed by a portal belongs to one virtual server.
+
+## Alternatives
+- **Split by NAS address only** (per-entry options, as today): cannot separate customers behind one NAT address, and
+  leaves EAP, certificates, rules and session state shared.
+- **Split by an attribute** (SSID, Called-Station-Id, NAS-Identifier, realm): the shared secret must be chosen before
+  the packet is authenticated, and these attributes are the NAS's to set; one customer could reach another's service.
+- **A cluster per service**: complete isolation, but members, disks, backups and upgrades multiply with every
+  customer, and small services pay for a whole cluster.
+- **Clients writing the tables directly**: a validation in every client (a management UI, the admin CLI, scripts)
+  besides the servers' own; the API keeps the rules in one place.
+- **The configuration in the cluster's log**: replicated and ordered for free, but secrets would sit in the log,
+  snapshots and backups, and every configuration change would become a state-machine concern (ADR 0005).
+- **Asking each server for its ports, or Kubernetes for its Service**: needs a list of servers and a route to each,
+  or cluster-wide API access; written rows and a list from the chart need neither.
+
+## Consequences
+- Each virtual server needs its ports opened: a firewall rule and, on Kubernetes, the Service's ports (the chart's
+  values list them). More sockets per server; a few per virtual server.
+- Virtual servers created through the API need the configuration database and the secrets key on every RADIUS
+  server. File-defined ones need neither.
+- Keying the cluster's state by virtual server is a state-machine rule change: a new state version (11 or later),
+  activated once every member runs it. Until then every session is in `default`.
+- Records and the authentication log gain a `virtual_server` column; the sinks add it to existing tables.
+- Management tools get one API for virtual servers, with the same validation as the file.
+
+## Plan
+- **V1** — this ADR; the model and its parser for file-defined virtual servers (`virtual-server.<name>.*`,
+  `nas.<name>.virtual-server`) with their UDP ports, the port deciding the virtual server, `GET /virtual-servers`
+  with port state in `/state`, metrics labelled by virtual server. Stores, EAP and session state are still shared.
+- **V2** — per virtual server: identity stores in order and methods, EAP with its certificate and trusted CAs, TOTP,
+  the reject delay, rules, pools and realms; the catch-all's previous secret with its overlap.
+- **V3** — the cluster's sessions, Simultaneous-Use and counters keyed by virtual server (new state version).
+- **V4** — `virtual_server` in the authentication log, the sinks and traces; API tokens scoped to a virtual server.
+- **V5** — RadSec, DTLS, TCP and TACACS+ ports per virtual server; ports opened and closed without a restart and
+  kept open after a change until closed; `server.exposed.ports` and the chart's values.
+- **V6** — the configuration database: tables and migrations, sealed secrets, the write API, polling, port state
+  rows.
