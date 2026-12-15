@@ -136,14 +136,33 @@ nas.harbour-aps.virtual-server = harbour-guests
 - **NAS entries** are looked up within their virtual server, so the same address may be an entry in two of them, each
   with its own secret. An entry of another virtual server needs an address and is reached over UDP on its ports;
   RadSec, DTLS, TCP, TACACS+, `nas.dynamic.*` and CoA's look-ups by address stay with `default` for now.
-- **Still shared** for now: identity stores, EAP, rules and the cluster's sessions (a user name is the same person in
-  every virtual server); the next steps of the ADR give each its own.
-- **Reload** applies changed NAS entries, their virtual server included; adding or removing a virtual server or
-  changing its ports needs a restart (a reload that tries is refused and changes nothing).
-- **Seen in** `/state` (`virtualServers`: ports, their state, requests, packets from unknown addresses), `/metrics`
+- **Authentication of its own**: `virtual-server.<name>.auth.*` takes every key of `auth.*` (stores in order and
+  their method opt-ins, credential verifiers, EAP with its certificate and trusted CAs, TOTP, rules, counters, IP
+  pools, CUI, the time zone, the reject delay). A virtual server with any of them decides with those only; one with
+  none uses `default`'s `auth.*`. Never a mix: a key it does not set is not taken from `default`.
+  `virtual-server.<name>.auth.port` is its port, not such a setting. The authentication log (`auth.log.*`) and the
+  plug-in directory stay the process's.
+
+  ```properties
+  virtual-server.harbour-guests.auth.stores                = lobby
+  virtual-server.harbour-guests.auth.store.lobby.type      = sql
+  virtual-server.harbour-guests.auth.store.lobby.url       = jdbc:postgresql://db/harbour
+  virtual-server.harbour-guests.auth.reject.delay          = 0s
+  ```
+
+  A virtual server's own stores do not show in `/metrics` yet (their names could repeat `default`'s); its own EAP
+  certificate does, as `radiusward_tls_certificate_expiry_timestamp_seconds{use="eap:<name>"}`. The TACACS+ groups,
+  the CoA sweep of stores and the inner proxy's realms are `default`'s.
+- **Still shared** for now: proxy realms and home servers, and the cluster's sessions (a user name is the same person
+  in every virtual server); the next steps of the ADR give each its own.
+- **Reload** applies changed NAS entries, their virtual server included, and each virtual server's own stores,
+  rules and reject delay; adding or removing a virtual server, changing its ports, or giving it authentication
+  settings of its own or taking them away needs a restart (a reload that tries is refused and changes nothing).
+- **Seen in** `/state` (`virtualServers`: ports, their state, requests, packets from unknown addresses, `authentication`
+  `own` or `default`), `/metrics`
   (`radiusward_server_virtual_server_requests_total{virtual_server, socket}`,
   `radiusward_server_virtual_server_unknown_nas_total{virtual_server}`) and `GET /virtual-servers` with
-  `config.api.token` (the same, and each one's NAS entries by name; never a secret).
+  `config.api.token` (the same, each one's NAS entries by name and its stores in order; never a secret).
 - **On Kubernetes** a virtual server's ports are not yet in the chart's Service: add them as extra ports.
 
 ## NAS entries from a database (server)

@@ -57,6 +57,7 @@ public final class RadiusServer implements AutoCloseable {
     private final DynamicClients dynamicClients;
     private final VirtualServers virtualServers;
     private final VirtualServerStats virtualServerStats;
+    private final VirtualServerHandlers virtualServerHandlers; // null: every virtual server decides with default's
 
     /** What {@link ServerAssembly} built and started; {@code null} for what is not configured. */
     record Parts(
@@ -81,7 +82,8 @@ public final class RadiusServer implements AutoCloseable {
             CoaRelay coaRelay,
             TacacsAgent tacacsAgent,
             VirtualServers virtualServers,
-            VirtualServerStats virtualServerStats) {}
+            VirtualServerStats virtualServerStats,
+            VirtualServerHandlers virtualServerHandlers) {}
 
     RadiusServer(Parts p) {
         this.config = p.config();
@@ -106,6 +108,7 @@ public final class RadiusServer implements AutoCloseable {
         this.coaRelay = p.coaRelay();
         this.virtualServers = p.virtualServers();
         this.virtualServerStats = p.virtualServerStats();
+        this.virtualServerHandlers = p.virtualServerHandlers();
     }
 
     /** An accounting-only RADIUS server. */
@@ -131,6 +134,7 @@ public final class RadiusServer implements AutoCloseable {
         private CoaConfig coa = CoaConfig.DISABLED;
         private ProxyConfig proxy = ProxyConfig.DISABLED;
         private VirtualServers virtualServers;
+        private java.util.function.BiFunction<Dictionary, VirtualServers.VirtualServer, AccessHandler> ownHandlers;
 
         private Builder(ServerConfig config, NasRegistry registry) {
             this.config = config;
@@ -191,11 +195,22 @@ public final class RadiusServer implements AutoCloseable {
             return this;
         }
 
+        /**
+         * The handler of a virtual server with authentication settings of its own (ADR 0074, V2a); {@code null} from
+         * the function: it decides with {@code default}'s.
+         */
+        public Builder virtualServerHandlers(
+                java.util.function.BiFunction<Dictionary, VirtualServers.VirtualServer, AccessHandler> ownHandlers) {
+            this.ownHandlers = ownHandlers;
+            return this;
+        }
+
         public RadiusServer start() {
             VirtualServers servers = virtualServers != null
                     ? virtualServers
                     : VirtualServers.only(config.listenHost(), config.listenPort(), auth.enabled() ? auth.port() : -1);
-            return ServerAssembly.start(config, registry, auth, handlerFactory, radsec, coa, proxy, tacacs, servers);
+            return ServerAssembly.start(
+                    config, registry, auth, handlerFactory, radsec, coa, proxy, tacacs, servers, ownHandlers);
         }
     }
 
@@ -213,6 +228,12 @@ public final class RadiusServer implements AutoCloseable {
         ServerConfig serverConfig = ServerConfig.from(config);
         AuthConfig auth = AuthConfig.from(config);
         java.time.Duration delay = rejectDelay(config); // a bad value fails before anything starts
+        VirtualServers virtualServers = VirtualServers.from(
+                config, serverConfig.listenHost(), serverConfig.listenPort(), auth.enabled() ? auth.port() : -1);
+        java.time.Duration[] delays = new java.time.Duration[virtualServers.size()];
+        for (VirtualServers.VirtualServer v : virtualServers.all()) {
+            delays[v.index()] = rejectDelay(VirtualServerAuth.of(config, v.name())); // default's unless its own
+        }
         RadiusServer server = builder(serverConfig, registry)
                 .auth(auth)
                 .handlerFactory(auth.enabled() ? storeHandler(config, auth, plugins) : dictionary -> null)
@@ -220,13 +241,16 @@ public final class RadiusServer implements AutoCloseable {
                 .tacacs(TacacsConfig.from(config, serverConfig.listenHost()))
                 .coa(CoaConfig.from(config))
                 .proxy(ProxyConfig.from(config))
-                .virtualServers(VirtualServers.from(
-                        config,
-                        serverConfig.listenHost(),
-                        serverConfig.listenPort(),
-                        auth.enabled() ? auth.port() : -1))
+                .virtualServers(virtualServers)
+                .virtualServerHandlers((dictionary, v) -> VirtualServerAuth.own(config, v.name())
+                        ? storeHandler(VirtualServerAuth.of(config, v.name()), auth, plugins)
+                                .apply(dictionary)
+                        : null)
                 .start();
         server.rejectDelay(delay);
+        for (int i = 1; i < delays.length; i++) {
+            server.rejectDelay(i, delays[i]);
+        }
         return server;
     }
 
@@ -372,6 +396,13 @@ public final class RadiusServer implements AutoCloseable {
     }
 
     /** Holds Access-Rejects decided here back for {@code delay} before they are sent (ADR 0057). */
+    /** The reject delay of virtual server {@code index} (ADR 0074, V2a): its own or {@code default}'s. */
+    public void rejectDelay(int index, java.time.Duration delay) {
+        if (authAgent != null) {
+            authAgent.rejectDelay(index, delay);
+        }
+    }
+
     public void rejectDelay(java.time.Duration delay) {
         if (authAgent != null) {
             authAgent.rejectDelay(delay);
@@ -413,8 +444,40 @@ public final class RadiusServer implements AutoCloseable {
             throw new io.radiusward.common.config.ConfigException("virtual-server: virtual servers and their ports"
                     + " change with a restart only; nothing was reloaded");
         }
+        for (VirtualServers.VirtualServer v : virtualServers.all()) {
+            boolean ownNow =
+                    virtualServerHandlers != null && virtualServerHandlers.forVirtualServer(v.index()) != handler;
+            if (v.index() > 0 && authAgent != null && VirtualServerAuth.own(raw, v.name()) != ownNow) {
+                throw new io.radiusward.common.config.ConfigException("virtual-server." + v.name() + ".auth: a"
+                        + " virtual server gets or gives up authentication settings of its own with a restart only;"
+                        + " nothing was reloaded");
+            }
+        }
         NasRegistry fresh = NasRegistry.configured(raw);
         java.time.Duration delay = rejectDelay(raw);
+        java.time.Duration[] delays = new java.time.Duration[virtualServers.size()];
+        java.util.List<StoreAccessHandler> ownStores = new java.util.ArrayList<>();
+        java.util.List<AuthStores> ownNextStores = new java.util.ArrayList<>();
+        java.util.List<AccessPolicies> ownPolicies = new java.util.ArrayList<>();
+        for (VirtualServers.VirtualServer v : virtualServers.all()) {
+            io.radiusward.common.config.Config view = VirtualServerAuth.of(raw, v.name());
+            delays[v.index()] = rejectDelay(view);
+            if (virtualServerHandlers != null
+                    && virtualServerHandlers.forVirtualServer(v.index()) != handler
+                    && virtualServerHandlers.forVirtualServer(v.index()) instanceof StoreAccessHandler own) {
+                AuthStores next = AuthStores.from(
+                        view, workers.size(), dictionary, own.stores().plugins());
+                try {
+                    ownPolicies.add(AccessPolicies.from(view, dictionary));
+                } catch (RuntimeException e) {
+                    next.close();
+                    ownNextStores.forEach(AuthStores::close);
+                    throw e;
+                }
+                ownStores.add(own);
+                ownNextStores.add(next);
+            }
+        }
         TacacsRulesFile tacacsRules = tacacsAgent != null && tacacsAgent.authorizations() != null
                 ? tacacsAgent.authorizations().rules()
                 : null;
@@ -442,6 +505,13 @@ public final class RadiusServer implements AutoCloseable {
         int before = registry.clients().size();
         registry.replace(fresh);
         rejectDelay(delay);
+        for (int i = 1; i < delays.length; i++) {
+            rejectDelay(i, delays[i]);
+        }
+        for (int i = 0; i < ownStores.size(); i++) {
+            ownStores.get(i).reload(ownNextStores.get(i), java.time.Duration.ofSeconds(30));
+            ownStores.get(i).policies(ownPolicies.get(i));
+        }
         if (stores != null) {
             stores.reload(nextStores, java.time.Duration.ofSeconds(30));
             stores.policies(policies);
@@ -454,7 +524,8 @@ public final class RadiusServer implements AutoCloseable {
         }
         String summary = "NAS entries: " + fresh.clients().size() + " (were " + before + ")"
                 + (stores != null ? ", stores: " + String.join(", ", nextStores.order()) : "")
-                + (nextTacacs != null ? ", TACACS+ rules: " + nextTacacs.size() : "");
+                + (nextTacacs != null ? ", TACACS+ rules: " + nextTacacs.size() : "")
+                + (ownStores.isEmpty() ? "" : ", virtual servers with their own stores: " + ownStores.size());
         LOG.info("configuration reloaded: {}", summary);
         return summary;
     }
@@ -528,7 +599,9 @@ public final class RadiusServer implements AutoCloseable {
                         .field("requests", virtualServerStats.access(v.index()))
                         .end();
             }
-            json.field("unknownNas", virtualServerStats.unknownNas(v.index())).end();
+            json.field("authentication", authentication(v.index()).own() ? "own" : "default")
+                    .field("unknownNas", virtualServerStats.unknownNas(v.index()))
+                    .end();
         }
         json.end();
         return json.object("log")
@@ -573,6 +646,23 @@ public final class RadiusServer implements AutoCloseable {
     /** The NAS entries, of every virtual server. */
     NasRegistry registry() {
         return registry;
+    }
+
+    /**
+     * How a virtual server decides logins (ADR 0074, V2a).
+     *
+     * @param own whether with authentication settings of its own (else {@code default}'s)
+     * @param stores its identity stores in the order they are asked; empty without authentication
+     */
+    public record Authentication(boolean own, java.util.List<String> stores) {}
+
+    /** How virtual server {@code index} decides logins. */
+    public Authentication authentication(int index) {
+        AccessHandler h = virtualServerHandlers != null ? virtualServerHandlers.forVirtualServer(index) : handler;
+        java.util.List<String> stores = h instanceof StoreAccessHandler s
+                ? java.util.List.copyOf(s.stores().order())
+                : java.util.List.of();
+        return new Authentication(index > 0 && h != handler, stores);
     }
 
     /** The virtual servers of this RADIUS server (ADR 0074), {@code default} first. */
@@ -670,6 +760,14 @@ public final class RadiusServer implements AutoCloseable {
         if (handler instanceof StoreAccessHandler stores && stores.eapTls() != null) {
             credentials.put("eap", stores.eapTls());
         }
+        if (virtualServerHandlers != null) { // a virtual server's own EAP certificate (ADR 0074, V2a)
+            for (VirtualServers.VirtualServer v : virtualServers.all()) {
+                AccessHandler h = virtualServerHandlers.forVirtualServer(v.index());
+                if (v.index() > 0 && h != handler && h instanceof StoreAccessHandler own && own.eapTls() != null) {
+                    credentials.put("eap:" + v.name(), own.eapTls());
+                }
+            }
+        }
         if (radsecAgent != null && radsecAgent.credentials() != null) {
             credentials.put("radsec", radsecAgent.credentials());
         }
@@ -705,6 +803,9 @@ public final class RadiusServer implements AutoCloseable {
         CloseHelper.closeAll(runners);
         if (handler instanceof AutoCloseable closeable) {
             CloseHelper.quietClose(closeable); // identity stores: connections, files
+        }
+        if (virtualServerHandlers != null) {
+            CloseHelper.quietClose(virtualServerHandlers); // the virtual servers' own stores
         }
         CloseHelper.close(driver);
         LOG.info("RADIUS server {} stopped", config.serverId());

@@ -47,7 +47,8 @@ final class ServerAssembly {
             CoaConfig coa,
             ProxyConfig proxy,
             TacacsConfig tacacs,
-            VirtualServers virtualServers) {
+            VirtualServers virtualServers,
+            java.util.function.BiFunction<Dictionary, VirtualServers.VirtualServer, AccessHandler> ownHandlers) {
         if (registry.virtualServers() != virtualServers.size()) {
             throw new IllegalArgumentException("the NAS registry has " + registry.virtualServers()
                     + " virtual servers, the configuration " + virtualServers.size()
@@ -69,6 +70,29 @@ final class ServerAssembly {
         AccessHandler handler = auth.enabled() ? handlerFactory.apply(dictionary) : null;
         if (auth.enabled() && handler == null) {
             throw new IllegalArgumentException("authentication enabled without an access handler");
+        }
+        // ADR 0074, V2a: a virtual server with auth settings of its own decides with a handler of its own
+        VirtualServerHandlers byVirtualServer = null;
+        if (auth.enabled() && ownHandlers != null && virtualServers.any()) {
+            AccessHandler[] handlers = new AccessHandler[virtualServers.size()];
+            handlers[0] = handler;
+            try {
+                for (int i = 1; i < handlers.length; i++) {
+                    AccessHandler own = ownHandlers.apply(dictionary, virtualServers.get(i));
+                    handlers[i] = own != null ? own : handler;
+                }
+            } catch (RuntimeException e) {
+                for (AccessHandler h : handlers) {
+                    if (h != null && h != handler && h instanceof AutoCloseable c) {
+                        CloseHelper.quietClose(c);
+                    }
+                }
+                if (handler instanceof AutoCloseable c) {
+                    CloseHelper.quietClose(c);
+                }
+                throw e;
+            }
+            byVirtualServer = new VirtualServerHandlers(handlers);
         }
 
         MediaDriver driver = MediaDriver.launchEmbedded(new MediaDriver.Context()
@@ -125,7 +149,15 @@ final class ServerAssembly {
                 if (proxy.enabled()) {
                     authAgent.proxy(proxy, dictionary); // the dictionary resolves rewrites (ADR 0055)
                     if (proxy.inner() && handler instanceof StoreAccessHandler stores) {
-                        stores.proxyInner(new InnerProxy(proxy)); // ADR 0044
+                        InnerProxy inner = new InnerProxy(proxy);
+                        stores.proxyInner(inner); // ADR 0044
+                        if (byVirtualServer != null) {
+                            for (AccessHandler own : byVirtualServer.own()) {
+                                if (own instanceof StoreAccessHandler s) {
+                                    s.proxyInner(inner); // proxy realms are shared until V2b
+                                }
+                            }
+                        }
                     }
                 }
                 socketAgents.add(authAgent);
@@ -134,7 +166,7 @@ final class ServerAssembly {
                     AccessWorker worker = new AccessWorker(
                             w,
                             slots,
-                            handler,
+                            byVirtualServer != null && byVirtualServer.any() ? byVirtualServer : handler,
                             authStats,
                             coa.disconnectOldest()
                                     ? new DisconnectOldest(
@@ -276,7 +308,8 @@ final class ServerAssembly {
                         coaRelay,
                         tacacsAgent,
                         virtualServers,
-                        virtualServerStats));
+                        virtualServerStats,
+                        byVirtualServer));
                 LOG.info(
                         "RADIUS server {} started: {} NAS, cluster {}, {} threads",
                         config.serverId(),
@@ -295,6 +328,9 @@ final class ServerAssembly {
                     sweep.stop();
                 }
                 CloseHelper.closeAll(runnerList); // the agents' threads, their sockets and the workers
+                if (byVirtualServer != null) {
+                    CloseHelper.quietClose(byVirtualServer);
+                }
                 throw e;
             }
         } catch (RuntimeException e) {

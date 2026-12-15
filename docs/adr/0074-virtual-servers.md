@@ -1,6 +1,6 @@
 # ADR 0074: Virtual RADIUS servers, split by ports
 
-Status: Accepted (2026-12-15); V1 done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
+Status: Accepted (2026-12-15); V1 and V2a done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
 ADR 0023 (Simultaneous-Use), ADR 0058 (authentication log) and ADR 0005 (state versions). Plan: V1–V6 below.
 
 ## Context
@@ -115,8 +115,11 @@ must also live somewhere other than the properties file, written through an API 
 - **V1** — this ADR; the model and its parser for file-defined virtual servers (`virtual-server.<name>.*`,
   `nas.<name>.virtual-server`) with their UDP ports, the port deciding the virtual server, `GET /virtual-servers`
   with port state in `/state`, metrics labelled by virtual server. Stores, EAP and session state are still shared.
-- **V2** — per virtual server: identity stores in order and methods, EAP with its certificate and trusted CAs, TOTP,
-  the reject delay, rules, pools and realms; the catch-all's previous secret with its overlap.
+- **V2** — per virtual server, in three parts. **V2a**: `virtual-server.<name>.auth.*`, the same keys as `auth.*`
+  (stores in order and methods, EAP with its certificate and trusted CAs, TOTP, rules, counters, pools, CUI, the
+  reject delay): its own when it has any, else `default`'s, never a mix; one handler per virtual server, the workers
+  pick the one of the port the request reached. **V2b**: proxy realms and home servers. **V2c**: the catch-all's
+  previous secret with its overlap.
 - **V3** — the cluster's sessions, Simultaneous-Use and counters keyed by virtual server (new state version).
 - **V4** — `virtual_server` in the authentication log, the sinks and traces; API tokens scoped to a virtual server.
 - **V5** — RadSec, DTLS, TCP and TACACS+ ports per virtual server; ports opened and closed without a restart and
