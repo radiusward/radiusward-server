@@ -79,7 +79,7 @@ final class AccessWorker extends SlotWorker {
         context.virtualServer(virtualServer);
         context.userSalt(userSalts[virtualServer]);
         Tracer t = tracer;
-        Tracer.Trace trace = t == null ? null : t.start(context.request(), nas);
+        Tracer.Trace trace = t == null ? null : t.start(context.request(), nas, virtualServerNames[virtualServer]);
         if (trace != null) {
             trace.virtualServer = virtualServerNames[virtualServer];
         }

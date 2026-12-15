@@ -158,4 +158,52 @@ class TracerTest {
             server.stop(0);
         }
     }
+
+    /** ADR 0074, V4c: a virtual server's token traces requests on its ports only, and sees only its conditions. */
+    @Test
+    void aVirtualServersTokenTracesItsOwnPortsOnly() throws Exception {
+        long[] now = {1000};
+        Tracer tracer = new Tracer(HandlerFixture.DICTIONARY, List.of(), () -> now[0]);
+        VirtualServers servers = VirtualServers.from(
+                io.radiusward.common.config.Config.of(java.util.Map.of(
+                        "virtual-server.harbour.accounting.port", "0",
+                        "virtual-server.harbour.api.token", "a-harbour-token-of-16")),
+                "127.0.0.1",
+                0,
+                -1);
+        com.sun.net.httpserver.HttpHandler api =
+                tracer.api(ApiTokens.of("trace.api.token", "the-trace-token-of-16", servers));
+        String harbour = "a-harbour-token-of-16";
+
+        assertThat(call(api, "POST", "/trace?user=alice", harbour).status()).isEqualTo(200);
+        assertThat(tracer.start(request("alice", "11-22"), NAS, "default"))
+                .as("set by harbour's token: not on default's ports")
+                .isNull();
+        assertThat(tracer.start(request("alice", "11-22"), NAS, "harbour")).isNotNull();
+
+        assertThat(call(api, "POST", "/trace?user=bob", "the-trace-token-of-16").status())
+                .isEqualTo(200);
+        assertThat(tracer.start(request("bob", "11-22"), NAS, "harbour"))
+                .as("trace.api.token: any")
+                .isNotNull();
+        assertThat(call(api, "GET", "/trace", harbour).body()).contains("alice").doesNotContain("bob");
+        assertThat(call(api, "GET", "/trace", "the-trace-token-of-16").body())
+                .contains("alice")
+                .contains("bob");
+
+        assertThat(call(api, "DELETE", "/trace", harbour).body()).doesNotContain("alice");
+        assertThat(call(api, "GET", "/trace", "the-trace-token-of-16").body())
+                .as("only its own removed")
+                .doesNotContain("alice")
+                .contains("bob");
+        assertThat(call(api, "GET", "/trace", "wrong-token-of-16-chars").status())
+                .isEqualTo(401);
+    }
+
+    private static CoaApiTest.Answer call(
+            com.sun.net.httpserver.HttpHandler api, String method, String uri, String token) throws Exception {
+        CoaApiTest.Exchange exchange = new CoaApiTest.Exchange(method, uri, token, "");
+        api.handle(exchange);
+        return exchange.answer.get(5, java.util.concurrent.TimeUnit.SECONDS);
+    }
 }

@@ -296,8 +296,10 @@ final class ServerAssembly {
                                 });
                         sweep.start();
                     }
-                    if (coa.token() != null) {
-                        coaApi = new CoaApi(coaService, coa.token());
+                    ApiTokens coaTokens =
+                            ApiTokens.of("coa.api.token", coa.token() == null ? "" : coa.token(), virtualServers);
+                    if (coaTokens.any()) { // coa.api.token, or a virtual server's own (ADR 0074, V4c)
+                        coaApi = new CoaApi(coaService, coaTokens);
                     }
                     if (proxy.coaRelay()) {
                         coaRelay = new CoaRelay(proxy, coaService, config.listenHost());

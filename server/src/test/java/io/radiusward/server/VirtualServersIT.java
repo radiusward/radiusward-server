@@ -151,6 +151,35 @@ class VirtualServersIT {
                 HttpResponse<String> one = get(client, base + "/marina", TOKEN);
                 assertThat(one.body()).startsWith("{\"name\":\"marina\"").contains("\"nas\":[{\"name\":\"pier\"}]");
                 assertThat(get(client, base + "/nope", TOKEN).statusCode()).isEqualTo(404);
+            } finally {
+                http.stop(0);
+            }
+
+            // V4c: harbour's own token sees harbour only
+            VirtualServers withToken = VirtualServers.from(
+                    config.with(Map.of("virtual-server.harbour.api.token", "a-harbour-token-of-16")),
+                    server.listenHost(),
+                    server.listenPort(),
+                    0);
+            http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            http.createContext(
+                    "/virtual-servers",
+                    new VirtualServersApi(ApiTokens.of("config.api.token", TOKEN, withToken), radius));
+            http.start();
+            try (HttpClient client = HttpClient.newHttpClient()) {
+                String base = "http://127.0.0.1:" + http.getAddress().getPort() + "/virtual-servers";
+                HttpResponse<String> own = get(client, base, "a-harbour-token-of-16");
+                assertThat(own.body())
+                        .startsWith("{\"virtualServers\":[{\"name\":\"harbour\"")
+                        .doesNotContain("marina");
+                assertThat(get(client, base + "/marina", "a-harbour-token-of-16")
+                                .statusCode())
+                        .as("another's is as unknown as none")
+                        .isEqualTo(404);
+                assertThat(get(client, base + "/harbour", "a-harbour-token-of-16")
+                                .statusCode())
+                        .isEqualTo(200);
+                assertThat(get(client, base, TOKEN).body()).contains("\"name\":\"marina\"");
                 HttpResponse<String> post = client.send(
                         HttpRequest.newBuilder(URI.create(base))
                                 .header("Authorization", "Bearer " + TOKEN)

@@ -120,6 +120,7 @@ answers it, with its own NAS entries ([ADR 0074](adr/0074-virtual-servers.md)). 
 | `virtual-server.<name>.accounting.port` | — | its UDP accounting port; required |
 | `virtual-server.<name>.auth.port` | — | its UDP authentication port; required while `server.auth.enabled`, refused without it |
 | `virtual-server.<name>.listen.host` | `server.listen.host` | the address its sockets listen on |
+| `virtual-server.<name>.api.token` | — | a bearer token that reaches this virtual server only, on the CoA, trace and virtual servers APIs; at least 16 characters, its own (never another's or an API's own token), use `${env:...}`; changes with a restart |
 | `config.api.token` | — | bearer token of `GET /virtual-servers` and `GET /virtual-servers/<name>` on the management port; at least 16 characters, use `${env:...}`; without it there is no API |
 
 ```properties
@@ -174,6 +175,12 @@ nas.harbour-aps.virtual-server = harbour-guests
   as before), and a trace's first line says `of virtual server <name>`. So do the accounting records: the
   PostgreSQL sink's `virtual_server` in `accounting_session` and `accounting_event` (rows from before read
   `default`), and `virtual_server` in the JSON of the file and Kafka sinks (only for one other than `default`).
+- **Its own API token** (`virtual-server.<name>.api.token`), for a venue's portal or an operator of one virtual
+  server, works next to `coa.api.token`, `trace.api.token` and `config.api.token`, which keep reaching everything;
+  an API is offered when any of its tokens is set. With it: CoA and Disconnect by user only for its users
+  (`virtual-server=` defaults to it; another's is a 403), by NAS entry and session only for its entries; trace
+  conditions that match only requests on its ports, and only its own conditions listed and removed;
+  `GET /virtual-servers` lists only itself, and another's name is a 404.
 - **Its own users in the cluster**: sessions, Simultaneous-Use and the look-ups of CoA and Disconnect by user name are
   kept apart per virtual server, so "alice" in one is not "alice" in another. `default`'s are as before; CoA by user
   takes `virtual-server=<name>` (default `default`), by NAS entry and session it needs nothing (an entry is one

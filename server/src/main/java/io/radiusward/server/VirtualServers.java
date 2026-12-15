@@ -47,9 +47,21 @@ public final class VirtualServers {
     public record VirtualServer(String name, int index, String host, int accountingPort, int authPort) {}
 
     private final List<VirtualServer> all;
+    /** {@code virtual-server.<name>.api.token} by name (V4c): what reaches that virtual server only. */
+    private final java.util.Map<String, String> apiTokens;
 
     private VirtualServers(List<VirtualServer> all) {
+        this(all, java.util.Map.of());
+    }
+
+    private VirtualServers(List<VirtualServer> all, java.util.Map<String, String> apiTokens) {
         this.all = List.copyOf(all);
+        this.apiTokens = java.util.Map.copyOf(apiTokens);
+    }
+
+    /** The virtual servers' own API tokens by name (ADR 0074, V4c). */
+    public java.util.Map<String, String> apiTokens() {
+        return apiTokens;
     }
 
     /** Only {@code default}, on the given ports: a RADIUS server as before virtual servers. */
@@ -95,7 +107,25 @@ public final class VirtualServers {
             }
             list.add(new VirtualServer(name, i, ownHost, accounting, auth));
         }
-        return new VirtualServers(list);
+        java.util.Map<String, String> tokens = new java.util.LinkedHashMap<>();
+        java.util.Map<String, String> holders = new java.util.HashMap<>();
+        for (int i = 1; i < names.size(); i++) {
+            String key = "virtual-server." + names.get(i) + ".api.token";
+            String token = config.string(key, "").trim();
+            if (token.isEmpty()) {
+                continue;
+            }
+            if (token.length() < 16) {
+                throw new ConfigException(key + ": at least 16 characters, use ${env:...}");
+            }
+            String other = holders.putIfAbsent(token, names.get(i));
+            if (other != null) {
+                throw new ConfigException(key + ": the same as virtual-server." + other + ".api.token; each virtual"
+                        + " server's token must be its own");
+            }
+            tokens.put(names.get(i), token);
+        }
+        return new VirtualServers(list, tokens);
     }
 
     /**

@@ -195,6 +195,61 @@ class CoaApiTest {
         assertThat(cluster.usersAsked).as("none of them reached the cluster").isEmpty();
     }
 
+    /** ADR 0074, V4c: a virtual server's token reaches its users and NAS entries only; coa.api.token every one. */
+    @Test
+    void aVirtualServersTokenReachesThatVirtualServerOnly() throws Exception {
+        io.radiusward.common.config.Config config = io.radiusward.common.config.Config.of(Map.of(
+                "virtual-server.harbour.accounting.port", "0",
+                "virtual-server.harbour.api.token", "a-harbour-token-of-16",
+                "nas.local.address", "127.0.0.1",
+                "nas.local.secret", "s",
+                "nas.hotel.address", "127.0.0.2",
+                "nas.hotel.secret", "s",
+                "nas.hotel.virtual-server", "harbour"));
+        VirtualServers servers = VirtualServers.from(config, "127.0.0.1", 0, -1);
+        CoaService service = new CoaService(
+                CoaConfig.DISABLED,
+                NasRegistry.configured(config),
+                cluster.queries,
+                null,
+                HandlerFixture.DICTIONARY,
+                new RadsecLink(new NasClient[0]),
+                Map.of(),
+                Map.of(),
+                null);
+        service.virtualServers(servers);
+        api = new CoaApi(service, ApiTokens.of("coa.api.token", "the-coa-token-of-16", servers));
+        String harbour = "a-harbour-token-of-16";
+
+        assertThat(call(new Exchange("POST", "/coa/disconnect?user=alice", harbour, "")))
+                .as("its own users by default")
+                .isEqualTo(new Answer(200, "{\"sessions\":[]}"));
+        assertThat(cluster.usersAsked)
+                .containsExactly(UserKeys.user(
+                        UserKeys.salt("harbour"),
+                        new org.agrona.concurrent.UnsafeBuffer(
+                                "alice".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                        0,
+                        5));
+        assertThat(call(new Exchange("POST", "/coa/disconnect?user=alice&virtual-server=default", harbour, "")))
+                .isEqualTo(new Answer(403, "{\"error\":\"this token reaches virtual server harbour\"}"));
+        assertThat(call(new Exchange("POST", "/coa/disconnect?nas=local&session=s-1", harbour, ""))
+                        .status())
+                .as("default's NAS entry")
+                .isEqualTo(403);
+        assertThat(call(new Exchange("POST", "/coa/disconnect?nas=hotel&session=s-1", harbour, ""))
+                        .status())
+                .as(
+                        "its own NAS entry: past the token, to the cluster (this fake one leaves session queries unanswered)")
+                .isEqualTo(503);
+        assertThat(call(new Exchange(
+                                "POST", "/coa/disconnect?user=bob&virtual-server=harbour", "the-coa-token-of-16", ""))
+                        .status())
+                .as("coa.api.token reaches every virtual server")
+                .isEqualTo(200);
+        assertThat(cluster.usersAsked).hasSize(2);
+    }
+
     @Test
     void aUserWithoutSessionsIsAnsweredWithNone() throws Exception {
         api = new CoaApi(service(cluster.queries), TOKEN);

@@ -265,4 +265,38 @@ class VirtualServersTest {
                 .isNull();
         assertThat(x.previous().entry().id()).isEqualTo(x.id());
     }
+
+    @Test
+    void aVirtualServersTokenIsLongAndItsOwn() {
+        refused(
+                config("virtual-server.h.accounting.port", "21813", "virtual-server.h.api.token", "short"),
+                -1,
+                "at least 16 characters");
+        refused(
+                config(
+                        "virtual-server.a.accounting.port", "21813",
+                        "virtual-server.a.api.token", "a-token-of-16-chars",
+                        "virtual-server.b.accounting.port", "21823",
+                        "virtual-server.b.api.token", "a-token-of-16-chars"),
+                -1,
+                "the same as virtual-server.a.api.token");
+        VirtualServers v = VirtualServers.from(
+                config(
+                        "virtual-server.h.accounting.port",
+                        "21813",
+                        "virtual-server.h.api.token",
+                        "a-token-of-16-chars"),
+                "0.0.0.0",
+                1813,
+                -1);
+        assertThat(v.apiTokens()).containsEntry("h", "a-token-of-16-chars");
+        assertThatThrownBy(() -> ApiTokens.of("coa.api.token", "a-token-of-16-chars", v))
+                .hasMessageContaining("the same as coa.api.token");
+        assertThat(ApiTokens.of("coa.api.token", "", v).any())
+                .as("a virtual server's token alone")
+                .isTrue();
+        assertThat(ApiTokens.of("coa.api.token", "", VirtualServers.only("0.0.0.0", 1813, -1))
+                        .any())
+                .isFalse();
+    }
 }

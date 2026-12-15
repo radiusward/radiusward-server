@@ -10,7 +10,6 @@ import io.radiusward.auth.AttributeItem;
 import io.radiusward.auth.ItemParser;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -38,7 +37,7 @@ final class CoaApi implements HttpHandler {
     private static final Logger LOG = LogManager.getLogger(CoaApi.class);
 
     private final CoaService service;
-    private final byte[] token;
+    private final ApiTokens tokens;
     private final ExecutorService executor = Executors.newFixedThreadPool(2, r -> {
         Thread t = new Thread(r, "coa-api");
         t.setDaemon(true);
@@ -46,14 +45,19 @@ final class CoaApi implements HttpHandler {
     });
 
     CoaApi(CoaService service, String token) {
+        this(service, ApiTokens.single(token)); // coa.api.token's length is checked with the CoA settings
+    }
+
+    /** With {@code coa.api.token} and each virtual server's own token (ADR 0074, V4c). */
+    CoaApi(CoaService service, ApiTokens tokens) {
         this.service = service;
-        this.token = ("Bearer " + token).getBytes(StandardCharsets.UTF_8);
+        this.tokens = tokens;
     }
 
     @Override
     public void handle(HttpExchange exchange) throws IOException {
-        String auth = exchange.getRequestHeaders().getFirst("Authorization");
-        if (auth == null || !MessageDigest.isEqual(auth.getBytes(StandardCharsets.UTF_8), token)) {
+        ApiTokens.Scope scope = tokens.scope(exchange);
+        if (scope == null) {
             HttpJson.respond(exchange, 401, "{\"error\":\"missing or wrong bearer token\"}");
             return;
         }
@@ -64,14 +68,14 @@ final class CoaApi implements HttpHandler {
         byte[] body = exchange.getRequestBody().readAllBytes();
         executor.execute(() -> {
             try {
-                answer(exchange, new String(body, StandardCharsets.UTF_8));
+                answer(exchange, new String(body, StandardCharsets.UTF_8), scope);
             } catch (IOException e) {
                 LOG.debug("CoA API answer failed: {}", e.toString());
             }
         });
     }
 
-    private void answer(HttpExchange exchange, String body) throws IOException {
+    private void answer(HttpExchange exchange, String body, ApiTokens.Scope scope) throws IOException {
         String path = exchange.getRequestURI().getPath();
         Map<String, String> q = HttpJson.query(exchange.getRequestURI().getRawQuery());
         try {
@@ -86,11 +90,23 @@ final class CoaApi implements HttpHandler {
             }
             List<CoaService.SessionResult> results;
             if (q.containsKey("user")) {
-                String vs = q.getOrDefault("virtual-server", VirtualServers.DEFAULT);
+                // a virtual server's token: its own users only (ADR 0074, V4c)
+                String vs = q.getOrDefault(
+                        "virtual-server", scope.unrestricted() ? VirtualServers.DEFAULT : scope.virtualServer());
+                if (!scope.reaches(vs)) {
+                    HttpJson.respond(
+                            exchange, 403, error("this token reaches virtual server " + scope.virtualServer()));
+                    return;
+                }
                 results = update
                         ? service.changeUser(q.get("user"), vs, attributes)
                         : service.disconnectUser(q.get("user"), vs);
             } else if (q.containsKey("nas") && q.containsKey("session")) {
+                if (!scope.reaches(service.virtualServerOfNas(q.get("nas")))) {
+                    HttpJson.respond(
+                            exchange, 403, error("this token reaches virtual server " + scope.virtualServer()));
+                    return;
+                }
                 results = service.toSession(q.get("nas"), q.get("session"), attributes);
             } else {
                 HttpJson.respond(exchange, 400, error("user=<name>, or nas=<entry>&session=<Acct-Session-Id>"));
