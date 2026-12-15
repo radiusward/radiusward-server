@@ -184,7 +184,7 @@ final class ServerAssembly {
                                     ? new DisconnectOldest(
                                             reservations.forWorker(w), coaHolder::get, coa.simultaneousUseWait())
                                     : reservations.forWorker(w));
-                    worker.userSalts(UserKeys.salts(virtualServers)); // ADR 0074, V3
+                    worker.virtualServers(virtualServers); // ADR 0074: its users' keys (V3), its name logged (V4)
                     workers.add(worker);
                     runnerList.add(new AgentRunner(
                             new org.agrona.concurrent.BackoffIdleStrategy(10, 20, 1_000, 1_000_000),

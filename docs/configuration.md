@@ -169,6 +169,9 @@ nas.harbour-aps.virtual-server = harbour-guests
   virtual-server.harbour-guests.realm.chain.name      = hotelchain.example
   virtual-server.harbour-guests.realm.chain.pool      = chain
   ```
+- **Named in the logs**: the authentication log has the virtual server of every decision (`virtual_server` in
+  PostgreSQL; `"virtualServer"` in the JSON lines, there only for one other than `default`, so `default`'s lines read
+  as before), and a trace's first line says `of virtual server <name>`. Accounting records follow (V4b).
 - **Its own users in the cluster**: sessions, Simultaneous-Use and the look-ups of CoA and Disconnect by user name are
   kept apart per virtual server, so "alice" in one is not "alice" in another. `default`'s are as before; CoA by user
   takes `virtual-server=<name>` (default `default`), by NAS entry and session it needs nothing (an entry is one
@@ -554,7 +557,7 @@ RADIUS servers with `server.auth.enabled=true` ([ADR 0021](adr/0021-identity-sto
 | `auth.cui.key` / `auth.cui.mode` | — / `requested` | Chargeable-User-Identity (RFC 4372) for Access-Accepts: an HMAC pseudonym of the user per Operator-Name, at least 16 characters of key; `requested` (the NAS sent the attribute) or `always` ([ADR 0056](adr/0056-chargeable-user-identity.md)) |
 | `auth.reject.delay` | `1s` | Access-Rejects decided here are held back this long (0s–5s), without blocking a worker ([ADR 0057](adr/0057-reject-delay.md)) |
 | `auth.log.dir` | — | daily `auth-YYYY-MM-DD.jsonl` files with every accept and reject and its cause ([ADR 0058](adr/0058-authentication-log.md)) |
-| `auth.log.sql.url` / `.user` / `.password` / `.table` | — / empty / empty / `auth_log` | the same into PostgreSQL; the table is created if missing |
+| `auth.log.sql.url` / `.user` / `.password` / `.table` | — / empty / empty / `auth_log` | the same into PostgreSQL; the table is created if missing, and a `virtual_server` column added to one from before virtual servers (its rows `default`) |
 | `auth.log.queue` | `10000` | entries waiting to be written; beyond it they are dropped and counted |
 | `reload.api.token` | — | bearer token of `POST /reload` on the management port, which reloads the configuration files like SIGHUP ([ADR 0054](adr/0054-config-reload.md)); at least 16 characters |
 | `trace.users` / `trace.nas` / `trace.stations` | none | Access-Requests of these users, NAS entries or Calling-Station-Ids are logged with their decision steps to `io.radiusward.trace` ([ADR 0052](adr/0052-request-traces.md)); secrets are hidden |

@@ -97,7 +97,15 @@ class UsageCountersIT {
         assertThat(connectionOnly.counters()).isEmpty();
         assertThat(connectionOnly.firstLogin("bob")).isEqualTo(Instant.parse("2027-01-15T06:00:00Z"));
 
-        // the authentication log in the same database (ADR 0058)
+        // the authentication log in the same database (ADR 0058), its table as a server before ADR 0074 made it
+        try (Connection c = DriverManager.getConnection(
+                        postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+                Statement s = c.createStatement()) {
+            s.execute("CREATE TABLE auth_log (id bigserial PRIMARY KEY, authdate timestamptz NOT NULL, nas text NOT"
+                    + " NULL, username text, calling_station_id text, reply text NOT NULL, reason text)");
+            s.execute("INSERT INTO auth_log (authdate, nas, username, reply)"
+                    + " VALUES ('2027-01-15T07:00:00Z', 'edge', 'earlier', 'Access-Accept')");
+        }
         try (AuthLog log = AuthLog.from(Config.of(Map.of(
                 "auth.log.sql.url", postgres.getJdbcUrl(),
                 "auth.log.sql.user", postgres.getUsername(),
@@ -105,8 +113,24 @@ class UsageCountersIT {
             log.record(new AuthLog.Entry(Instant.parse("2027-01-15T08:00:00Z"), "edge", "alice", "aa", true, null));
             log.record(new AuthLog.Entry(
                     Instant.parse("2027-01-15T08:00:01Z"), "edge", "bob", null, false, "outside Login-Time"));
-            Await.until(Duration.ofSeconds(5), "both entries written", () -> log.written() == 2);
-            assertThat(log.written()).isEqualTo(2);
+            log.record(new AuthLog.Entry(
+                    Instant.parse("2027-01-15T08:00:02Z"), "harbour", "lobby-aps", "anna", null, true, null));
+            Await.until(Duration.ofSeconds(5), "the entries written", () -> log.written() == 3);
+            assertThat(log.written()).isEqualTo(3);
+        }
+        try (Connection c = DriverManager.getConnection(
+                        postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+                Statement s = c.createStatement();
+                java.sql.ResultSet r =
+                        s.executeQuery("SELECT username, virtual_server FROM auth_log ORDER BY authdate")) {
+            java.util.List<String> rows = new java.util.ArrayList<>();
+            while (r.next()) {
+                rows.add(r.getString(1) + " " + r.getString(2));
+            }
+            assertThat(rows)
+                    .as("the column added to the older table, its row default's (ADR 0074, V4)")
+                    .containsExactly("earlier default", "alice default", "bob default", "anna harbour");
+            s.execute("DELETE FROM auth_log WHERE username IN ('earlier', 'anna')");
         }
         try (Connection c = DriverManager.getConnection(
                         postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());

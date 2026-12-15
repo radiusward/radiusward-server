@@ -54,7 +54,12 @@ class TracerTest {
         String text = tracer.render(trace, request, NAS, AccessHandler.REJECT, new UnsafeBuffer(new byte[20]), 0);
         assertThat(text)
                 .contains("Microsoft.CHAP-Challenge = <16 bytes>", "Microsoft.CHAP2-Response = <50 bytes>")
-                .doesNotContain("0x");
+                .doesNotContain("0x")
+                .doesNotContain("virtual server");
+        trace = tracer.start(request, NAS);
+        trace.virtualServer = "harbour"; // as the worker sets it (ADR 0074, V4)
+        assertThat(tracer.render(trace, request, NAS, AccessHandler.REJECT, new UnsafeBuffer(new byte[20]), 0))
+                .contains("from NAS " + NAS.name() + " of virtual server harbour -> ");
     }
 
     @Test
