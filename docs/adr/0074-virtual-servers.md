@@ -1,6 +1,6 @@
 # ADR 0074: Virtual RADIUS servers, split by ports
 
-Status: Accepted (2026-12-15); V1 to V4 and V5a done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
+Status: Accepted (2026-12-15); V1 to V4, V5a and V5b done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
 ADR 0023 (Simultaneous-Use), ADR 0058 (authentication log) and ADR 0005 (state versions). Plan: V1–V6 below.
 
 ## Context
@@ -143,6 +143,10 @@ must also live somewhere other than the properties file, written through an API 
   virtual server keeps its index, a new one gets the next never given, a removed one's is not given again until a
   restart, so routes, arrays and cluster keys by index never point at another. A socket slot is never reused either.
   A new virtual server gets its own authentication handler from the reloaded settings; one with proxy settings of
-  its own, and `default`'s ports, still start with a restart.
+  its own, and `default`'s ports, still start with a restart. **V5b**: RadSec and plain TCP listeners per virtual
+  server (`virtual-server.<name>.radsec.port`, `.tcp.auth.port`, `.tcp.accounting.port`) with `default`'s RadSec
+  certificate and trusted CAs; a connection is bound only to an entry of its listener's virtual server, by address or
+  by certificate alone, and a stream request is its NAS entry's virtual server's. Set at start, as RadSec and TCP NAS
+  entries are: a reload that changes them is refused. A certificate of its own per virtual server is a later step.
 - **V6** — the configuration database: tables and migrations, sealed secrets, the write API, polling, port state
   rows.

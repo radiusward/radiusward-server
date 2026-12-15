@@ -58,8 +58,29 @@ final class RadsecPeers {
             String transport,
             EnumCounters<RadsecAgent.Counter> counters)
             throws Refused {
+        return nasOf(0, engine, remote, clients, indexes, byCertificate, transport, counters);
+    }
+
+    /** As above among the entries of virtual server {@code virtualServer}: the one whose listener it connected to. */
+    int nasOf(
+            int virtualServer,
+            SSLEngine engine,
+            InetSocketAddress remote,
+            Map<String, RadsecConfig.Client> clients,
+            Map<String, Integer> indexes,
+            List<NasClient> byCertificate,
+            String transport,
+            EnumCounters<RadsecAgent.Counter> counters)
+            throws Refused {
         int index = bind(
-                registry, engine, remote, indexes, name -> clients.get(name).identity(), byCertificate, transport);
+                registry,
+                virtualServer,
+                engine,
+                remote,
+                indexes,
+                name -> clients.get(name).identity(),
+                byCertificate,
+                transport);
         if (index < 0) {
             counters.increment(Counter.NAS_REFUSED);
             throw new Refused();
@@ -83,11 +104,30 @@ final class RadsecPeers {
             java.util.function.Function<String, String> identityOf,
             List<NasClient> byCertificate,
             String transport) {
+        return bind(registry, 0, engine, remote, indexes, identityOf, byCertificate, transport);
+    }
+
+    /**
+     * As above among the entries of virtual server {@code virtualServer} only (V5b): a peer on one virtual server's
+     * listener never becomes another's NAS, by address or by certificate.
+     */
+    static int bind(
+            NasRegistry registry,
+            int virtualServer,
+            SSLEngine engine,
+            InetSocketAddress remote,
+            Map<String, Integer> indexes,
+            java.util.function.Function<String, String> identityOf,
+            List<NasClient> byCertificate,
+            String transport) {
         X509Certificate certificate = peerCertificate(engine);
-        NasClient nas = registry.lookup(remote.getAddress());
+        NasClient nas = registry.lookup(virtualServer, remote.getAddress());
         Integer index = nas == null ? null : indexes.get(nas.name());
         if (index == null && certificate != null) { // no entry for the address allows it: by certificate alone
             for (NasClient candidate : byCertificate) {
+                if (registry.virtualServerOf(candidate) != virtualServer) {
+                    continue;
+                }
                 if (CertificateIdentity.matches(certificate, identityOf.apply(candidate.name()))) {
                     nas = candidate;
                     index = indexes.get(candidate.name());

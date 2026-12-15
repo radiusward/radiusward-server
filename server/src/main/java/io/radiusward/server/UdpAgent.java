@@ -260,7 +260,8 @@ final class UdpAgent implements Agent {
             stats.increment(Counter.MALFORMED);
             return;
         }
-        int virtualServer = radsecNas != null ? 0 : sockets.virtualServer(route);
+        int virtualServer =
+                radsecNas != null ? registry.virtualServerOf(radsecNas) : sockets.virtualServer(route); // V5b
         NasClient nas = radsecNas != null ? radsecNas : registry.lookup(virtualServer, from.getAddress());
         if (virtualServerStats != null) {
             virtualServerStats.accounting(virtualServer, nas == null);

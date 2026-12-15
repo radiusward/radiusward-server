@@ -34,6 +34,9 @@ final class StreamConnection extends StreamPeer {
     /** Index in {@link RadsecLink#clients} once the handshake is done and the NAS known; -1 before. */
     int nas = -1;
 
+    /** The virtual server whose listener it connected to (V5b): its NAS is one of that virtual server's entries. */
+    int virtualServer;
+
     /**
      * The agent that decides its next packet was full: the packet stays in the plaintext buffer and the socket is not
      * read until {@link #resumeDispatch} hands it over, so TCP holds the NAS back and nothing is dropped.
