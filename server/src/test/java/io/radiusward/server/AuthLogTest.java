@@ -76,6 +76,10 @@ class AuthLogTest {
         assertThat(List.of(AuthLog.json(new AuthLog.Entry(Instant.EPOCH, "n", null, null, false, null))))
                 .containsExactly("{\"time\":\"1970-01-01T00:00:00Z\",\"nas\":\"n\",\"user\":null,\"station\":null,"
                         + "\"result\":\"reject\"}");
+        assertThat(AuthLog.json(new AuthLog.Entry(Instant.EPOCH, "harbour", "aps", "anna", null, true, null)))
+                .as("another virtual server's lines name it (ADR 0074, V4)")
+                .isEqualTo("{\"time\":\"1970-01-01T00:00:00Z\",\"virtualServer\":\"harbour\",\"nas\":\"aps\","
+                        + "\"user\":\"anna\",\"station\":null,\"result\":\"accept\"}");
     }
 
     @Test

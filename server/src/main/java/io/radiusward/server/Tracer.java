@@ -56,6 +56,9 @@ final class Tracer {
 
     /** The steps of one traced request. */
     static final class Trace {
+        /** The virtual server the request arrived on (ADR 0074, V4); {@code null} or {@code default}: not shown. */
+        String virtualServer;
+
         final StringBuilder steps = new StringBuilder();
         final long started = System.nanoTime();
         boolean reason;
@@ -171,7 +174,11 @@ final class Tracer {
                     + attributes(reply, RadiusPacket.HEADER_LENGTH, RadiusPacket.HEADER_LENGTH + replyLength));
         }
         long micros = (System.nanoTime() - trace.started) / 1000;
-        return "trace: Access-Request id " + request.identifier() + " from NAS " + nas.name() + " -> "
+        return "trace: Access-Request id " + request.identifier() + " from NAS " + nas.name()
+                + (trace.virtualServer == null || VirtualServers.DEFAULT.equals(trace.virtualServer)
+                        ? ""
+                        : " of virtual server " + trace.virtualServer)
+                + " -> "
                 + (code == AccessHandler.DROP ? "no answer" : RadiusCode.name(code)) + " in " + micros + " µs"
                 + trace.steps;
     }

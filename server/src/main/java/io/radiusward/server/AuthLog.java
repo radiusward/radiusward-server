@@ -42,11 +42,29 @@ final class AuthLog implements AutoCloseable {
 
     private static final Logger LOG = LogManager.getLogger(AuthLog.class);
 
-    record Entry(Instant time, String nas, String user, String station, boolean accepted, String reason) {}
+    /** One decision; {@code virtualServer} is the one the request arrived on (ADR 0074, V4). */
+    record Entry(
+            Instant time,
+            String virtualServer,
+            String nas,
+            String user,
+            String station,
+            boolean accepted,
+            String reason) {
+
+        /** An entry of {@code default}, as before virtual servers. */
+        Entry(Instant time, String nas, String user, String station, boolean accepted, String reason) {
+            this(time, VirtualServers.DEFAULT, nas, user, station, accepted, reason);
+        }
+    }
 
     static final String CREATE_TABLE = "CREATE TABLE IF NOT EXISTS %s (id bigserial PRIMARY KEY,"
             + " authdate timestamptz NOT NULL, nas text NOT NULL, username text, calling_station_id text,"
-            + " reply text NOT NULL, reason text)";
+            + " reply text NOT NULL, reason text, virtual_server text NOT NULL DEFAULT 'default')";
+
+    /** A table from before virtual servers gains the column; its rows were {@code default}'s. */
+    static final String ADD_VIRTUAL_SERVER =
+            "ALTER TABLE %s ADD COLUMN IF NOT EXISTS virtual_server text NOT NULL DEFAULT 'default'";
 
     private final ArrayBlockingQueue<Entry> queue;
     private final Path dir;
@@ -168,11 +186,13 @@ final class AuthLog implements AutoCloseable {
             if (!tableReady) {
                 try (Statement s = c.createStatement()) {
                     s.execute(CREATE_TABLE.formatted(table));
+                    s.execute(ADD_VIRTUAL_SERVER.formatted(table));
                 }
                 tableReady = true;
             }
             try (PreparedStatement s = c.prepareStatement("INSERT INTO " + table
-                    + " (authdate, nas, username, calling_station_id, reply, reason) VALUES (?, ?, ?, ?, ?, ?)")) {
+                    + " (authdate, nas, username, calling_station_id, reply, reason, virtual_server)"
+                    + " VALUES (?, ?, ?, ?, ?, ?, ?)")) {
                 for (Entry e : batch) {
                     s.setTimestamp(1, Timestamp.from(e.time()));
                     s.setString(2, e.nas());
@@ -180,6 +200,7 @@ final class AuthLog implements AutoCloseable {
                     s.setString(4, e.station());
                     s.setString(5, e.accepted() ? "Access-Accept" : "Access-Reject");
                     s.setString(6, e.reason());
+                    s.setString(7, e.virtualServer());
                     s.addBatch();
                 }
                 s.executeBatch();
@@ -192,7 +213,11 @@ final class AuthLog implements AutoCloseable {
     }
 
     static String json(Entry e) {
-        return "{\"time\":" + HttpJson.quote(e.time().toString()) + ",\"nas\":" + HttpJson.quote(e.nas())
+        return "{\"time\":" + HttpJson.quote(e.time().toString())
+                + (VirtualServers.DEFAULT.equals(e.virtualServer()) // default's lines as before virtual servers
+                        ? ""
+                        : ",\"virtualServer\":" + HttpJson.quote(e.virtualServer()))
+                + ",\"nas\":" + HttpJson.quote(e.nas())
                 + ",\"user\":" + HttpJson.quote(e.user()) + ",\"station\":" + HttpJson.quote(e.station())
                 + ",\"result\":\"" + (e.accepted() ? "accept" : "reject") + "\""
                 + (e.reason() == null ? "" : ",\"reason\":" + HttpJson.quote(e.reason())) + "}";

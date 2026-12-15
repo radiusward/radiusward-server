@@ -25,6 +25,8 @@ final class AccessWorker extends SlotWorker {
     private final AccessSlots slots;
     /** By virtual server: what its users' keys mix in (ADR 0074, V3); {@code default}'s only without any. */
     private long[] userSalts = {0};
+    /** By virtual server: its name, for the authentication log and traces (V4). */
+    private String[] virtualServerNames = {VirtualServers.DEFAULT};
 
     private final AccessHandler handler;
     private final AuthStats stats;
@@ -34,6 +36,16 @@ final class AccessWorker extends SlotWorker {
     /** The virtual servers' salts by index, before the worker starts. */
     void userSalts(long[] salts) {
         this.userSalts = salts.clone();
+    }
+
+    /** The virtual servers (ADR 0074): their users' salts (V3) and names (V4), by index; before the worker starts. */
+    void virtualServers(VirtualServers servers) {
+        this.userSalts = UserKeys.salts(servers);
+        String[] names = new String[servers.size()];
+        for (VirtualServers.VirtualServer v : servers.all()) {
+            names[v.index()] = v.name();
+        }
+        this.virtualServerNames = names;
     }
 
     AccessWorker(int index, AccessSlots slots, AccessHandler handler, AuthStats stats) {
@@ -68,6 +80,9 @@ final class AccessWorker extends SlotWorker {
         context.userSalt(userSalts[virtualServer]);
         Tracer t = tracer;
         Tracer.Trace trace = t == null ? null : t.start(context.request(), nas);
+        if (trace != null) {
+            trace.virtualServer = virtualServerNames[virtualServer];
+        }
         context.trace(trace);
         int code = handler.handle(context);
         if (trace != null) {
@@ -77,6 +92,7 @@ final class AccessWorker extends SlotWorker {
         if (log != null && (code == AccessHandler.ACCEPT || code == AccessHandler.REJECT)) {
             log.record(new AuthLog.Entry(
                     java.time.Instant.now(),
+                    virtualServerNames[virtualServer],
                     nas.name(),
                     context.request().string(USER_NAME),
                     context.request().string(CALLING_STATION_ID),

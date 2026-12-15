@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.sun.net.httpserver.HttpServer;
 import io.radiusward.common.config.Config;
 import io.radiusward.radius.codec.RadiusCode;
+import io.radiusward.testing.Await;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
@@ -225,6 +226,8 @@ class VirtualServersIT {
                 "nas.pier.virtual-server", "marina"));
         Config config = Config.of(settings);
         try (RadiusServer radius = RadiusServer.fromConfig(config, NasRegistry.from(config), AuthPlugins.NONE)) {
+            radius.authLog(
+                    config.with(Map.of("auth.log.dir", dir.resolve("auth-log").toString()))); // V4
             int defaultPort = radius.authPort("default");
             int harbourPort = radius.authPort("harbour");
             int marinaPort = radius.authPort("marina");
@@ -255,6 +258,43 @@ class VirtualServersIT {
                                 i % 2 == 0 ? "harbour-pass" : "arctangent"))
                         .isEqualTo(RadiusCode.ACCESS_ACCEPT);
             }
+
+            Await.until(Duration.ofSeconds(5), "the authentication log written", () -> {
+                try (var files = Files.list(dir.resolve("auth-log"))) {
+                    return files.flatMap(f -> {
+                                        try {
+                                            return Files.readAllLines(f).stream();
+                                        } catch (java.io.IOException e) {
+                                            return java.util.stream.Stream.of();
+                                        }
+                                    })
+                                    .count()
+                            >= 25; // every login of this test, each decided
+                } catch (java.io.IOException e) {
+                    return false;
+                }
+            });
+            List<String> lines;
+            try (var files = Files.list(dir.resolve("auth-log"))) {
+                lines = files.flatMap(f -> {
+                            try {
+                                return Files.readAllLines(f).stream();
+                            } catch (java.io.IOException e) {
+                                throw new java.io.UncheckedIOException(e);
+                            }
+                        })
+                        .toList();
+            }
+            assertThat(lines)
+                    .filteredOn(l -> l.contains("\"nas\":\"hotel\"")) // harbour's entry
+                    .as("harbour's logins name it in the authentication log (V4)")
+                    .isNotEmpty()
+                    .allMatch(l -> l.contains("\"virtualServer\":\"harbour\",\"nas\":\"hotel\""));
+            assertThat(lines)
+                    .filteredOn(l -> l.contains("\"nas\":\"local\""))
+                    .as("default's as before")
+                    .isNotEmpty()
+                    .noneMatch(l -> l.contains("virtualServer"));
 
             assertThat(radius.authentication(1)).isEqualTo(new RadiusServer.Authentication(true, List.of("guests")));
             assertThat(radius.authentication(2)).isEqualTo(new RadiusServer.Authentication(false, List.of("staff")));

@@ -1,6 +1,6 @@
 # ADR 0074: Virtual RADIUS servers, split by ports
 
-Status: Accepted (2026-12-15); V1, V2 and V3 done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
+Status: Accepted (2026-12-15); V1, V2, V3 and V4a done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
 ADR 0023 (Simultaneous-Use), ADR 0058 (authentication log) and ADR 0005 (state versions). Plan: V1–V6 below.
 
 ## Context
@@ -128,7 +128,9 @@ must also live somewhere other than the properties file, written through an API 
   name in and `default`'s are unchanged (sessions are apart already, as NAS entry ids are unique); CoA by user names
   its virtual server; the store sweep leaves virtual servers with stores of their own alone; EAP-SIM/AKA sequence
   numbers stay per card.
-- **V4** — `virtual_server` in the authentication log, the sinks and traces; API tokens scoped to a virtual server.
+- **V4** — in three parts. **V4a**: the virtual server in the authentication log (a `virtual_server` column, added to
+  an older table; the JSON lines name it for one other than `default`) and in traces. **V4b**: in accounting records,
+  from the command through the cluster to every sink. **V4c**: API tokens scoped to a virtual server.
 - **V5** — RadSec, DTLS, TCP and TACACS+ ports per virtual server; ports opened and closed without a restart and
   kept open after a change until closed; `server.exposed.ports` and the chart's values.
 - **V6** — the configuration database: tables and migrations, sealed secrets, the write API, polling, port state
