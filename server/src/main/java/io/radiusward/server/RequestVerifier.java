@@ -80,10 +80,10 @@ final class RequestVerifier {
     }
 
     /** What {@link #verify} checks. */
-    static final int ACCOUNTING = 0;
+    static final int KIND_ACCOUNTING = 0;
 
-    static final int ACCESS = 1;
-    static final int STATUS_SERVER = 2;
+    static final int KIND_ACCESS = 1;
+    static final int KIND_STATUS_SERVER = 2;
 
     private int verdict;
 
@@ -119,8 +119,8 @@ final class RequestVerifier {
 
     private int check(int kind, RadiusPacket packet, NasClient nas) {
         return switch (kind) {
-            case ACCOUNTING -> accounting(packet, nas);
-            case ACCESS -> access(packet, nas);
+            case KIND_ACCOUNTING -> accounting(packet, nas);
+            case KIND_ACCESS -> access(packet, nas);
             default -> statusServer(packet, nas);
         };
     }
