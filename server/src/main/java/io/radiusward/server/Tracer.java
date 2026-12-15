@@ -286,7 +286,7 @@ final class Tracer {
 
     /** The conditions a scope sees: all, or a virtual server's own. */
     private List<Condition> conditions(ApiTokens.Scope scope) {
-        return scope.all()
+        return scope.unrestricted()
                 ? conditions()
                 : conditions().stream()
                         .filter(c -> scope.virtualServer().equals(c.virtualServer()))
@@ -318,7 +318,7 @@ final class Tracer {
             switch (exchange.getRequestMethod()) {
                 case "GET" -> HttpJson.respond(exchange, 200, json(conditions(scope)));
                 case "DELETE" -> {
-                    if (scope.all()) {
+                    if (scope.unrestricted()) {
                         clear();
                     } else {
                         clear(scope.virtualServer());

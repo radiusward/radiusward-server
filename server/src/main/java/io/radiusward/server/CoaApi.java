@@ -91,8 +91,8 @@ final class CoaApi implements HttpHandler {
             List<CoaService.SessionResult> results;
             if (q.containsKey("user")) {
                 // a virtual server's token: its own users only (ADR 0074, V4c)
-                String vs =
-                        q.getOrDefault("virtual-server", scope.all() ? VirtualServers.DEFAULT : scope.virtualServer());
+                String vs = q.getOrDefault(
+                        "virtual-server", scope.unrestricted() ? VirtualServers.DEFAULT : scope.virtualServer());
                 if (!scope.reaches(vs)) {
                     HttpJson.respond(
                             exchange, 403, error("this token reaches virtual server " + scope.virtualServer()));

@@ -23,13 +23,14 @@ final class ApiTokens {
 
         static final Scope ALL = new Scope(null);
 
-        boolean all() {
+        /** Whether it reaches every virtual server: one of the APIs' own tokens. */
+        boolean unrestricted() {
             return virtualServer == null;
         }
 
         /** Whether it may act on virtual server {@code name}. */
         boolean reaches(String name) {
-            return all() || virtualServer.equals(name);
+            return unrestricted() || virtualServer.equals(name);
         }
     }
 
