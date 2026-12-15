@@ -169,9 +169,14 @@ public final class AdminMain {
     }
 
     /** The sessions a CoA or Disconnect is for, as the API's query; a usage error if neither form is given. */
-    private static String coaTarget(Map<String, String> o) {
+    static String coaTarget(Map<String, String> o) {
         if (o.containsKey("user")) {
-            return "user=" + java.net.URLEncoder.encode(o.get("user"), java.nio.charset.StandardCharsets.UTF_8);
+            String user = "user=" + java.net.URLEncoder.encode(o.get("user"), java.nio.charset.StandardCharsets.UTF_8);
+            return o.containsKey("virtual-server") // the user of that virtual server (ADR 0074)
+                    ? user + "&virtual-server="
+                            + java.net.URLEncoder.encode(
+                                    o.get("virtual-server"), java.nio.charset.StandardCharsets.UTF_8)
+                    : user;
         }
         if (o.containsKey("nas") && o.containsKey("session")) {
             return "nas=" + java.net.URLEncoder.encode(o.get("nas"), java.nio.charset.StandardCharsets.UTF_8)
@@ -427,6 +432,7 @@ public final class AdminMain {
                                             (TACACS+ records of radclient tacacs load: acknowledged ones exported once)
                        verify-acks/verify-export: [--identity nas-identifier] when the NAS entry identifies devices
                        admin disconnect     --server http://<server>:<management port> [--token t] --user <name>
+                                            [--virtual-server <name>]  (default: default's users)
                                             | --nas <entry> --session <Acct-Session-Id>   (Disconnect-Request, RFC 5176)
                        admin coa            --server ... [--token t] --user <name> --attributes 'Session-Timeout = 600'
                        disconnect/coa: the server's coa.api.token, or RADIUSWARD_COA_API_TOKEN

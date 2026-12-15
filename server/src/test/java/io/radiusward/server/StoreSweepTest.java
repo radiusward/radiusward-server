@@ -311,6 +311,37 @@ class StoreSweepTest extends HandlerFixture {
         assertThat(s.get(StoreSweep.Counter.DISCONNECTED)).isEqualTo(1);
     }
 
+    /**
+     * ADR 0074: a session of a virtual server with stores of its own is not looked up in default's (and so never
+     * disconnected for missing there); one of a virtual server using default's is, and its user is that virtual
+     * server's.
+     */
+    @Test
+    void sessionsOfAVirtualServerWithItsOwnStoresAreLeftAloneAndOthersActOnTheirVirtualServer() throws Exception {
+        cluster.sessions(session(2, NAS_ID, "eve"));
+        CoaService coa = coa();
+        coa.virtualServers(VirtualServers.from(
+                io.radiusward.common.config.Config.of(Map.of("virtual-server.harbour.accounting.port", "0")),
+                "127.0.0.1",
+                0,
+                -1));
+        sweep = new StoreSweep(DISCONNECT, coa, handler());
+        sweep.sweptVirtualServer(nas -> null); // its virtual server decides with stores of its own
+        sweepAgain(sweep);
+        assertThat(cluster.usersAsked).isEmpty();
+        assertThat(sweep.get(StoreSweep.Counter.USERS)).isZero();
+
+        sweep.sweptVirtualServer(nas -> "harbour"); // a virtual server deciding with default's stores
+        sweepAgain(sweep);
+        assertThat(cluster.usersAsked)
+                .containsExactly(UserKeys.user(
+                        UserKeys.salt("harbour"),
+                        new org.agrona.concurrent.UnsafeBuffer("eve".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                        0,
+                        3));
+        assertThat(sweep.get(StoreSweep.Counter.DISCONNECTED)).isEqualTo(1);
+    }
+
     /** A store that hands each look-up to {@code hook} first. */
     private StoreAccessHandler handlerWith(java.util.function.Consumer<String> hook) {
         IdentityStore store = new IdentityStore() {

@@ -330,5 +330,17 @@ class AdmissionTest extends HandlerFixture {
         assertThat(pap(h, "alice", "a")).as("no answer from the cluster").isEqualTo(AccessHandler.DROP);
         limits.answer = SessionLimits.UNSUPPORTED;
         assertThat(pap(h, "alice", "a")).as("before state version 6: ignored").isEqualTo(AccessHandler.ACCEPT);
+
+        limits.answer = SessionLimits.GRANTED; // ADR 0074, V3: on another virtual server alice is another user
+        context.userSalt(UserKeys.salt("harbour"));
+        assertThat(pap(h, "alice", "a")).isEqualTo(AccessHandler.ACCEPT);
+        assertThat(limits.user)
+                .isNotEqualTo(UserKeysTest.user("alice"))
+                .isEqualTo(UserKeys.user(
+                        UserKeys.salt("harbour"),
+                        new org.agrona.concurrent.UnsafeBuffer("ALICE".getBytes(StandardCharsets.US_ASCII)),
+                        0,
+                        5));
+        context.userSalt(0);
     }
 }

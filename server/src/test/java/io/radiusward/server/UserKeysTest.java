@@ -51,4 +51,29 @@ class UserKeysTest {
         assertThat(device("AA-BB-CC-DD-EE")).as("too short for a MAC").isNegative();
         assertThat(device("Station-1")).isEqualTo(device("station-1")).isNegative();
     }
+
+    @Test
+    void aVirtualServersUsersAreOthersAndDefaultsKeysNeverChange() {
+        org.agrona.concurrent.UnsafeBuffer alice =
+                new org.agrona.concurrent.UnsafeBuffer("Alice".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        assertThat(UserKeys.salt("default")).isZero();
+        assertThat(UserKeys.user(0, alice, 0, 5)).as("default: as before").isEqualTo(user("alice"));
+        long harbour = UserKeys.user(UserKeys.salt("harbour"), alice, 0, 5);
+        long marina = UserKeys.user(UserKeys.salt("marina"), alice, 0, 5);
+        assertThat(harbour).isNotEqualTo(user("alice")).isNotEqualTo(marina).isNotZero();
+        assertThat(UserKeys.user(
+                        UserKeys.salt("harbour"),
+                        new org.agrona.concurrent.UnsafeBuffer(
+                                "ALICE".getBytes(java.nio.charset.StandardCharsets.US_ASCII)),
+                        0,
+                        5))
+                .as("case folded within a virtual server too")
+                .isEqualTo(harbour);
+        assertThat(UserKeys.salt("harbour"))
+                .as("the same on every server and restart")
+                .isEqualTo(UserKeys.salt("harbour"));
+        assertThat(UserKeys.user(UserKeys.salt("harbour"), alice, 0, 0))
+                .as("no name: no key")
+                .isZero();
+    }
 }

@@ -797,9 +797,12 @@ class UdpAgentTest {
         client.configureBlocking(false);
         client.connect(new InetSocketAddress("127.0.0.1", agent.localPort(0)));
         send(fixture("cisco", "stop"));
-        assertThat(commands().get(0).nasId())
-                .as("default's entry on default's port")
-                .isEqualTo(1001);
+        Command onDefault = commands().get(0);
+        assertThat(onDefault.nasId()).as("default's entry on default's port").isEqualTo(1001);
+        assertThat(onHarbour.get(0).userKey())
+                .as("the same user name is another user on harbour (V3)")
+                .isNotEqualTo(onDefault.userKey())
+                .isNotZero();
         assertThat(counters.accounting(1)).isEqualTo(1);
         assertThat(counters.accounting(0)).isEqualTo(1);
         assertThat(counters.unknownNas(1)).isZero();

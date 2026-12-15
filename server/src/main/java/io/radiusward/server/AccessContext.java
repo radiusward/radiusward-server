@@ -23,6 +23,7 @@ public final class AccessContext {
     private final RadiusPacketEncoder reply = new RadiusPacketEncoder();
     private NasClient nas;
     private int virtualServer;
+    private long userSalt;
     private Object handlerState;
     private SessionLimits sessionLimits = SessionLimits.NONE;
 
@@ -94,6 +95,15 @@ public final class AccessContext {
 
     void virtualServer(int index) {
         this.virtualServer = index;
+    }
+
+    /** What the virtual server's user keys mix in ({@link UserKeys#user(long, org.agrona.DirectBuffer, int, int)}). */
+    public long userSalt() {
+        return userSalt;
+    }
+
+    void userSalt(long salt) {
+        this.userSalt = salt;
     }
 
     public Object handlerState() {

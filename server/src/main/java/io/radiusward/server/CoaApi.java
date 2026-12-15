@@ -23,7 +23,8 @@ import org.apache.logging.log4j.Logger;
  * The RADIUS server's CoA API on its management port (ADR 0036), only with {@code coa.api.token}:
  *
  * <pre>
- * POST /coa/disconnect?user=alice                       every active session of the user
+ * POST /coa/disconnect?user=alice                       every active session of the user (of default)
+ * POST /coa/disconnect?user=alice&amp;virtual-server=harbour  …of the user of that virtual server (ADR 0074)
  * POST /coa/disconnect?nas=core&amp;session=0000ABCD        one session (NAS entries without device identity)
  * POST /coa/update?user=alice      body: attribute list  CoA-Request, e.g. Session-Timeout = 600, Filter-Id = "x"
  * Authorization: Bearer &lt;coa.api.token&gt;
@@ -85,8 +86,10 @@ final class CoaApi implements HttpHandler {
             }
             List<CoaService.SessionResult> results;
             if (q.containsKey("user")) {
-                results =
-                        update ? service.changeUser(q.get("user"), attributes) : service.disconnectUser(q.get("user"));
+                String vs = q.getOrDefault("virtual-server", VirtualServers.DEFAULT);
+                results = update
+                        ? service.changeUser(q.get("user"), vs, attributes)
+                        : service.disconnectUser(q.get("user"), vs);
             } else if (q.containsKey("nas") && q.containsKey("session")) {
                 results = service.toSession(q.get("nas"), q.get("session"), attributes);
             } else {

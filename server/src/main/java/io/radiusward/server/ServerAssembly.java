@@ -184,6 +184,7 @@ final class ServerAssembly {
                                     ? new DisconnectOldest(
                                             reservations.forWorker(w), coaHolder::get, coa.simultaneousUseWait())
                                     : reservations.forWorker(w));
+                    worker.userSalts(UserKeys.salts(virtualServers)); // ADR 0074, V3
                     workers.add(worker);
                     runnerList.add(new AgentRunner(
                             new org.agrona.concurrent.BackoffIdleStrategy(10, 20, 1_000, 1_000_000),
@@ -280,9 +281,19 @@ final class ServerAssembly {
                 if (dynamic != null) {
                     coaService = new CoaService(
                             coa, registry, queries, dynamic, dictionary, link, radsecIndex, dtlsIndex, radsecAgent);
+                    coaService.virtualServers(virtualServers); // CoA by user names its virtual server (V3)
                     coaHolder.set(coaService);
                     if (coa.sweep().enabled() && handler instanceof StoreAccessHandler stores) {
                         sweep = new StoreSweep(coa.sweep(), coaService, stores);
+                        VirtualServerHandlers byVs = byVirtualServer;
+                        sweep.sweptVirtualServer(
+                                nas -> { // default's stores decide only these sessions' users
+                                    int index = registry.virtualServerOf(nas);
+                                    boolean own = byVs != null && byVs.forVirtualServer(index) != handler;
+                                    return own
+                                            ? null
+                                            : virtualServers.get(index).name();
+                                });
                         sweep.start();
                     }
                     if (coa.token() != null) {

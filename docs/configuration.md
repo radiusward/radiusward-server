@@ -169,8 +169,13 @@ nas.harbour-aps.virtual-server = harbour-guests
   virtual-server.harbour-guests.realm.chain.name      = hotelchain.example
   virtual-server.harbour-guests.realm.chain.pool      = chain
   ```
-- **Still shared** for now: the cluster's sessions (a user name is the same person in every virtual server); the next
-  steps of the ADR give each its own.
+- **Its own users in the cluster**: sessions, Simultaneous-Use and the look-ups of CoA and Disconnect by user name are
+  kept apart per virtual server, so "alice" in one is not "alice" in another. `default`'s are as before; CoA by user
+  takes `virtual-server=<name>` (default `default`), by NAS entry and session it needs nothing (an entry is one
+  virtual server's). The store sweep (`coa.sweep.*`) looks at sessions of virtual servers that decide with `default`'s
+  stores and leaves those with stores of their own alone. EAP-SIM/AKA sequence numbers stay per card, whichever
+  virtual server it logs in to. A session that started before a server ran this version keeps its old key until it
+  ends.
 - **Reload** applies changed NAS entries, their virtual server included, and each virtual server's own stores,
   rules and reject delay; adding or removing a virtual server, changing its ports, or giving it authentication
   settings of its own or taking them away needs a restart (a reload that tries is refused and changes nothing).
@@ -433,6 +438,9 @@ curl -X POST -H "Authorization: Bearer $RADIUSWARD_COA_API_TOKEN" 'http://server
 curl -X POST -H "Authorization: Bearer $RADIUSWARD_COA_API_TOKEN" 'http://server-a:9190/coa/update?user=alice' \
      --data 'Session-Timeout = 600, Filter-Id = "restricted"'
 admin disconnect --server http://server-a:9190 --user alice      # token from RADIUSWARD_COA_API_TOKEN
+curl -X POST -H "Authorization: Bearer $RADIUSWARD_COA_API_TOKEN" \
+     'http://server-a:9190/coa/disconnect?user=alice&virtual-server=harbour-guests'   # alice of that virtual server
+admin disconnect --server http://server-a:9190 --user alice --virtual-server harbour-guests
 admin coa --server http://server-a:9190 --user alice --attributes 'Session-Timeout = 600'
 ```
 
