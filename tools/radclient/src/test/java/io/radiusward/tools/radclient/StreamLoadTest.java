@@ -434,4 +434,273 @@ class StreamLoadTest {
                 .encodeToString(der);
         return Files.writeString(file, "-----BEGIN " + type + "-----\n" + body + "\n-----END " + type + "-----\n");
     }
+
+    private static int radclient(ByteArrayOutputStream out, String... args) {
+        return new RadClient(
+                        new PrintStream(out, true, StandardCharsets.UTF_8),
+                        new PrintStream(out, true, StandardCharsets.UTF_8))
+                .run(args);
+    }
+
+    @Test
+    void authOverRadsecWithAClientCertificateAndRadsecsOwnSecret() throws Exception {
+        Path cert = pem(
+                dir.resolve("auth-client.pem"),
+                "CERTIFICATE",
+                client.certificate().getEncoded());
+        Path key = pem(
+                dir.resolve("auth-client.key"),
+                "PRIVATE KEY",
+                client.keys().getPrivate().getEncoded());
+        byte[] radsec = "radsec".getBytes(StandardCharsets.UTF_8);
+        try (LoopbackResponder server = new LoopbackResponder(radsec, "s3cret", serverTls())) {
+            for (String method : List.of("pap", "chap", "mschapv2")) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                String[] common = {
+                    "auth",
+                    "--server",
+                    server.address(),
+                    "--transport",
+                    "radsec",
+                    "--tls-cert",
+                    cert.toString(),
+                    "--tls-key",
+                    key.toString(),
+                    "--tls-ca",
+                    pki.caPem.toString(),
+                    "--user",
+                    "alice",
+                    "--method",
+                    method,
+                    "--timeout",
+                    "3s",
+                    "--password"
+                };
+                assertThat(radclient(out, concat(common, "s3cret"))).as(method).isEqualTo(RadClient.EXIT_OK);
+                assertThat(out.toString(StandardCharsets.UTF_8))
+                        .contains("Access-Accept")
+                        .contains("Response authenticator OK");
+                assertThat(radclient(new ByteArrayOutputStream(), concat(common, "wrong")))
+                        .as(method + ", wrong password")
+                        .isEqualTo(RadClient.EXIT_NOT_ACCEPTED);
+            }
+            assertThat(server.received.get())
+                    .as("one request per login, nothing sent twice")
+                    .isEqualTo(6);
+
+            ByteArrayOutputStream acct = new ByteArrayOutputStream();
+            assertThat(radclient(
+                            acct,
+                            "acct",
+                            "--server",
+                            server.address(),
+                            "--transport",
+                            "radsec",
+                            "--tls-cert",
+                            cert.toString(),
+                            "--tls-key",
+                            key.toString(),
+                            "--tls-ca",
+                            pki.caPem.toString(),
+                            "--status",
+                            "start",
+                            "--session-id",
+                            "radsec-1"))
+                    .isEqualTo(RadClient.EXIT_OK);
+            assertThat(acct.toString(StandardCharsets.UTF_8)).contains("Accounting-Response");
+
+            ByteArrayOutputStream noCertificate = new ByteArrayOutputStream();
+            assertThat(radclient(
+                            noCertificate,
+                            "auth",
+                            "--server",
+                            server.address(),
+                            "--transport",
+                            "radsec",
+                            "--tls-ca",
+                            pki.caPem.toString(),
+                            "--user",
+                            "alice",
+                            "--password",
+                            "s3cret"))
+                    .as("the server requires a client certificate")
+                    .isNotEqualTo(RadClient.EXIT_OK);
+        }
+    }
+
+    @Test
+    void authOverTcpWithTheSecretAndAServerThatDoesNotAnswer() throws Exception {
+        try (LoopbackResponder server = new LoopbackResponder(SECRET, "s3cret", null)) {
+            assertThat(radclient(
+                            new ByteArrayOutputStream(),
+                            "auth",
+                            "--server",
+                            server.address(),
+                            "--transport",
+                            "tcp",
+                            "--secret",
+                            "testing123",
+                            "--user",
+                            "alice",
+                            "--password",
+                            "s3cret"))
+                    .isEqualTo(RadClient.EXIT_OK);
+        }
+        try (LoopbackResponder silent = new LoopbackResponder(SECRET, null, null)) { // ignores Access-Requests
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            assertThat(radclient(
+                            out,
+                            "auth",
+                            "--server",
+                            silent.address(),
+                            "--transport",
+                            "tcp",
+                            "--secret",
+                            "testing123",
+                            "--user",
+                            "alice",
+                            "--password",
+                            "s3cret",
+                            "--timeout",
+                            "300ms"))
+                    .isEqualTo(RadClient.EXIT_TIMEOUT);
+            assertThat(out.toString(StandardCharsets.UTF_8)).contains("No response within 300 ms over TCP");
+            assertThat(silent.received.get())
+                    .as("a stream is not retransmitted on")
+                    .isEqualTo(1);
+        }
+        ByteArrayOutputStream dtls = new ByteArrayOutputStream();
+        assertThat(radclient(
+                        dtls,
+                        "auth",
+                        "--server",
+                        "127.0.0.1:1",
+                        "--transport",
+                        "dtls",
+                        "--tls-ca",
+                        pki.caPem.toString(),
+                        "--secret",
+                        "s",
+                        "--user",
+                        "alice",
+                        "--password",
+                        "p"))
+                .isEqualTo(RadClient.EXIT_USAGE);
+        assertThat(dtls.toString(StandardCharsets.UTF_8)).contains("--transport dtls is for radclient load only");
+    }
+
+    private static String[] concat(String[] a, String... b) {
+        String[] all = java.util.Arrays.copyOf(a, a.length + b.length);
+        System.arraycopy(b, 0, all, a.length, b.length);
+        return all;
+    }
+
+    /**
+     * A TCP peer that reads one request and answers as {@code script} says: {@code other} (a packet with another
+     * identifier, then the request echoed back, unsigned), {@code long} (a length no RADIUS packet has), {@code close}.
+     */
+    private static java.net.ServerSocket scripted(String script) throws Exception {
+        java.net.ServerSocket server = new java.net.ServerSocket(0, 5, java.net.InetAddress.getLoopbackAddress());
+        Thread t = new Thread(() -> {
+            try (java.net.Socket s = server.accept()) {
+                java.io.DataInputStream in = new java.io.DataInputStream(s.getInputStream());
+                byte[] header = new byte[4];
+                in.readFully(header);
+                byte[] request = new byte[((header[2] & 0xFF) << 8) | (header[3] & 0xFF)];
+                System.arraycopy(header, 0, request, 0, 4);
+                in.readFully(request, 4, request.length - 4);
+                java.io.OutputStream out = s.getOutputStream();
+                switch (script) {
+                    case "other" -> {
+                        byte[] other = request.clone();
+                        other[1]++;
+                        out.write(other);
+                        out.write(request);
+                    }
+                    case "long" -> out.write(new byte[] {2, request[1], (byte) 0xFF, (byte) 0xFF});
+                    default -> {} // close
+                }
+                out.flush();
+                Thread.sleep(200);
+            } catch (Exception e) {
+                // the test is over
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+        return server;
+    }
+
+    private static int tcpAuth(String address, ByteArrayOutputStream out) {
+        return radclient(
+                out,
+                "auth",
+                "--server",
+                address,
+                "--transport",
+                "tcp",
+                "--secret",
+                "testing123",
+                "--user",
+                "alice",
+                "--password",
+                "s3cret",
+                "--timeout",
+                "2s");
+    }
+
+    @Test
+    void aStreamAnswerIsTakenByItsIdentifierAndABrokenOrClosedStreamIsNoAnswer() throws Exception {
+        try (java.net.ServerSocket peer = scripted("other")) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            assertThat(tcpAuth("127.0.0.1:" + peer.getLocalPort(), out))
+                    .as("another identifier is skipped; ours, unsigned here, is a bad response")
+                    .isEqualTo(RadClient.EXIT_BAD_RESPONSE);
+            assertThat(out.toString(StandardCharsets.UTF_8)).contains("Response authenticator INVALID");
+        }
+        try (java.net.ServerSocket peer = scripted("long")) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            assertThat(tcpAuth("127.0.0.1:" + peer.getLocalPort(), out)).isEqualTo(RadClient.EXIT_TIMEOUT);
+            assertThat(out.toString(StandardCharsets.UTF_8)).contains("the server sent a packet of length 65535");
+        }
+        try (java.net.ServerSocket peer = scripted("close")) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            assertThat(tcpAuth("127.0.0.1:" + peer.getLocalPort(), out)).isEqualTo(RadClient.EXIT_TIMEOUT);
+            assertThat(out.toString(StandardCharsets.UTF_8)).contains("No response within 2000 ms over TCP");
+        }
+        int closed;
+        try (java.net.ServerSocket gone = new java.net.ServerSocket(0)) {
+            closed = gone.getLocalPort();
+        }
+        assertThat(tcpAuth("127.0.0.1:" + closed, new ByteArrayOutputStream()))
+                .as("nobody listening: refused")
+                .isEqualTo(RadClient.EXIT_TIMEOUT);
+    }
+
+    @Test
+    void aServerCertificateFromAnotherCaFailsTheHandshake() throws Exception {
+        TestPki stranger = new TestPki(dir, "stranger");
+        try (LoopbackResponder server =
+                new LoopbackResponder("radsec".getBytes(StandardCharsets.UTF_8), "s3cret", serverTls())) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            assertThat(radclient(
+                            out,
+                            "auth",
+                            "--server",
+                            server.address(),
+                            "--transport",
+                            "radsec",
+                            "--tls-ca",
+                            stranger.caPem.toString(),
+                            "--user",
+                            "alice",
+                            "--password",
+                            "s3cret"))
+                    .isEqualTo(RadClient.EXIT_TIMEOUT);
+            assertThat(out.toString(StandardCharsets.UTF_8)).contains("radclient:");
+            assertThat(server.received.get())
+                    .as("nothing sent before the handshake")
+                    .isZero();
+        }
+    }
 }

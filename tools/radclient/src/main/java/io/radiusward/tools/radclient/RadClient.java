@@ -14,6 +14,7 @@ import io.radiusward.radius.dictionary.Dictionary;
 import io.radiusward.units.Units;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -188,8 +189,19 @@ public final class RadClient {
         if (o.flag("message-authenticator")) {
             builder.messageAuthenticator();
         }
-        byte[] secret = o.secret();
+        byte[] secret = secret(o);
         return exchange(o, dictionary, builder.build(secret), secret);
+    }
+
+    /**
+     * The shared secret: {@code --secret}, or over RadSec {@code radsec}, the one RFC 6614 §2.3 has every RadSec peer
+     * use inside TLS unless both sides agree on another.
+     */
+    static byte[] secret(Options o) {
+        if (!o.has("secret") && "radsec".equals(o.value("transport", "udp"))) {
+            return "radsec".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        }
+        return o.secret();
     }
 
     static Credentials.Method method(String name) {
@@ -207,7 +219,7 @@ public final class RadClient {
         Credentials.Method method = method(o.value("method", "pap"));
         byte[] requestAuthenticator = new byte[16];
         RANDOM.nextBytes(requestAuthenticator);
-        byte[] secret = o.secret();
+        byte[] secret = secret(o);
         PacketBuilder builder = new PacketBuilder(dictionary, RadiusCode.ACCESS_REQUEST, o.identifier());
         builder.authenticator(requestAuthenticator);
         builder.add("User-Name", user);
@@ -228,7 +240,7 @@ public final class RadClient {
     private int replay(Options o) throws IOException {
         Dictionary dictionary = o.dictionary();
         byte[] packet = readPacket(o.positional("file"));
-        byte[] secret = o.secret();
+        byte[] secret = secret(o);
         packet[1] = (byte) o.identifier(packet[1] & 0xFF);
         // re-sign so the packet authenticates with this secret; recompute Message-Authenticator if present
         RadiusPacket view = new RadiusPacket();
@@ -271,10 +283,25 @@ public final class RadClient {
         requestView.wrap(new UnsafeBuffer(request), 0, request.length);
         out.print("Sending " + printer.print(requestView));
 
-        UdpExchange.Result result = UdpExchange.send(o.server(), request, o.retries(), o.timeout());
-        if (result == null) {
-            err.println("No response after " + (o.retries() + 1) + " attempt(s)");
-            return EXIT_TIMEOUT;
+        Transport transport = LoadCommand.transport(o);
+        UdpExchange.Result result;
+        if (transport.kind() == Transport.Kind.UDP) {
+            result = UdpExchange.send(o.server(), request, o.retries(), o.timeout());
+            if (result == null) {
+                err.println("No response after " + (o.retries() + 1) + " attempt(s)");
+                return EXIT_TIMEOUT;
+            }
+        } else if (transport.kind() == Transport.Kind.DTLS) {
+            throw new UsageException("--transport dtls is for radclient load only; use udp, tcp or radsec");
+        } else {
+            boolean radsec = transport.kind() == Transport.Kind.RADSEC;
+            InetSocketAddress server =
+                    o.server(radsec ? 2083 : (requestView.code() == RadiusCode.ACCESS_REQUEST ? 1812 : 1813));
+            result = StreamExchange.send(server, request, o.timeout(), transport.tls());
+            if (result == null) {
+                err.println("No response within " + o.timeout().toMillis() + " ms over " + (radsec ? "RadSec" : "TCP"));
+                return EXIT_TIMEOUT;
+            }
         }
         RadiusPacket response = new RadiusPacket();
         DecodeStatus status = response.wrap(new UnsafeBuffer(result.response()), 0, result.response().length);
@@ -337,6 +364,8 @@ public final class RadClient {
                   radclient auth   --server host[:1812] --secret s --user name --password p [--method pap|chap|mschapv2]
                                    [--nas-ip addr] [--calling-station-id id] [--attr Name=Value]...
                                    [--id n] [--retries 3] [--timeout 3s] [--dictionary-dir dir]
+                  acct, auth and replay also take [--transport udp|tcp|radsec]  (one connection, no retransmission;
+                                   RadSec: --tls-ca ca.pem [--tls-cert c.pem --tls-key k.pem], port 2083, secret radsec unless --secret)
                   radclient replay <file.fixture|file.hex> --server host:port --secret s [--id n] [--retries n] [--timeout 3s]
                   radclient decode <file.fixture|file.hex|hex> [--dictionary-dir dir]
                                    [--fixture [--anonymise] [--comment text]]  (print as a vendor fixture)

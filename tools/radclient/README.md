@@ -56,6 +56,12 @@ radclient auth --server 127.0.0.1:1812 --secret testing123 --user alice --passwo
                [--method pap|chap|mschapv2] [--nas-ip 192.0.2.1] [--calling-station-id 02-00-00-00-00-01] \
                [--attr Name=Value]... [--id N] [--retries 3] [--timeout 3s]
 
+# the same over RadSec (RFC 6614): TLS with the NAS's certificate, port 2083 by default, the secret "radsec" unless
+# --secret says otherwise; or plain TCP (RFC 6613) with --transport tcp. acct and replay take --transport too.
+# One connection per request, nothing sent twice (a stream is reliable); exit 1 when no answer comes within --timeout.
+radclient auth --server radius.example.org --transport radsec \
+               --tls-cert nas.pem --tls-key nas.key --tls-ca ca.pem --user alice --password secret
+
 # a TACACS+ login, authorization or accounting request; exit 0 on PASS (or PASS_ADD, PASS_REPL, SUCCESS)
 radclient tacacs login --server 127.0.0.1:49 --key tac_plus_key --user alice --password secret \
                [--method pap|chap|mschap|mschapv2|ascii [--code 123456]] [--enable 15]

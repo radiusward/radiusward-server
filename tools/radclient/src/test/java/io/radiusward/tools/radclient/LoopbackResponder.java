@@ -30,6 +30,7 @@ import org.agrona.concurrent.UnsafeBuffer;
 final class LoopbackResponder implements AutoCloseable {
 
     private final DatagramChannel channel;
+    private final java.net.ServerSocket streamServer;
     private final Thread thread;
     private final byte[] secret;
     private final int dropFirst;
@@ -48,23 +49,103 @@ final class LoopbackResponder implements AutoCloseable {
         this.dropFirst = dropFirst;
         this.password = password;
         this.channel = DatagramChannel.open().bind(new InetSocketAddress("127.0.0.1", 0));
+        this.streamServer = null;
         this.thread = new Thread(this::serve, "loopback-responder");
         thread.setDaemon(true);
         thread.start();
     }
 
+    /**
+     * The same answers over a stream: plain TCP ({@code tls} null) or RadSec, TLS with a client certificate required.
+     * Each connection is served on its own thread, packets framed by their length (RFC 6613).
+     */
+    LoopbackResponder(byte[] secret, String password, javax.net.ssl.SSLContext tls) throws IOException {
+        this.secret = secret;
+        this.dropFirst = 0;
+        this.password = password;
+        this.channel = null;
+        java.net.InetAddress loopback = java.net.InetAddress.getLoopbackAddress();
+        if (tls == null) {
+            streamServer = new java.net.ServerSocket(0, 50, loopback);
+        } else {
+            javax.net.ssl.SSLServerSocket server =
+                    (javax.net.ssl.SSLServerSocket) tls.getServerSocketFactory().createServerSocket(0, 50, loopback);
+            server.setNeedClientAuth(true);
+            streamServer = server;
+        }
+        this.thread = new Thread(this::acceptStreams, "loopback-stream-responder");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
     String address() throws IOException {
+        if (streamServer != null) {
+            return "127.0.0.1:" + streamServer.getLocalPort();
+        }
         InetSocketAddress local = (InetSocketAddress) channel.getLocalAddress();
         return "127.0.0.1:" + local.getPort();
+    }
+
+    private void acceptStreams() {
+        try {
+            while (true) {
+                java.net.Socket socket = streamServer.accept();
+                Thread t = new Thread(() -> serveStream(socket), "loopback-stream");
+                t.setDaemon(true);
+                t.start();
+            }
+        } catch (IOException e) {
+            // closed
+        }
+    }
+
+    private void serveStream(java.net.Socket socket) {
+        byte[] outBytes = new byte[4096];
+        try (socket) {
+            java.io.DataInputStream in = new java.io.DataInputStream(socket.getInputStream());
+            java.io.OutputStream os = socket.getOutputStream();
+            while (true) {
+                byte[] header = new byte[4];
+                in.readFully(header);
+                int length = ((header[2] & 0xFF) << 8) | (header[3] & 0xFF);
+                byte[] data = new byte[length];
+                System.arraycopy(header, 0, data, 0, 4);
+                in.readFully(data, 4, length - 4);
+                received.incrementAndGet();
+                requests.add(data);
+                int n = answer(data, outBytes);
+                if (n > 0) {
+                    os.write(outBytes, 0, n);
+                    os.flush();
+                }
+            }
+        } catch (IOException e) {
+            // the client closed the connection
+        }
+    }
+
+    /** The answer to one request into {@code outBytes}: its length, or -1 to stay silent. */
+    private int answer(byte[] data, byte[] outBytes) {
+        UnsafeBuffer out = new UnsafeBuffer(outBytes);
+        RadiusPacket packet = new RadiusPacket();
+        RadiusAuthenticator authenticator = new RadiusAuthenticator();
+        if (packet.wrap(new UnsafeBuffer(data), 0, data.length) != DecodeStatus.OK) {
+            return -1;
+        }
+        if (packet.code() == RadiusCode.ACCESS_REQUEST) {
+            return password != null && authenticator.verifyRequestMessageAuthenticator(packet, secret)
+                    ? accessReply(packet, data, out, authenticator)
+                    : -1;
+        }
+        if (!authenticator.verifyAccountingRequest(packet, secret)) {
+            return -1; // silently discard, as RFC 2866 requires
+        }
+        return new AccountingResponses(authenticator).encode(packet, out, 0, secret, packet.hasMessageAuthenticator());
     }
 
     private void serve() {
         ByteBuffer in = ByteBuffer.allocate(4096);
         byte[] outBytes = new byte[4096];
-        UnsafeBuffer out = new UnsafeBuffer(outBytes);
-        RadiusPacket packet = new RadiusPacket();
-        RadiusAuthenticator authenticator = new RadiusAuthenticator();
-        AccountingResponses responses = new AccountingResponses(authenticator);
         try {
             while (true) {
                 in.clear();
@@ -79,20 +160,10 @@ final class LoopbackResponder implements AutoCloseable {
                 if (n <= dropFirst) {
                     continue;
                 }
-                if (packet.wrap(new UnsafeBuffer(data), 0, data.length) == DecodeStatus.OK
-                        && packet.code() == RadiusCode.ACCESS_REQUEST) {
-                    if (password != null && authenticator.verifyRequestMessageAuthenticator(packet, secret)) {
-                        int length = accessReply(packet, data, out, authenticator);
-                        channel.send(ByteBuffer.wrap(outBytes, 0, length), from);
-                    }
-                    continue;
+                int length = answer(data, outBytes);
+                if (length > 0) {
+                    channel.send(ByteBuffer.wrap(outBytes, 0, length), from);
                 }
-                if (packet.wrap(new UnsafeBuffer(data), 0, data.length) != DecodeStatus.OK
-                        || !authenticator.verifyAccountingRequest(packet, secret)) {
-                    continue; // silently discard, as RFC 2866 requires
-                }
-                int length = responses.encode(packet, out, 0, secret, packet.hasMessageAuthenticator());
-                channel.send(ByteBuffer.wrap(outBytes, 0, length), from);
             }
         } catch (IOException e) {
             // closed
@@ -161,6 +232,10 @@ final class LoopbackResponder implements AutoCloseable {
 
     @Override
     public void close() throws IOException {
+        if (streamServer != null) {
+            streamServer.close();
+            return;
+        }
         channel.close();
     }
 }
