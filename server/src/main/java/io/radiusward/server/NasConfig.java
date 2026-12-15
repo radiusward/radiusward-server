@@ -105,9 +105,16 @@ final class NasConfig {
             if (index > 0) {
                 String own = "virtual-server." + vs + ".";
                 boolean radsec = config.has(own + "radsec.port");
-                if (c.certificateOnly() && !(radsec && config.bool(prefix + "radsec", false))) {
+                boolean dtls = config.has(own + "dtls.port");
+                if (c.certificateOnly()
+                        && !(radsec && config.bool(prefix + "radsec", false))
+                        && !(dtls && config.bool(prefix + "dtls", false))) {
                     throw new ConfigException(prefix + "virtual-server: an entry of " + vs + " needs an address, or"
-                            + " radsec = true and " + own + "radsec.port to be found by its certificate");
+                            + " radsec = true and " + own + "radsec.port (or dtls and " + own + "dtls.port) to be"
+                            + " found by its certificate");
+                }
+                if (config.bool(prefix + "dtls", false) && !dtls) {
+                    throw new ConfigException(prefix + "dtls: " + vs + " has no DTLS port; set " + own + "dtls.port");
                 }
                 if (config.bool(prefix + "radsec", false) && !radsec) {
                     throw new ConfigException(
@@ -117,11 +124,9 @@ final class NasConfig {
                     throw new ConfigException(prefix + "tcp: " + vs + " has no TCP ports; set " + own + "tcp.auth.port"
                             + " and " + own + "tcp.accounting.port");
                 }
-                for (String transport : List.of("dtls", "tacacs")) {
-                    if (config.bool(prefix + transport, false)) {
-                        throw new ConfigException(prefix + transport + ": an entry of " + vs + " is reached over UDP,"
-                                + " RadSec and TCP for now; " + transport + " stays with default");
-                    }
+                if (config.bool(prefix + "tacacs", false)) {
+                    throw new ConfigException(prefix + "tacacs: an entry of " + vs + " is reached over UDP, RadSec,"
+                            + " TCP and DTLS for now; TACACS+ stays with default");
                 }
             }
             of.put(c.name(), index);

@@ -1,6 +1,6 @@
 # ADR 0074: Virtual RADIUS servers, split by ports
 
-Status: Accepted (2026-12-15); V1 to V4, V5a and V5b done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
+Status: Accepted (2026-12-15); V1 to V4 and V5a to V5c done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
 ADR 0023 (Simultaneous-Use), ADR 0058 (authentication log) and ADR 0005 (state versions). Plan: V1–V6 below.
 
 ## Context
@@ -148,5 +148,9 @@ must also live somewhere other than the properties file, written through an API 
   certificate and trusted CAs; a connection is bound only to an entry of its listener's virtual server, by address or
   by certificate alone, and a stream request is its NAS entry's virtual server's. Set at start, as RadSec and TCP NAS
   entries are: a reload that changes them is refused. A certificate of its own per virtual server is a later step.
+  **V5c**: a DTLS socket per virtual server (`virtual-server.<name>.dtls.port`, a UDP port checked with its others)
+  in the one DTLS server: each socket keeps its associations by peer address, so one address may talk to two
+  virtual servers, while the association slots and routes stay shared; an association is bound only to an entry of
+  its socket's virtual server, as in V5b.
 - **V6** — the configuration database: tables and migrations, sealed secrets, the write API, polling, port state
   rows.

@@ -145,10 +145,95 @@ class VirtualServerStreamsIT {
             Map<String, String> moved = new HashMap<>(settings);
             moved.put("virtual-server.harbour.tcp.auth.port", Integer.toString(io.radiusward.testing.Ports.freePort()));
             assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(moved))))
-                    .hasMessageContaining("RadSec and TCP ports change with a restart");
+                    .hasMessageContaining("RadSec, TCP and DTLS ports change with a restart");
             assertThat(tcp(harbourTcp, "guest-1", "lounge-pass", HOTEL))
                     .as("nothing reloaded")
                     .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+        }
+    }
+
+    /** V5c: a virtual server's DTLS socket, with associations bound to its entries only. */
+    @Test
+    void eachVirtualServerAnswersItsOwnNasEntriesOnItsOwnDtlsSocket() throws Exception {
+        Path staff = Files.writeString(dir.resolve("staff"), "nemo    Cleartext-Password := \"arctangent\"\n");
+        Path guests = Files.writeString(dir.resolve("guests"), "guest-1 Cleartext-Password := \"lounge-pass\"\n");
+        Map<String, String> settings = new HashMap<>(Map.of(
+                "auth.stores",
+                "staff",
+                "auth.store.staff.type",
+                "file",
+                "auth.store.staff.path",
+                staff.toString(),
+                "auth.plugins.dir",
+                dir.resolve("no-plugins").toString(),
+                "auth.reject.delay",
+                "0s",
+                "radsec.dtls.enabled",
+                "true",
+                "radsec.dtls.port",
+                "0",
+                "radsec.certificate",
+                pki.serverPem.toString(),
+                "radsec.key",
+                pki.serverKey.toString(),
+                "radsec.ca",
+                pki.caPem.toString()));
+        settings.putAll(Map.of(
+                "nas.local.address", "127.0.0.1",
+                "nas.local.secret", new String(AuthAgentTest.SECRET, StandardCharsets.US_ASCII),
+                "nas.local.dtls", "true",
+                "virtual-server.harbour.accounting.port", "0",
+                "virtual-server.harbour.auth.port", "0",
+                "virtual-server.harbour.dtls.port", "0",
+                "virtual-server.harbour.auth.stores", "guests",
+                "virtual-server.harbour.auth.store.guests.type", "file",
+                "virtual-server.harbour.auth.store.guests.path", guests.toString()));
+        settings.putAll(Map.of(
+                "nas.venue.dtls", "true",
+                "nas.venue.dtls.identity", "venue-1",
+                "nas.venue.virtual-server", "harbour"));
+        Config config = Config.of(settings);
+        AuthConfig auth = new AuthConfig(true, 0, 2, 256, 4096, Duration.ofSeconds(10));
+        ServerConfig server = UdpAgentTest.config(
+                Duration.ZERO, 1024, dir.resolve("aeron-dtls").toString());
+        try (RadiusServer radius = RadiusServer.builder(server, NasRegistry.from(config))
+                .auth(auth)
+                .handlerFactory(RadiusServer.storeHandler(config, auth))
+                .radsec(RadsecConfig.from(config, "127.0.0.1"))
+                .virtualServers(VirtualServers.from(config, "127.0.0.1", server.listenPort(), 0))
+                .virtualServerHandlers((dictionary, v) -> VirtualServerAuth.own(config, v.name())
+                        ? RadiusServer.storeHandler(VirtualServerAuth.of(config, v.name()), auth)
+                                .apply(dictionary)
+                        : null)
+                .start()) {
+            int harbour = radius.streamPort("harbour", "dtls");
+            assertThat(harbour).isPositive().isNotEqualTo(radius.dtlsPort());
+
+            assertThat(dtls(radius.dtlsPort(), "nas-1", "nemo", "arctangent")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+            assertThat(dtls(harbour, "venue-1", "guest-1", "lounge-pass"))
+                    .as("venue's certificate on harbour's socket: harbour's entry and store")
+                    .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+            assertThat(dtls(harbour, "venue-1", "nemo", "arctangent"))
+                    .as("default's user is not harbour's")
+                    .isEqualTo(RadiusCode.ACCESS_REJECT);
+            assertThat(dtls(harbour, "nas-1", "guest-1", "lounge-pass"))
+                    .as("default's local entry allows DTLS, but not on harbour's socket")
+                    .isEqualTo(-1);
+            assertThat(radius.stateJson()).contains("\"dtls\":{\"port\":" + harbour + ",\"state\":\"listening\"}");
+
+            Map<String, String> moved = new HashMap<>(settings);
+            moved.put("virtual-server.harbour.dtls.port", Integer.toString(io.radiusward.testing.Ports.freePort()));
+            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(moved))))
+                    .hasMessageContaining("RadSec, TCP and DTLS ports change with a restart");
+        }
+    }
+
+    /** The answer's code to one Access-Request over DTLS with a client certificate for {@code cn}; -1 for none. */
+    private static int dtls(int port, String cn, String user, String password) throws Exception {
+        try (DtlsClient client = new DtlsClient(port, TestPki.clientContext(pki.client(cn), pki.ca, "DTLS"))) {
+            client.send(AuthAgentTest.accessRequest(1, user, password, DtlsIT.DTLS));
+            byte[] answer = client.receive(1_500);
+            return answer == null ? -1 : answer[0] & 0xFF;
         }
     }
 

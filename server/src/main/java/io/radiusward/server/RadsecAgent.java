@@ -155,6 +155,9 @@ final class RadsecAgent implements Agent {
     /** The virtual servers whose RadSec and TCP listeners it opens besides {@code default}'s; before it starts. */
     void virtualServers(VirtualServers servers) {
         this.virtualServers = servers;
+        if (dtls != null) {
+            dtls.virtualServers(servers); // their DTLS sockets (V5c)
+        }
     }
 
     private ServerSocketChannel listen(String host, int port, int virtualServer, int kind) throws IOException {
@@ -248,6 +251,9 @@ final class RadsecAgent implements Agent {
      * {@code virtualServer} listens on; -1 for none.
      */
     int localPort(int virtualServer, int kind) {
+        if (kind < 0) {
+            return virtualServer == 0 ? localDtlsPort() : localDtlsPort(virtualServer);
+        }
         if (virtualServer == 0) {
             return kind == 0 ? localPort() : localTcpPort(kind == AUTH_PORT);
         }
@@ -261,6 +267,11 @@ final class RadsecAgent implements Agent {
             }
         }
         return -1;
+    }
+
+    /** The DTLS port of virtual server {@code virtualServer} actually bound; -1 for none (V5c). */
+    int localDtlsPort(int virtualServer) {
+        return dtls == null ? -1 : dtls.localPort(virtualServer);
     }
 
     /** DTLS port actually bound; -1 without DTLS. */
@@ -299,8 +310,8 @@ final class RadsecAgent implements Agent {
                 } else {
                     acceptPlain(l);
                 }
-            } else if (key.attachment() instanceof DtlsServer d) {
-                d.receive(now);
+            } else if (key.attachment() instanceof DtlsServer.Socket s) {
+                dtls.receive(s, now);
             }
         } catch (IOException e) {
             LOG.warn("RadSec listener: {}", e.toString());

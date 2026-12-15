@@ -108,6 +108,9 @@ final class VirtualServersApi implements HttpHandler {
         if (v.radsecPort() >= 0) { // V5b: RadSec carries both kinds
             stream(json, "radsec", "tls", server.streamPort(v.name(), "radsec"));
         }
+        if (v.dtlsPort() >= 0) { // V5c: DTLS carries both kinds
+            stream(json, "dtls", "dtls", server.streamPort(v.name(), "dtls"));
+        }
         if (v.tcpAuthPort() >= 0) {
             stream(json, "auth", "tcp", server.streamPort(v.name(), "tcp-auth"));
             stream(json, "accounting", "tcp", server.streamPort(v.name(), "tcp-accounting"));

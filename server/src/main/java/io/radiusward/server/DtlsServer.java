@@ -43,12 +43,38 @@ final class DtlsServer {
     private final List<NasClient> certificateOnly;
     private final int routeOffset;
     private final PeerSlots<Association> associations;
-    private final Map<InetSocketAddress, Association> byAddress = new HashMap<>();
     private final HandshakeTasks tasks;
     private final EnumCounters<Counter> counts = new EnumCounters<>(Counter.class);
     private final ByteBuffer reply = ByteBuffer.allocate(RadiusPacket.MAX_LENGTH);
 
-    private DatagramChannel channel;
+    /**
+     * One DTLS socket: {@code default}'s, or one of another virtual server (ADR 0074, V5c), attached to its key. Its
+     * associations by peer address are its own, so one address may talk to two virtual servers; their slots and
+     * routes are shared by all.
+     */
+    static final class Socket {
+        final int virtualServer;
+        final String name;
+        final DatagramChannel channel;
+        final Map<InetSocketAddress, Association> byAddress = new HashMap<>();
+
+        Socket(int virtualServer, String name, DatagramChannel channel) {
+            this.virtualServer = virtualServer;
+            this.name = name;
+            this.channel = channel;
+        }
+
+        int localPort() {
+            try {
+                return ((InetSocketAddress) channel.getLocalAddress()).getPort();
+            } catch (IOException e) {
+                return -1;
+            }
+        }
+    }
+
+    private final List<Socket> sockets = new java.util.ArrayList<>();
+    private VirtualServers virtualServers = VirtualServers.only("0.0.0.0", 0, -1);
     private ByteBuffer datagramIn;
     private ByteBuffer datagramOut;
     private long now;
@@ -77,7 +103,8 @@ final class DtlsServer {
     }
 
     /** One DTLS association: a NAS address and port, its engine, and the plaintext of the record being read. */
-    private final class Association implements EngineLoop.Datagram {
+    final class Association implements EngineLoop.Datagram {
+        final Socket socket;
         final int index;
         final int generation;
         final SSLEngine engine;
@@ -95,7 +122,15 @@ final class DtlsServer {
         /** The rest of the datagram that was being read when the tasks started. */
         ByteBuffer rest;
 
-        Association(int index, int generation, SSLEngine engine, InetSocketAddress remote, long now, long retransmit) {
+        Association(
+                Socket socket,
+                int index,
+                int generation,
+                SSLEngine engine,
+                InetSocketAddress remote,
+                long now,
+                long retransmit) {
+            this.socket = socket;
             this.index = index;
             this.generation = generation;
             this.engine = engine;
@@ -142,33 +177,69 @@ final class DtlsServer {
 
         @Override
         public void transmit(ByteBuffer datagram) throws IOException {
-            channel.send(datagram, remote); // a full socket buffer drops it: the peer retransmits
+            socket.channel.send(datagram, remote); // a full socket buffer drops it: the peer retransmits
         }
     }
 
-    /** Binds the UDP socket and registers it with the agent's selector. */
+    /** The virtual servers whose DTLS sockets it opens besides {@code default}'s; before {@link #open}. */
+    void virtualServers(VirtualServers servers) {
+        this.virtualServers = servers;
+    }
+
+    /** Binds the UDP sockets, {@code default}'s and every virtual server's, and registers them with the selector. */
     void open(Selector selector) throws IOException {
-        channel = DatagramChannel.open();
-        if (config.dtls().receiveBuffer() > 0) {
-            // the kernel's default (about 200 KB on Linux) drops datagrams in a burst before the agent reads them
-            channel.setOption(
-                    java.net.StandardSocketOptions.SO_RCVBUF, config.dtls().receiveBuffer());
-        }
-        channel.bind(new InetSocketAddress(config.host(), config.dtls().port()));
-        channel.configureBlocking(false);
-        channel.register(selector, SelectionKey.OP_READ, this);
         datagramIn = ByteBuffer.allocate(1 << 16);
         datagramOut = ByteBuffer.allocate(1 << 16);
-        LOG.info("listening for RADIUS over DTLS on {}", channel.getLocalAddress());
+        bind(selector, 0, VirtualServers.DEFAULT, config.host(), config.dtls().port());
+        LOG.info("listening for RADIUS over DTLS on {}", sockets.get(0).channel.getLocalAddress());
+        for (VirtualServers.VirtualServer v : virtualServers.all()) {
+            if (v.index() > 0 && v.dtlsPort() >= 0) {
+                String where = v.host() + ":" + v.dtlsPort() + "/udp (virtual-server." + v.name() + ".dtls.port)";
+                try {
+                    bind(selector, v.index(), v.name(), v.host(), v.dtlsPort());
+                } catch (IOException e) {
+                    throw new IOException("cannot bind the DTLS socket " + where + ": " + e.getMessage(), e);
+                }
+                LOG.info(
+                        "listening for RADIUS over DTLS of virtual server {} on {}",
+                        v.name(),
+                        sockets.getLast().channel.getLocalAddress());
+            }
+        }
     }
 
-    /** Port actually bound; -1 before {@link #open}. */
-    int localPort() {
+    private void bind(Selector selector, int virtualServer, String name, String host, int port) throws IOException {
+        DatagramChannel channel = DatagramChannel.open();
         try {
-            return channel == null ? -1 : ((InetSocketAddress) channel.getLocalAddress()).getPort();
-        } catch (IOException e) {
-            return -1;
+            if (config.dtls().receiveBuffer() > 0) {
+                // the kernel's default (about 200 KB on Linux) drops datagrams in a burst before the agent reads them
+                channel.setOption(
+                        java.net.StandardSocketOptions.SO_RCVBUF, config.dtls().receiveBuffer());
+            }
+            channel.bind(new InetSocketAddress(host, port));
+            channel.configureBlocking(false);
+            Socket socket = new Socket(virtualServer, name, channel);
+            channel.register(selector, SelectionKey.OP_READ, socket);
+            sockets.add(socket);
+        } catch (IOException | RuntimeException e) {
+            channel.close();
+            throw e;
         }
+    }
+
+    /** {@code default}'s port actually bound; -1 before {@link #open}. */
+    int localPort() {
+        return sockets.isEmpty() ? -1 : sockets.get(0).localPort();
+    }
+
+    /** The DTLS port of virtual server {@code virtualServer} actually bound; -1 for none. */
+    int localPort(int virtualServer) {
+        for (Socket s : sockets) {
+            if (s.virtualServer == virtualServer) {
+                return s.localPort();
+            }
+        }
+        return -1;
     }
 
     /** The route of an association: its slot after the TCP connections. */
@@ -176,17 +247,17 @@ final class DtlsServer {
         return RadsecLink.route(routeOffset + a.index, a.generation);
     }
 
-    /** The datagrams waiting on the socket, a bounded number per call. */
-    void receive(long time) throws IOException {
+    /** The datagrams waiting on {@code socket}, a bounded number per call. */
+    void receive(Socket socket, long time) throws IOException {
         now = time;
         for (int n = 0; n < 64; n++) {
             datagramIn.clear();
-            InetSocketAddress from = (InetSocketAddress) channel.receive(datagramIn);
+            InetSocketAddress from = (InetSocketAddress) socket.channel.receive(datagramIn);
             if (from == null) {
                 return;
             }
             datagramIn.flip();
-            Association a = byAddress.get(from);
+            Association a = socket.byAddress.get(from);
             try {
                 if (a != null && a.nas >= 0 && clientHello(datagramIn)) {
                     counts.increment(Counter.RESTARTED); // RFC 6347 §4.2.8
@@ -194,7 +265,7 @@ final class DtlsServer {
                     a = null;
                 }
                 if (a == null) {
-                    a = associate(from);
+                    a = associate(socket, from);
                     if (a == null) {
                         continue;
                     }
@@ -252,12 +323,12 @@ final class DtlsServer {
      * A new association for a ClientHello from an address that a NAS entry allows over DTLS (or any, while entries
      * are identified by certificate alone); {@code null} when the datagram is dropped.
      */
-    private Association associate(InetSocketAddress from) throws IOException {
+    private Association associate(Socket socket, InetSocketAddress from) throws IOException {
         if (!clientHello(datagramIn)) {
             counts.increment(Counter.NOT_ASSOCIATED);
             return null;
         }
-        NasClient nas = registry.lookup(from.getAddress());
+        NasClient nas = registry.lookup(socket.virtualServer, from.getAddress()); // its socket's virtual server only
         if ((nas == null || !dtlsIndex.containsKey(nas.name())) && certificateOnly.isEmpty()) {
             counts.increment(Counter.NAS_REFUSED); // no state for strangers
             return null;
@@ -272,6 +343,7 @@ final class DtlsServer {
         engine.setNeedClientAuth(true);
         engine.setEnabledProtocols(new String[] {"DTLSv1.2"});
         Association a = new Association(
+                socket,
                 index,
                 associations.generation(index),
                 engine,
@@ -280,7 +352,7 @@ final class DtlsServer {
                 config.dtls().retransmit().toNanos());
         engine.beginHandshake();
         associations.open(index, a);
-        byAddress.put(from, a);
+        socket.byAddress.put(from, a);
         counts.increment(Counter.CONNECTIONS_ACCEPTED);
         return a;
     }
@@ -326,7 +398,15 @@ final class DtlsServer {
         if (a.nas >= 0) {
             return;
         }
-        a.nas = peers.nasOf(a.engine, a.remote, config.dtls().clients(), dtlsIndex, certificateOnly, "DTLS", counts);
+        a.nas = peers.nasOf(
+                a.socket.virtualServer,
+                a.engine,
+                a.remote,
+                config.dtls().clients(),
+                dtlsIndex,
+                certificateOnly,
+                "DTLS",
+                counts);
         associations.established(a.nas);
         if (a.engine.getSession().getCreationTime() < a.startedAt) {
             counts.increment(Counter.HANDSHAKES_RESUMED);
@@ -416,7 +496,7 @@ final class DtlsServer {
         if (!associations.close(a.index, a, a.generation, a.nas)) {
             return;
         }
-        byAddress.remove(a.remote, a);
+        a.socket.byAddress.remove(a.remote, a);
         counts.increment(Counter.CONNECTIONS_CLOSED);
         try {
             a.engine.closeOutbound();
@@ -424,7 +504,7 @@ final class DtlsServer {
             a.engine.wrap(EngineLoop.EMPTY, datagramOut); // close_notify, best effort
             datagramOut.flip();
             if (datagramOut.hasRemaining()) {
-                channel.send(datagramOut, a.remote);
+                a.socket.channel.send(datagramOut, a.remote);
             }
         } catch (IOException | RuntimeException e) {
             // closing anyway
@@ -451,8 +531,8 @@ final class DtlsServer {
                 close(a);
             }
         }
-        if (channel != null) {
-            channel.close();
+        for (Socket s : sockets) {
+            s.channel.close();
         }
     }
 }
