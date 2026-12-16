@@ -12,7 +12,8 @@ themselves (users files, certificates, CRLs, rules), the properties did not. Oth
   `Authorization: Bearer <reload.api.token>`. Both read the same `--config` files and environment again.
 - **Validate first, then swap**: the new NAS table, identity stores, counters, pools, TOTP settings and rules file are
   all built before anything changes; a configuration that does not load is logged (and answered with 400) and the
-  running one stays.
+  running one stays. A reload is a plan (`ServerReload`): every part it builds is registered as it is built, and a
+  plan that is not committed closes them all, so a failure at any step leaves no store or handler open.
 - **What changes**:
   - **NAS entries** (UDP: addresses, secrets, vendors, Message-Authenticator policy, ids): the registry swaps its table
     in one volatile write; a packet already received keeps the entry it came with; dynamic clients keep running.
