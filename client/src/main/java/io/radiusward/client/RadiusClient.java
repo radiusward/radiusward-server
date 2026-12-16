@@ -312,6 +312,8 @@ public final class RadiusClient implements AutoCloseable {
         private final javax.net.ssl.SSLContext tls; // null: plain TCP
         private java.net.Socket socket;
         private java.io.DataInputStream in;
+        /** The last write found the connection closed: the next read says so. */
+        private boolean gone;
 
         Stream(InetSocketAddress server, javax.net.ssl.SSLContext tls) {
             this.server = server;
@@ -328,6 +330,19 @@ public final class RadiusClient implements AutoCloseable {
                 socket.getOutputStream().flush();
             } catch (javax.net.ssl.SSLException e) {
                 throw refused(e);
+            } catch (IOException e) { // closed by the server: a refusal if it left an alert, else no answer
+                if (tls != null) {
+                    try {
+                        socket.setSoTimeout(250);
+                        in.read();
+                    } catch (javax.net.ssl.SSLException alert) {
+                        throw refused(alert);
+                    } catch (IOException ignored) {
+                        // no alert to read: closed
+                    }
+                }
+                retry();
+                gone = true;
             }
         }
 
@@ -356,7 +371,23 @@ public final class RadiusClient implements AutoCloseable {
                             tls.getSocketFactory().createSocket(plain, server.getHostString(), server.getPort(), true);
                     secure.setUseClientMode(true);
                     secure.setSoTimeout(5_000);
-                    secure.startHandshake(); // a refused certificate fails here, not as a missing answer
+                    secure.startHandshake(); // a refused certificate fails here with TLS 1.2
+                    // with TLS 1.3 the server checks the client's certificate after the client has finished: wait a
+                    // moment for its alert, so a refusal fails here too rather than on the first write or read
+                    secure.setSoTimeout(250);
+                    try {
+                        java.io.PushbackInputStream probe = new java.io.PushbackInputStream(secure.getInputStream(), 1);
+                        int first = probe.read();
+                        if (first < 0) {
+                            throw new java.io.EOFException("the server closed the connection after the handshake");
+                        }
+                        probe.unread(first);
+                        socket = secure;
+                        in = new java.io.DataInputStream(probe);
+                        return;
+                    } catch (java.net.SocketTimeoutException accepted) {
+                        // nothing came: accepted
+                    }
                     s = secure;
                 }
                 socket = s;
@@ -368,12 +399,20 @@ public final class RadiusClient implements AutoCloseable {
                     // failing anyway
                 }
                 throw new UncheckedIOException(
-                        "cannot connect to " + server + (tls == null ? " over TCP" : " over RadSec"), e);
+                        "cannot connect to " + server + (tls == null ? " over TCP" : " over RadSec")
+                                + (e instanceof javax.net.ssl.SSLException
+                                        ? ": the server refused the TLS connection"
+                                        : ""),
+                        e);
             }
         }
 
         @Override
         public byte[] read(long nanos) throws IOException {
+            if (gone) {
+                gone = false;
+                return GONE;
+            }
             socket.setSoTimeout((int) Math.max(1, nanos / 1_000_000));
             byte[] header = new byte[RadiusPacket.HEADER_LENGTH];
             try {
