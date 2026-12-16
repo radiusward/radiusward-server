@@ -140,8 +140,11 @@ final class ConfigDatabase implements AutoCloseable {
                 String name, Map<String, String> settings, long expected, String by, byte[] sealed, boolean dropSecret)
                 throws SQLException;
 
-        /** Whether there was a row to delete (its secret goes with it). */
-        boolean delete(String name) throws SQLException;
+        /**
+         * Row {@code name} deleted if its version is {@code expected} (its secret goes with it): {@code 0}, {@code -1}
+         * when another one changed it since, {@code -2} when it is gone.
+         */
+        long delete(String name, long expected) throws SQLException;
 
         /** The secret replaced by {@code sealed}, the old one accepted until {@code until}; false without one. */
         boolean rotate(String name, byte[] sealed, Instant until) throws SQLException;
@@ -752,7 +755,7 @@ final class ConfigDatabase implements AutoCloseable {
     }
 
     /** Deletes virtual server {@code name} and its secret. */
-    synchronized void delete(String name, String by) throws Refused {
+    synchronized void delete(String name, long expected, String by) throws Refused {
         if (inFile(name)) {
             throw new Refused(409, "virtual server " + name + " is defined in the configuration file");
         }
@@ -768,7 +771,12 @@ final class ConfigDatabase implements AutoCloseable {
             throw new Refused(409, "virtual server " + name + " is still in use: " + e.getMessage());
         }
         try {
-            if (!store().delete(name)) {
+            long deleted = store().delete(name, expected);
+            if (deleted == -1) {
+                throw new Refused(
+                        412, "virtual server " + name + " was changed since version " + expected + "; read it again");
+            }
+            if (deleted == -2) {
                 throw new Refused(404, "no such virtual server");
             }
         } catch (SQLException e) {
@@ -1190,11 +1198,21 @@ final class ConfigDatabase implements AutoCloseable {
         }
 
         @Override
-        public synchronized boolean delete(String name) throws SQLException {
+        public synchronized long delete(String name, long expected) throws SQLException {
             return transaction(c -> {
-                try (PreparedStatement st = c.prepareStatement("DELETE FROM virtual_server WHERE name = ?")) {
+                try (PreparedStatement st =
+                        c.prepareStatement("DELETE FROM virtual_server WHERE name = ? AND version = ?")) {
                     st.setString(1, name);
-                    return st.executeUpdate() > 0;
+                    st.setLong(2, expected);
+                    if (st.executeUpdate() > 0) {
+                        return 0L;
+                    }
+                }
+                try (PreparedStatement exists = c.prepareStatement("SELECT 1 FROM virtual_server WHERE name = ?")) {
+                    exists.setString(1, name);
+                    try (ResultSet e = exists.executeQuery()) {
+                        return e.next() ? -1L : -2L;
+                    }
                 }
             });
         }

@@ -73,7 +73,7 @@ must also live somewhere other than the properties file, written through an API 
   | `GET /virtual-servers/{name}` | its settings without secrets, its `version`, port state per server |
   | `POST /virtual-servers` | creates one; a catch-all's shared secret is generated and returned in this answer only |
   | `PUT /virtual-servers/{name}` with `If-Match: <version>` | replaces its settings; `412` when someone changed it since |
-  | `DELETE /virtual-servers/{name}` | removes one from the database; `409` for a file-defined one |
+  | `DELETE /virtual-servers/{name}` with `If-Match: <version>` | removes one from the database; `409` for a file-defined one, `412` when changed since |
   | `POST /virtual-servers/{name}/secret/rotate` with `{"overlap": "24h"}` | a new secret, returned once; the old one is accepted until the overlap ends |
   | `POST /virtual-servers/{name}/secret/end-overlap` | only the new secret from now on |
   | `POST /virtual-servers/{name}/ports/{port}/close` | closes a port kept open after a change |

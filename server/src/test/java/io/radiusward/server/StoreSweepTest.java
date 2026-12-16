@@ -342,6 +342,29 @@ class StoreSweepTest extends HandlerFixture {
         assertThat(sweep.get(StoreSweep.Counter.DISCONNECTED)).isEqualTo(1);
     }
 
+    /**
+     * The sweep remembers users by virtual server and name: {@code default}'s user literally named "harbour/alice" and
+     * harbour's "alice" are two users, both reviewed, never one skipped as seen.
+     */
+    @Test
+    void defaultsUserNamedLikeAnotherVirtualServersUserIsStillItsOwn() throws Exception {
+        cluster.sessions(session(1, NAS_ID, "harbour/alice"), session(2, NAS_ID, "alice"));
+        CoaService coa = coa();
+        coa.virtualServers(VirtualServers.from(
+                io.radiusward.common.config.Config.of(Map.of("virtual-server.harbour.accounting.port", "0")),
+                "127.0.0.1",
+                0,
+                -1));
+        List<String> lookedUp = new java.util.ArrayList<>();
+        sweep = new StoreSweep(DISCONNECT, coa, handlerWith(lookedUp::add));
+        java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
+        // the first session is default's, the second harbour's (both at one test NAS entry, so told apart by order)
+        sweep.sweptVirtualServer(nas -> asked.getAndIncrement() % 2 == 0 ? VirtualServers.DEFAULT : "harbour");
+        sweepAgain(sweep);
+        assertThat(sweep.get(StoreSweep.Counter.USERS)).as("two users, not one").isEqualTo(2);
+        assertThat(lookedUp).contains("harbour/alice", "alice");
+    }
+
     /** A store that hands each look-up to {@code hook} first. */
     private StoreAccessHandler handlerWith(java.util.function.Consumer<String> hook) {
         IdentityStore store = new IdentityStore() {

@@ -413,6 +413,58 @@ class VirtualServerStreamsIT {
         }
     }
 
+    /**
+     * DTLS strangers (no NAS entry for the address) may start a handshake only on a socket whose virtual server finds
+     * entries by certificate alone: here harbour's, never default's, which has none.
+     */
+    @Test
+    void aStrangersClientHelloIsRefusedOnASocketWithoutCertificateOnlyEntries() throws Exception {
+        Map<String, String> settings = new HashMap<>(Map.of(
+                "radsec.dtls.enabled", "true",
+                "radsec.dtls.port", "0",
+                "radsec.certificate", pki.serverPem.toString(),
+                "radsec.key", pki.serverKey.toString(),
+                "radsec.ca", pki.caPem.toString(),
+                "nas.local.address", "127.0.0.1",
+                "nas.local.secret", "s",
+                "nas.local.dtls", "true"));
+        settings.putAll(Map.of(
+                "virtual-server.harbour.accounting.port", "0",
+                "virtual-server.harbour.dtls.port", "0",
+                "virtual-server.harbour.listen.host", "::",
+                "nas.venue.dtls", "true",
+                "nas.venue.dtls.identity", "venue-1",
+                "nas.venue.virtual-server", "harbour"));
+        Config config = Config.of(settings);
+        ServerConfig server = UdpAgentTest.config(
+                Duration.ZERO, 1024, dir.resolve("aeron-stranger").toString());
+        try (RadiusServer radius = RadiusServer.builder(server, NasRegistry.from(config))
+                        .radsec(RadsecConfig.from(config, "::")) // default's DTLS socket on both stacks
+                        .virtualServers(VirtualServers.from(config, "::", server.listenPort(), -1))
+                        .start();
+                java.net.DatagramSocket stranger = new java.net.DatagramSocket(
+                        new java.net.InetSocketAddress(java.net.InetAddress.getByName("::1"), 0))) {
+            RadsecAgent agent = radius.radsecAgent();
+            // a DTLS 1.2 record carrying a ClientHello in epoch 0 (all the server looks at before associating)
+            byte[] hello = {22, (byte) 0xFE, (byte) 0xFD, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1};
+            java.net.InetAddress v6 = java.net.InetAddress.getByName("::1");
+            stranger.send(new java.net.DatagramPacket(hello, hello.length, v6, radius.dtlsPort()));
+            io.radiusward.testing.Await.until(
+                    Duration.ofSeconds(5),
+                    "refused on default's socket",
+                    () -> agent.getDtls(RadsecAgent.Counter.NAS_REFUSED) == 1);
+            assertThat(agent.getDtls(RadsecAgent.Counter.CONNECTIONS_ACCEPTED))
+                    .as("no state kept for a stranger where nothing is found by certificate")
+                    .isZero();
+            stranger.send(new java.net.DatagramPacket(hello, hello.length, v6, radius.streamPort("harbour", "dtls")));
+            io.radiusward.testing.Await.until(
+                    Duration.ofSeconds(5),
+                    "a handshake begun on harbour's",
+                    () -> agent.getDtls(RadsecAgent.Counter.CONNECTIONS_ACCEPTED) == 1);
+            assertThat(agent.getDtls(RadsecAgent.Counter.NAS_REFUSED)).isEqualTo(1);
+        }
+    }
+
     /** The answer's code to one Access-Request over DTLS with a client certificate for {@code cn}; -1 for none. */
     private static int dtls(int port, String cn, String user, String password) throws Exception {
         try (DtlsClient client = new DtlsClient(port, TestPki.clientContext(pki.client(cn), pki.ca, "DTLS"))) {
