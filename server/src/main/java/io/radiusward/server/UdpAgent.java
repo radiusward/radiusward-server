@@ -69,14 +69,13 @@ final class UdpAgent implements Agent {
     private VirtualServerSockets sockets = VirtualServerSockets.only(socket, datagramHandler);
 
     private VirtualServerStats virtualServerStats;
-    /** By virtual server: what its users' keys mix in (V3); and the one of the request being handled. */
-    private volatile long[] userSalts = {0};
+    /** Who each virtual server is (ADR 0074), shared with the workers and CoA; default only until set. */
+    private VirtualServerDirectory directory = new VirtualServerDirectory(VirtualServers.only("0.0.0.0", 0, -1));
+    /** The request being handled: its virtual server's entry (its user keys' salt, V3; its name in records, V4b). */
+    private VirtualServerDirectory.Entry requestEntry;
 
     private long userSalt;
-    /** By virtual server: its name for the command, empty for default (V4b); and the request's virtual server. */
-    private volatile UnsafeBuffer[] virtualServerNames = {new UnsafeBuffer(new byte[0])};
 
-    private int requestVirtualServer;
     private final ByteBuffer sendBuffer = BufferUtil.allocateDirectAligned(RadiusPacket.MAX_LENGTH, 64);
     private final UnsafeBuffer sending = new UnsafeBuffer(sendBuffer);
     private final UnsafeBuffer commandBuffer = new UnsafeBuffer(new byte[RadiusPacket.MAX_LENGTH + 256]);
@@ -152,9 +151,9 @@ final class UdpAgent implements Agent {
      * The further virtual servers' accounting sockets (ADR 0074), before the agent starts: each answers with its own
      * NAS entries, and its replies leave from it.
      */
-    void virtualServers(VirtualServers servers, VirtualServerStats counters) {
+    void virtualServers(VirtualServers servers, VirtualServerStats counters, VirtualServerDirectory directory) {
         this.virtualServerStats = counters;
-        names(servers);
+        this.directory = directory;
         this.sockets = VirtualServerSockets.of(
                 socket,
                 datagramHandler,
@@ -165,7 +164,7 @@ final class UdpAgent implements Agent {
     }
 
     /**
-     * The virtual servers after a reload (V5a): their sockets when the agent next receives; after {@link #names} and
+     * The virtual servers after a reload (V5a): their sockets when the agent next receives; after the directory and
      * the NAS registry, so a packet on a new socket finds every table grown.
      */
     void virtualServersChanged(VirtualServers servers) {
@@ -180,23 +179,6 @@ final class UdpAgent implements Agent {
     /** Closes a port a virtual server moved away from (V5a); done when the agent next receives. */
     void closePort(int virtualServer, int port) {
         sockets.close(virtualServer, port);
-    }
-
-    /**
-     * The virtual servers' keys and names by index. A removed one keeps its own (its index is never given again), so a
-     * packet already on its way is still keyed and named as it was, never as {@code default}'s.
-     */
-    void names(VirtualServers servers) {
-        this.userSalts = UserKeys.salts(userSalts, servers);
-        UnsafeBuffer[] names =
-                java.util.Arrays.copyOf(virtualServerNames, Math.max(virtualServerNames.length, servers.size()));
-        for (VirtualServers.VirtualServer v : servers.all()) {
-            names[v.index()] = new UnsafeBuffer(
-                    v.index() == 0
-                            ? new byte[0]
-                            : v.name().getBytes(java.nio.charset.StandardCharsets.US_ASCII)); // a name is ASCII
-        }
-        this.virtualServerNames = names;
     }
 
     @Override
@@ -273,8 +255,8 @@ final class UdpAgent implements Agent {
         if (virtualServerStats != null) {
             virtualServerStats.accounting(virtualServer, nas == null);
         }
-        userSalt = userSalts[virtualServer]; // its users are its own in the cluster (V3)
-        requestVirtualServer = virtualServer; // its records name it (V4b)
+        requestEntry = directory.table().entry(virtualServer); // one read: its salt and name of one table
+        userSalt = requestEntry.salt(); // its users are its own in the cluster (V3)
         if (packet.code() == RadiusCode.STATUS_SERVER) {
             statusServer(nas, from, route);
             return;
@@ -471,7 +453,7 @@ final class UdpAgent implements Agent {
         commandEncoder.putRawAttributes(
                 received, packet.attributesOffset(), packet.length() - RadiusPacket.HEADER_LENGTH);
         commandEncoder.putNasDevice(device.buffer(), 0, r.deviceLength);
-        UnsafeBuffer virtualServer = virtualServerNames[requestVirtualServer];
+        UnsafeBuffer virtualServer = requestEntry.nameBytes();
         commandEncoder.putVirtualServer(virtualServer, 0, virtualServer.capacity());
         return MessageHeaderEncoder.ENCODED_LENGTH + commandEncoder.encodedLength();
     }

@@ -101,26 +101,39 @@ public final class CoaService {
         w.sample(simultaneousUseFailed.get(), "server", radiusServer, "result", "failed");
     }
 
-    /** The virtual servers whose users can be named (ADR 0074, V3); {@code default} only without. */
-    private volatile VirtualServers virtualServers;
+    /**
+     * Who each virtual server is (ADR 0074), shared with the agents and workers: whose users can be named (V3), and
+     * every name an index has had since start (V5a), so a NAS entry's index finds one while a reload swaps them.
+     */
+    private volatile VirtualServerDirectory directory;
 
-    /** Every name an index has had since start (V5a): a NAS entry's index finds one while a reload swaps them. */
-    private volatile String[] namesByIndex = {VirtualServers.DEFAULT};
+    /** The directory shared with the agents and workers. */
+    void directory(VirtualServerDirectory shared) {
+        this.directory = shared;
+    }
 
+    /** These virtual servers (tests, and a CoA service without a shared directory). */
     synchronized void virtualServers(VirtualServers servers) {
-        String[] names = java.util.Arrays.copyOf(namesByIndex, Math.max(namesByIndex.length, servers.size()));
-        for (VirtualServers.VirtualServer v : servers.all()) {
-            names[v.index()] = v.name(); // an index is never given to another name
+        VirtualServerDirectory d = directory;
+        if (d == null) {
+            directory = new VirtualServerDirectory(servers);
+        } else {
+            d.publish(servers);
         }
-        this.namesByIndex = names;
-        this.virtualServers = servers;
+    }
+
+    /** The virtual servers in use, {@code null} before any is known. */
+    private VirtualServers servers() {
+        VirtualServerDirectory d = directory;
+        return d == null ? null : d.table().servers();
     }
 
     /** The name of the virtual server of NAS entry {@code nas}. */
     String virtualServerOf(NasClient nas) {
-        int index = registry.virtualServerOf(nas);
-        String[] names = namesByIndex;
-        return index < names.length && names[index] != null ? names[index] : VirtualServers.DEFAULT;
+        VirtualServerDirectory d = directory;
+        return d == null
+                ? VirtualServers.DEFAULT
+                : d.table().entry(registry.virtualServerOf(nas)).name();
     }
 
     /** Disconnect-Request to every active session of the user (of {@code default}). */
@@ -155,7 +168,7 @@ public final class CoaService {
 
     /** The salt of a virtual server this RADIUS server has; an unknown one is the caller's mistake. */
     private long salt(String virtualServer) {
-        VirtualServers servers = virtualServers;
+        VirtualServers servers = servers();
         if (!VirtualServers.DEFAULT.equals(virtualServer)
                 && (servers == null || servers.named(virtualServer) == null)) {
             throw new IllegalArgumentException("no virtual server " + virtualServer);
@@ -287,7 +300,7 @@ public final class CoaService {
     }
 
     private List<VirtualServers.VirtualServer> relayCandidates() {
-        VirtualServers servers = virtualServers;
+        VirtualServers servers = servers();
         if (servers == null) {
             return List.of(new VirtualServers.VirtualServer(VirtualServers.DEFAULT, 0, "", 0, -1));
         }
