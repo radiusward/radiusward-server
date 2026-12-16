@@ -43,43 +43,79 @@ public final class VirtualServers {
      * One virtual server.
      *
      * @param index its number on this RADIUS server, 0 for {@code default}
-     * @param accountingPort its UDP accounting port (0: any free one, for tests)
-     * @param authPort its UDP authentication port, -1 when authentication is off
-     * @param radsecPort its RadSec (RADIUS over TLS) port, -1 for none (V5b); {@code default}'s is {@code radsec.port}
-     * @param tcpAuthPort its plain TCP authentication port, -1 for none (V5b); {@code default}'s is
-     *     {@code radius.tcp.auth.port}
-     * @param tcpAccountingPort its plain TCP accounting port, -1 for none
-     * @param dtlsPort its RADIUS over DTLS port (UDP), -1 for none (V5c); {@code default}'s is {@code radsec.dtls.port}
-     * @param tacacsTlsPort its TACACS+ over TLS port, -1 for none (V5d); {@code default}'s is {@code tacacs.tls.port}
-     * @param tacacsPlainPort its plain TACACS+ port, -1 for none; {@code default}'s is {@code tacacs.plain.port}
+     * @param ports what it listens on by {@link PortKind} (0: any free one, for tests); a kind it does not have is
+     *     absent. Always {@link PortKind#ACCOUNTING}; {@link PortKind#AUTH} with authentication on. {@code default}'s
+     *     other ports are the transports' own keys ({@code radsec.port}, ...), not here.
      */
-    public record VirtualServer(
-            String name,
-            int index,
-            String host,
-            int accountingPort,
-            int authPort,
-            int radsecPort,
-            int tcpAuthPort,
-            int tcpAccountingPort,
-            int dtlsPort,
-            int tacacsTlsPort,
-            int tacacsPlainPort) {
+    public record VirtualServer(String name, int index, String host, java.util.Map<PortKind, Integer> ports) {
 
-        /** One on UDP ports only. */
-        public VirtualServer(String name, int index, String host, int accountingPort, int authPort) {
-            this(name, index, host, accountingPort, authPort, -1, -1, -1, -1, -1, -1);
+        public VirtualServer {
+            java.util.EnumMap<PortKind, Integer> copy = new java.util.EnumMap<>(PortKind.class);
+            ports.forEach((k, v) -> {
+                if (v != null && v >= 0) {
+                    copy.put(k, v);
+                }
+            });
+            ports = java.util.Collections.unmodifiableMap(copy); // in kind order, compared by content
         }
 
-        /** Its RadSec, plain TCP, DTLS and TACACS+ ports: set at start, with the NAS entries that use them. */
-        public java.util.List<Integer> peerPorts() {
-            return java.util.List.of(
-                    radsecPort, tcpAuthPort, tcpAccountingPort, dtlsPort, tacacsTlsPort, tacacsPlainPort);
+        /** One on UDP ports only; {@code authPort} -1 when authentication is off. */
+        public VirtualServer(String name, int index, String host, int accountingPort, int authPort) {
+            this(name, index, host, java.util.Map.of(PortKind.ACCOUNTING, accountingPort, PortKind.AUTH, authPort));
+        }
+
+        /** Its port of {@code kind}; -1 when it has none. */
+        public int port(PortKind kind) {
+            return ports.getOrDefault(kind, -1);
+        }
+
+        public int accountingPort() {
+            return port(PortKind.ACCOUNTING);
+        }
+
+        /** -1 when authentication is off. */
+        public int authPort() {
+            return port(PortKind.AUTH);
+        }
+
+        public int radsecPort() {
+            return port(PortKind.RADSEC);
+        }
+
+        public int dtlsPort() {
+            return port(PortKind.DTLS);
+        }
+
+        public int tcpAuthPort() {
+            return port(PortKind.TCP_AUTH);
+        }
+
+        public int tcpAccountingPort() {
+            return port(PortKind.TCP_ACCOUNTING);
+        }
+
+        public int tacacsTlsPort() {
+            return port(PortKind.TACACS_TLS);
+        }
+
+        public int tacacsPlainPort() {
+            return port(PortKind.TACACS_PLAIN);
+        }
+
+        /** Its ports that change with a restart only, by kind: set at start, with the NAS entries that use them. */
+        public java.util.Map<PortKind, Integer> peerPorts() {
+            java.util.EnumMap<PortKind, Integer> out = new java.util.EnumMap<>(PortKind.class);
+            ports.forEach((k, v) -> {
+                if (k.restartOnly()) {
+                    out.put(k, v);
+                }
+            });
+            return out;
         }
 
         /** Whether it has RadSec, plain TCP, DTLS or TACACS+ listeners of its own. */
         public boolean streams() {
-            return peerPorts().stream().anyMatch(p -> p >= 0);
+            return !peerPorts().isEmpty();
         }
     }
 
@@ -232,18 +268,16 @@ public final class VirtualServers {
                 throw new ConfigException(prefix + "tacacs.tls.port: no NAS entry of " + name + " uses TACACS+ over"
                         + " TLS (nas.<name>.tacacs = true and nas.<name>.virtual-server = " + name + ")");
             }
-            list.add(new VirtualServer(
-                    name,
-                    indexes.get(name),
-                    ownHost,
-                    accounting,
-                    auth,
-                    radsecPort,
-                    tcpAuth,
-                    tcpAccounting,
-                    dtlsPort,
-                    tacacsTls,
-                    tacacsPlain));
+            java.util.EnumMap<PortKind, Integer> ports = new java.util.EnumMap<>(PortKind.class);
+            ports.put(PortKind.ACCOUNTING, accounting);
+            ports.put(PortKind.AUTH, auth);
+            ports.put(PortKind.RADSEC, radsecPort);
+            ports.put(PortKind.TCP_AUTH, tcpAuth);
+            ports.put(PortKind.TCP_ACCOUNTING, tcpAccounting);
+            ports.put(PortKind.DTLS, dtlsPort);
+            ports.put(PortKind.TACACS_TLS, tacacsTls);
+            ports.put(PortKind.TACACS_PLAIN, tacacsPlain);
+            list.add(new VirtualServer(name, indexes.get(name), ownHost, ports));
         }
         java.util.Map<String, String> tokens = new java.util.LinkedHashMap<>();
         java.util.Map<String, String> holders = new java.util.HashMap<>();

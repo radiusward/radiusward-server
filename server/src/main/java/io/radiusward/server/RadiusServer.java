@@ -708,12 +708,9 @@ public final class RadiusServer implements AutoCloseable {
         }
     }
 
-    private static final java.util.List<Integer> NO_PEER_PORTS =
-            new VirtualServers.VirtualServer("", 1, "", 0, -1).peerPorts(); // as many as it has, all -1
-
     /** A virtual server's RadSec, TCP and DTLS ports, the same for one without them and one that is not there. */
-    private static java.util.List<Integer> peerPorts(VirtualServers.VirtualServer v) {
-        return v == null || v.index() == 0 ? NO_PEER_PORTS : v.peerPorts();
+    private static java.util.Map<PortKind, Integer> peerPorts(VirtualServers.VirtualServer v) {
+        return v == null || v.index() == 0 ? java.util.Map.of() : v.peerPorts(); // default's are the transports' own
     }
 
     private volatile ConfigDatabase configDatabase;
@@ -751,15 +748,15 @@ public final class RadiusServer implements AutoCloseable {
                 String[] p = port.split("/");
                 int number = Integer.parseInt(p[0]);
                 Long perMinute = switch (what) {
-                    case "accounting" ->
+                    case ACCOUNTING ->
                         perMinute(v.index() + "/accounting", virtualServerStats.accounting(v.index()), now);
-                    case "auth" -> perMinute(v.index() + "/auth", virtualServerStats.access(v.index()), now);
+                    case AUTH -> perMinute(v.index() + "/auth", virtualServerStats.access(v.index()), now);
                     default -> null; // counted with the UDP socket of their kind
                 };
                 rows.add(new ConfigDatabase.PortRow(
                         0,
                         v.name(),
-                        what,
+                        what.wireName,
                         v.host(),
                         number,
                         "listening",
@@ -941,36 +938,36 @@ public final class RadiusServer implements AutoCloseable {
             }
             if (v.radsecPort() >= 0) { // V5b; default's are in the radsec block
                 json.object("radsec")
-                        .field("port", streamPort(v, "radsec"))
-                        .field("state", streamPort(v, "radsec") > 0 ? "listening" : "failed")
+                        .field("port", port(v, PortKind.RADSEC))
+                        .field("state", port(v, PortKind.RADSEC) > 0 ? "listening" : "failed")
                         .end();
             }
             if (v.dtlsPort() >= 0) { // V5c
                 json.object("dtls")
-                        .field("port", streamPort(v, "dtls"))
-                        .field("state", streamPort(v, "dtls") > 0 ? "listening" : "failed")
+                        .field("port", port(v, PortKind.DTLS))
+                        .field("state", port(v, PortKind.DTLS) > 0 ? "listening" : "failed")
                         .end();
             }
             if (v.tacacsTlsPort() >= 0 || v.tacacsPlainPort() >= 0) { // V5d
                 json.object("tacacs");
                 if (v.tacacsTlsPort() >= 0) {
-                    json.field("tlsPort", streamPort(v.name(), "tacacs-tls"));
+                    json.field("tlsPort", port(v, PortKind.TACACS_TLS));
                 }
                 if (v.tacacsPlainPort() >= 0) {
-                    json.field("plainPort", streamPort(v.name(), "tacacs-plain"));
+                    json.field("plainPort", port(v, PortKind.TACACS_PLAIN));
                 }
                 json.field(
                                 "state",
-                                streamPort(v, "tacacs-tls") > 0 || streamPort(v, "tacacs-plain") > 0
+                                port(v, PortKind.TACACS_TLS) > 0 || port(v, PortKind.TACACS_PLAIN) > 0
                                         ? "listening"
                                         : "failed")
                         .end();
             }
             if (v.tcpAuthPort() >= 0) {
                 json.object("tcp")
-                        .field("authPort", streamPort(v.name(), "tcp-auth"))
-                        .field("accountingPort", streamPort(v, "tcp-accounting"))
-                        .field("state", streamPort(v, "tcp-auth") > 0 ? "listening" : "failed")
+                        .field("authPort", port(v, PortKind.TCP_AUTH))
+                        .field("accountingPort", port(v, PortKind.TCP_ACCOUNTING))
+                        .field("state", port(v, PortKind.TCP_AUTH) > 0 ? "listening" : "failed")
                         .end();
             }
             java.util.List<String> notExposed = notExposed(v);
@@ -1132,57 +1129,66 @@ public final class RadiusServer implements AutoCloseable {
      * port actually bound (V5b); -1 for none.
      */
     public int streamPort(String name, String listener) {
-        return streamPort(virtualServers.named(name), listener);
-    }
-
-    /** As above for virtual server {@code v} as the caller has it: never looked up again, so a reload cannot race. */
-    int streamPort(VirtualServers.VirtualServer v, String listener) {
-        if (v != null && listener.startsWith("tacacs-")) { // V5d
-            if (tacacsAgent == null) {
-                return -1;
-            }
-            awaitBound(() -> tacacsAgent.bound() || tacacsAgent.failed());
-            return tacacsAgent.localPort(v.index(), listener.equals("tacacs-tls"));
-        }
-        if (radsecAgent == null || v == null) {
-            return -1;
-        }
-        awaitBound(() -> radsecAgent.bound() || radsecAgent.failed());
-        return radsecAgent.localPort(
-                v.index(),
-                switch (listener) {
-                    case "radsec" -> 0;
-                    case "tcp-auth" -> RadsecAgent.AUTH_PORT;
-                    case "tcp-accounting" -> RadsecAgent.ACCOUNTING_PORT;
-                    case "dtls" -> -1;
-                    default -> throw new IllegalArgumentException(listener);
-                });
+        return port(virtualServers.named(name), PortKind.of(listener));
     }
 
     /**
-     * Every port virtual server {@code v} listens on, as {@code port/udp} or {@code port/tcp}, with what it is for
-     * ({@code accounting}, {@code auth}, {@code radsec}, {@code dtls}, {@code tcp-auth}, {@code tcp-accounting},
-     * {@code tacacs-tls}, {@code tacacs-plain}); {@code default}'s included.
+     * The port of {@code kind} virtual server {@code v} listens on, as the caller has it (never looked up again, so a
+     * reload cannot race); -1 for none, or one its agent could not bind.
      */
-    public java.util.Map<String, String> listening(VirtualServers.VirtualServer v) {
-        java.util.Map<String, String> ports = new java.util.LinkedHashMap<>();
-        awaitBound(() -> stats.bound());
-        put(ports, udpAgent.localPort(v.index()), "udp", "accounting"); // by index: v may be gone from the newest set
-        if (authAgent != null) {
-            awaitBound(() -> authStats.bound());
-            put(ports, authAgent.localPort(v.index()), "udp", "auth");
+    int port(VirtualServers.VirtualServer v, PortKind kind) {
+        if (v == null) {
+            return -1;
         }
-        for (String listener :
-                java.util.List.of("radsec", "dtls", "tcp-auth", "tcp-accounting", "tacacs-tls", "tacacs-plain")) {
-            put(ports, streamPort(v, listener), listener.equals("dtls") ? "udp" : "tcp", listener);
-        }
-        return ports;
+        return switch (kind) {
+            case ACCOUNTING -> {
+                awaitBound(() -> stats.bound());
+                yield udpAgent.localPort(v.index()); // by index: v may be gone from the newest set
+            }
+            case AUTH -> {
+                if (authAgent == null) {
+                    yield -1;
+                }
+                awaitBound(() -> authStats.bound());
+                yield authAgent.localPort(v.index());
+            }
+            case TACACS_TLS, TACACS_PLAIN -> { // V5d
+                if (tacacsAgent == null) {
+                    yield -1;
+                }
+                awaitBound(() -> tacacsAgent.bound() || tacacsAgent.failed());
+                yield tacacsAgent.localPort(v.index(), kind == PortKind.TACACS_TLS);
+            }
+            case RADSEC, DTLS, TCP_AUTH, TCP_ACCOUNTING -> { // V5b, V5c
+                if (radsecAgent == null) {
+                    yield -1;
+                }
+                awaitBound(() -> radsecAgent.bound() || radsecAgent.failed());
+                yield radsecAgent.localPort(
+                        v.index(),
+                        switch (kind) {
+                            case TCP_AUTH -> RadsecAgent.AUTH_PORT;
+                            case TCP_ACCOUNTING -> RadsecAgent.ACCOUNTING_PORT;
+                            case DTLS -> -1;
+                            default -> 0; // RadSec
+                        });
+            }
+        };
     }
 
-    private static void put(java.util.Map<String, String> ports, int port, String protocol, String what) {
-        if (port > 0) {
-            ports.put(port + "/" + protocol, what);
+    /**
+     * Every port virtual server {@code v} listens on, as {@code port/udp} or {@code port/tcp}, with the
+     * {@link PortKind} it is; {@code default}'s included.
+     */
+    public java.util.Map<String, PortKind> listening(VirtualServers.VirtualServer v) {
+        java.util.Map<String, PortKind> ports = new java.util.LinkedHashMap<>();
+        for (PortKind kind : PortKind.values()) {
+            int port = port(v, kind);
+            if (port > 0) {
+                ports.put(port + "/" + kind.protocol, kind);
+            }
         }
+        return ports;
     }
 
     /** The ports {@code v} listens on that {@code server.exposed.ports} leaves out (V5e); none when it is not set. */

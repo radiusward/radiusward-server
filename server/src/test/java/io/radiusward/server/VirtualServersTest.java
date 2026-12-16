@@ -276,7 +276,21 @@ class VirtualServersTest {
                 VirtualServers.from(both, "0.0.0.0", 1813, -1).named("h");
         assertThat(h)
                 .isEqualTo(new VirtualServers.VirtualServer(
-                        "h", 1, "0.0.0.0", 21813, -1, 22083, 22812, 22813, -1, -1, -1));
+                        "h",
+                        1,
+                        "0.0.0.0",
+                        Map.of(
+                                PortKind.ACCOUNTING, 21813,
+                                PortKind.RADSEC, 22083,
+                                PortKind.TCP_AUTH, 22812,
+                                PortKind.TCP_ACCOUNTING, 22813)));
+        assertThat(h.port(PortKind.AUTH)).as("authentication off: none").isEqualTo(-1);
+        assertThat(h.peerPorts())
+                .as("the restart-only ones, in kind order")
+                .containsExactly(
+                        Map.entry(PortKind.RADSEC, 22083),
+                        Map.entry(PortKind.TCP_AUTH, 22812),
+                        Map.entry(PortKind.TCP_ACCOUNTING, 22813));
         assertThat(h.streams()).isTrue();
         assertThat(VirtualServers.from(both, "0.0.0.0", 1813, -1).get(0).streams())
                 .as("default's are radsec.* and radius.tcp.*")
@@ -447,6 +461,19 @@ class VirtualServersTest {
                         "nas.r.virtual-server", "h"),
                 -1,
                 "virtual-server.h.tacacs.tls.port: no NAS entry of h uses TACACS+ over TLS");
+    }
+
+    @Test
+    void everyPortKindHasItsNamesAndOnlyTheUdpOnesMoveWithAReload() {
+        for (PortKind kind : PortKind.values()) {
+            assertThat(PortKind.of(kind.wireName)).isSameAs(kind);
+            assertThat(kind.protocol).isIn("udp", "tcp");
+        }
+        assertThat(PortKind.DTLS.protocol).isEqualTo("udp");
+        assertThat(PortKind.TCP_AUTH.key).isEqualTo("tcp.auth.port");
+        assertThat(java.util.Arrays.stream(PortKind.values()).filter(k -> !k.restartOnly()))
+                .containsExactly(PortKind.ACCOUNTING, PortKind.AUTH);
+        assertThatThrownBy(() -> PortKind.of("ftp")).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
