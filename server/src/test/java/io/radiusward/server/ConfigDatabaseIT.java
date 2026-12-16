@@ -335,10 +335,21 @@ class ConfigDatabaseIT {
                             .contains(harbour + "/udp");
 
                     // V6c: deleted; the file's are not the API's
-                    assertThat(send(client, "DELETE", base + "/default", null, null)
+                    assertThat(send(client, "DELETE", base + "/default", null, "1")
                                     .statusCode())
                             .isEqualTo(409);
                     assertThat(send(client, "DELETE", base + "/harbour", null, null)
+                                    .statusCode())
+                            .as("If-Match required, as for PUT")
+                            .isEqualTo(428);
+                    assertThat(send(client, "DELETE", base + "/harbour", null, "999")
+                                    .statusCode())
+                            .isEqualTo(412);
+                    String current = get(client, base + "/harbour")
+                            .headers()
+                            .firstValue("ETag")
+                            .orElseThrow();
+                    assertThat(send(client, "DELETE", base + "/harbour", null, current)
                                     .statusCode())
                             .isEqualTo(204);
                     assertThat(get(client, base + "/harbour").statusCode()).isEqualTo(404);

@@ -71,8 +71,16 @@ class ConfigDatabaseWritesTest {
         }
 
         @Override
-        public boolean delete(String name) {
-            return rows.remove(name) != null;
+        public long delete(String name, long expected) {
+            ConfigDatabase.Row r = rows.get(name);
+            if (r == null) {
+                return -2;
+            }
+            if (r.version() != expected) {
+                return -1;
+            }
+            rows.remove(name);
+            return 0;
         }
 
         @Override
@@ -191,10 +199,14 @@ class ConfigDatabaseWritesTest {
                     .as("unchanged by a refused write")
                     .isEqualTo(v2);
 
-            db.delete("harbour", "t");
+            assertThat(refused(() -> db.delete("harbour", v1, "t")).status)
+                    .as("a delete of a version changed since: lost updates are not")
+                    .isEqualTo(412);
+            assertThat(memory.rows).containsKey("harbour");
+            db.delete("harbour", v2, "t");
             assertThat(db.names()).isEmpty();
-            assertThat(refused(() -> db.delete("harbour", "t")).status).isEqualTo(404);
-            assertThat(refused(() -> db.delete("marina", "t")).status).isEqualTo(409);
+            assertThat(refused(() -> db.delete("harbour", v2, "t")).status).isEqualTo(404);
+            assertThat(refused(() -> db.delete("marina", 1, "t")).status).isEqualTo(409);
         }
     }
 
@@ -336,7 +348,7 @@ class ConfigDatabaseWritesTest {
         memory.rows.put("harbour", new ConfigDatabase.Row("harbour", Map.of("accounting.port", "21813"), 1));
         try (ConfigDatabase db = new ConfigDatabase(memory, Duration.ofSeconds(5), seal)) {
             db.atStart(file, Duration.ofSeconds(1), ServerMain::check);
-            ConfigDatabase.Refused inUse = refused(() -> db.delete("harbour", "t"));
+            ConfigDatabase.Refused inUse = refused(() -> db.delete("harbour", 1, "t"));
             assertThat(inUse.status).isEqualTo(409);
             assertThat(inUse.getMessage()).contains("still in use").contains("nas.hotel.virtual-server");
             assertThat(memory.rows)

@@ -251,16 +251,18 @@ final class VirtualServersApi implements HttpHandler {
                 ConfigDatabase.Written w = database.create(n, settings(body), by);
                 written(exchange, 201, n, w);
             } else if (method.equals("PUT") && one.matches()) {
-                String match = exchange.getRequestHeaders().getFirst("If-Match");
-                if (match == null || !match.replace("\"", "").trim().matches("\\d{1,18}")) {
-                    HttpJson.respond(exchange, 428, "{\"error\":\"If-Match: <version> required, as GET returned it\"}");
+                Long expected = ifMatch(exchange);
+                if (expected == null) {
                     return;
                 }
-                long expected = Long.parseLong(match.replace("\"", "").trim());
                 ConfigDatabase.Written w = database.replace(one.group(1), settings(body(exchange)), expected, by);
                 written(exchange, 200, one.group(1), w);
             } else if (method.equals("DELETE") && one.matches()) {
-                database.delete(one.group(1), by);
+                Long expected = ifMatch(exchange);
+                if (expected == null) {
+                    return;
+                }
+                database.delete(one.group(1), expected, by);
                 exchange.sendResponseHeaders(204, -1);
                 exchange.close();
             } else if (method.equals("POST")
@@ -287,6 +289,17 @@ final class VirtualServersApi implements HttpHandler {
         } catch (ConfigDatabase.Refused e) {
             refused(exchange, e);
         }
+    }
+
+    /** The version {@code If-Match} names, as {@code GET} gave it; {@code null} after answering 428 without one. */
+    private static Long ifMatch(HttpExchange exchange) throws IOException {
+        String match = exchange.getRequestHeaders().getFirst("If-Match");
+        String version = match == null ? "" : match.replace("\"", "").trim();
+        if (!version.matches("\\d{1,18}")) {
+            HttpJson.respond(exchange, 428, "{\"error\":\"If-Match: <version> required, as GET returned it\"}");
+            return null;
+        }
+        return Long.parseLong(version);
     }
 
     private static void written(HttpExchange exchange, int status, String name, ConfigDatabase.Written w)

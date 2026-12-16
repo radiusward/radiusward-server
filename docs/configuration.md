@@ -292,7 +292,7 @@ changed, never a value or a secret.
 | `POST /virtual-servers` with `{"name": "harbour-guests", "settings": {"accounting.port": 21813, "auth.port": 21812, "catch-all.address": "81.2.69.160/29"}}` | `201` with its `version` and, for a catch-all, the generated `secret`, shown this once |
 | `GET /virtual-servers/{name}` | its ports, `version` (also as `ETag`), `settings`, `catchAll` and `servers`: every RADIUS server's ports from `server_port_state`, `stale` when that server has not reported for three checks |
 | `PUT /virtual-servers/{name}` with `If-Match: <version>` and `{"settings": {...}}` | `200` with the new `version`; `412` when someone changed it since, `428` without `If-Match`; a catch-all added gets a secret, one taken away loses it |
-| `DELETE /virtual-servers/{name}` | `204`; its secret goes with it |
+| `DELETE /virtual-servers/{name}` with `If-Match: <version>` | `204`; its secret goes with it; `412` when someone changed it since, `428` without `If-Match` |
 | `POST /virtual-servers/{name}/secret/rotate` with `{"overlap": "24h"}` | a new `secret`, shown once; the previous one is accepted until `previousUntil` (at most 30 days) |
 | `POST /virtual-servers/{name}/secret/end-overlap` | only the new secret from now on |
 | `GET /virtual-servers/{name}/impact` | what deleting it stops: its NAS entries, its ports, its requests so far |
