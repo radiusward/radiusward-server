@@ -31,7 +31,7 @@ import java.util.Map;
  * admin sinks          --members ...
  * admin resync         --members ... --sink pg --position 0
  * admin activate-version --members ... --version 6
- * admin export-schema  [--type postgres]
+ * admin export-schema  [--type postgres|config]
  * admin verify-export  --jdbc-url ... [--jdbc-user u --jdbc-password p] --ack-log acks.csv --nas-id 1001 [--members ...]
  *                      | --config cluster.properties --sink stream --ack-log acks.csv --nas-id 1001 [--members ...]
  * admin verify-export  (--jdbc-url ... | --config ... --sink ...) --tacacs-ack-log acks.csv --nas-id 1001
@@ -267,8 +267,13 @@ public final class AdminMain {
 
     private static int exportSchema(Map<String, String> o, PrintStream out, PrintStream err) {
         String type = o.getOrDefault("type", "postgres");
+        if (type.equals("config")) { // the RADIUS servers' configuration database (ADR 0074, V6a)
+            out.print(io.radiusward.server.ConfigDatabaseSchema.script());
+            return EXIT_OK;
+        }
         if (!type.equals("postgres")) {
-            err.println("admin: export-schema knows the built-in sink types: postgres");
+            err.println("admin: export-schema knows the built-in sink types: postgres; and config, the RADIUS servers'"
+                    + " configuration database");
             return EXIT_USAGE;
         }
         out.print(SqlMigrations.script(PostgresSink.migrations()));
@@ -423,7 +428,7 @@ public final class AdminMain {
                        admin sinks          --members ...
                        admin resync         --members ... --sink <name> --position <log position>
                        admin activate-version --members ... --version <n>   (after every member runs a release with n)
-                       admin export-schema  [--type postgres]          (full SQL for DBAs, schema.manage=none)
+                       admin export-schema  [--type postgres|config]   (full SQL for DBAs, schema.manage=none)
                        admin verify-export  --jdbc-url <url> [--jdbc-user u --jdbc-password p] --ack-log <acks.csv>
                                             --nas-id <id> [--members ...]   (sessions in the database vs. acks/cluster)
                                             | --config <members' file> --sink <name> --ack-log ... --nas-id ...

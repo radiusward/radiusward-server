@@ -95,7 +95,9 @@ final class VirtualServersApi implements HttpHandler {
         VirtualServerStats stats = server.virtualServerStats();
         json.append("{\"name\":")
                 .append(HttpJson.quote(v.name()))
-                .append(",\"source\":\"file\",\"host\":")
+                .append(",\"source\":\"")
+                .append(server.source(v.name())) // file or database (V6a)
+                .append("\",\"host\":")
                 .append(HttpJson.quote(v.host()))
                 .append(",\"ports\":[");
         port(json, "accounting", server.accountingPort(v.name()), stats.accounting(v.index()));

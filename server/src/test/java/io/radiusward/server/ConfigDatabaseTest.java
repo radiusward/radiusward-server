@@ -1,0 +1,174 @@
+/*
+ * Copyright 2026 The radiusward Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package io.radiusward.server;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import io.radiusward.common.config.Config;
+import io.radiusward.common.config.ConfigException;
+import io.radiusward.common.management.JsonWriter;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+/** ADR 0074, V6a: rows applied as a reload, one bad row keeping only its own virtual server as it was. */
+class ConfigDatabaseTest {
+
+    private static final Config FILE = Config.of(Map.of(
+            "virtual-server.marina.accounting.port", "21823",
+            "nas.local.address", "127.0.0.1",
+            "nas.local.secret", "s",
+            "nas.hotel.address", "10.0.0.1",
+            "nas.hotel.secret", "s",
+            "nas.hotel.virtual-server", "harbour")); // a virtual server of the database
+
+    /** Rows a test sets; {@code null}: the database cannot be read. */
+    private List<ConfigDatabase.Row> rows = new ArrayList<>();
+
+    private final List<Config> reloads = new ArrayList<>();
+
+    private final ConfigDatabase.Source source = () -> {
+        if (rows == null) {
+            throw new SQLException("connection refused");
+        }
+        return List.copyOf(rows);
+    };
+
+    /** A reload that validates as a start does, and keeps what it was given. */
+    private String reload(Config c) {
+        ServerMain.check(c);
+        reloads.add(c);
+        return "ok";
+    }
+
+    private static ConfigDatabase.Row row(String name, long version, String... kv) {
+        Map<String, String> settings = new java.util.TreeMap<>();
+        for (int i = 0; i < kv.length; i += 2) {
+            settings.put(kv[i], kv[i + 1]);
+        }
+        return new ConfigDatabase.Row(name, settings, version);
+    }
+
+    private static String state(ConfigDatabase db) {
+        JsonWriter json = new JsonWriter();
+        db.writeState(json);
+        return json.finish();
+    }
+
+    @Test
+    void aStartTakesTheRowsThatValidateAndTheFileNamesAVirtualServerOfTheDatabase() {
+        rows.add(row("harbour", 1, "accounting.port", "21813"));
+        rows.add(row("marina", 2, "accounting.port", "21899"));
+        rows.add(row("pier", 3, "accounting.port", "not-a-port"));
+        ConfigDatabase db = new ConfigDatabase(source, Duration.ofSeconds(5));
+        Config start = db.atStart(FILE, Duration.ofSeconds(1), ServerMain::check);
+        assertThat(start.string("virtual-server.harbour.accounting.port")).isEqualTo("21813");
+        assertThat(start.string("virtual-server.marina.accounting.port"))
+                .as("the file's wins")
+                .isEqualTo("21823");
+        assertThat(start.has("virtual-server.pier.accounting.port"))
+                .as("a bad row is left out")
+                .isFalse();
+        assertThat(NasRegistry.from(start)
+                        .virtualServerOf(NasRegistry.from(start).clients().stream()
+                                .filter(c -> c.name().equals("hotel"))
+                                .findFirst()
+                                .orElseThrow()))
+                .as("the file's entry belongs to the database's harbour")
+                .isPositive();
+        assertThat(db.names()).containsExactly("harbour");
+        assertThat(state(db))
+                .contains("\"rows\":3,\"applied\":1")
+                .contains("\"marina\":\"virtual-server.marina: defined in the configuration file too")
+                .contains("\"pier\":\"virtual-server.pier.accounting.port");
+    }
+
+    @Test
+    void aStartWithoutTheDatabaseFailsAfterItsTimeout() {
+        rows = null;
+        ConfigDatabase db = new ConfigDatabase(source, Duration.ofSeconds(5));
+        assertThatThrownBy(() -> db.atStart(FILE, Duration.ZERO, ServerMain::check))
+                .isInstanceOf(ConfigException.class)
+                .hasMessageContaining("config.sql.url: the configuration database cannot be read within 0s")
+                .hasMessageContaining("connection refused");
+    }
+
+    @Test
+    void aChangeIsAppliedOnceAndABadOneKeepsOnlyItsOwnVirtualServerAsItWas() {
+        rows.add(row("harbour", 1, "accounting.port", "21813"));
+        ConfigDatabase db = new ConfigDatabase(source, Duration.ofSeconds(5));
+        db.atStart(FILE, Duration.ofSeconds(1), ServerMain::check);
+
+        assertThat(db.check(this::reload)).as("nothing changed").isFalse();
+        assertThat(reloads).isEmpty();
+
+        rows.set(0, row("harbour", 4, "accounting.port", "21814"));
+        rows.add(row("lounge", 5, "accounting.port", "21833"));
+        assertThat(db.check(this::reload)).isTrue();
+        assertThat(reloads).hasSize(1);
+        assertThat(reloads.getLast().string("virtual-server.harbour.accounting.port"))
+                .isEqualTo("21814");
+        assertThat(db.names()).containsExactly("harbour", "lounge");
+
+        // harbour broken, lounge moved: lounge's change goes in, harbour stays at version 4
+        rows.set(0, row("harbour", 6, "accounting.port", "not-a-port"));
+        rows.set(1, row("lounge", 7, "accounting.port", "21834"));
+        reloads.clear();
+        assertThat(db.check(this::reload)).isTrue();
+        Config now = reloads.getLast();
+        assertThat(now.string("virtual-server.harbour.accounting.port")).isEqualTo("21814");
+        assertThat(now.string("virtual-server.lounge.accounting.port")).isEqualTo("21834");
+        assertThat(state(db)).contains("\"harbour\":\"virtual-server.harbour.accounting.port");
+        assertThat(db.names()).as("harbour's version 4 stays in use").containsExactly("harbour", "lounge");
+
+        // a removed row: its virtual server goes
+        rows.remove(1);
+        reloads.clear();
+        assertThat(db.check(this::reload)).isTrue();
+        assertThat(reloads.getLast().has("virtual-server.lounge.accounting.port"))
+                .isFalse();
+        assertThat(db.names()).containsExactly("harbour");
+    }
+
+    @Test
+    void aDatabaseThatCannotBeReadKeepsEverythingAndIsReported() {
+        rows.add(row("harbour", 1, "accounting.port", "21813"));
+        ConfigDatabase db = new ConfigDatabase(source, Duration.ofSeconds(5));
+        db.atStart(FILE, Duration.ofSeconds(1), ServerMain::check);
+        rows = null;
+        assertThat(db.check(this::reload)).isFalse();
+        assertThat(db.names()).containsExactly("harbour");
+        assertThat(state(db)).contains("\"error\":\"connection refused\"");
+        rows = new ArrayList<>(List.of(row("harbour", 1, "accounting.port", "21813")));
+        assertThat(db.check(this::reload)).as("back, unchanged").isFalse();
+        assertThat(state(db)).doesNotContain("\"error\"");
+    }
+
+    @Test
+    void aFileReloadKeepsTheRowsInUse() {
+        rows.add(row("harbour", 1, "accounting.port", "21813"));
+        ConfigDatabase db = new ConfigDatabase(source, Duration.ofSeconds(5));
+        db.atStart(FILE, Duration.ofSeconds(1), ServerMain::check);
+        db.reloadFile(FILE.with(Map.of("nas.local.secret", "t")), this::reload);
+        assertThat(reloads.getLast().string("virtual-server.harbour.accounting.port"))
+                .isEqualTo("21813");
+        assertThat(reloads.getLast().string("nas.local.secret")).isEqualTo("t");
+    }
+
+    @Test
+    void aRowIsAboutTheVirtualServerItsMessageNames() {
+        assertThat(ConfigDatabase.rowOf("virtual-server.harbour.auth.port: required", java.util.Set.of("harbour")))
+                .isEqualTo("harbour");
+        assertThat(ConfigDatabase.rowOf("virtual-server.harbour-2: no", java.util.Set.of("harbour")))
+                .isNull();
+        assertThat(ConfigDatabase.rowOf("nas.x.secret: required", java.util.Set.of("harbour")))
+                .isNull();
+        assertThat(ConfigDatabase.rowOf(null, java.util.Set.of("harbour"))).isNull();
+    }
+}
