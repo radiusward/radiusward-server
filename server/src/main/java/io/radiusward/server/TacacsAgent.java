@@ -165,7 +165,7 @@ final class TacacsAgent implements Agent {
     /** TACACS+ listeners over TLS and plain, default's and every virtual server's (ADR 0074, V5d). */
     private final Listeners listeners = new Listeners();
 
-    private VirtualServers virtualServers = VirtualServers.only("0.0.0.0", 0, -1);
+    private final VirtualServers virtualServers;
     private Selector selector;
     private volatile boolean bound;
     private long now;
@@ -185,6 +185,23 @@ final class TacacsAgent implements Agent {
             TacacsAuthorizations authorizations,
             TacacsClusterLink cluster,
             int serverId) {
+        this(config, registry, clock, link, authorizations, cluster, serverId, VirtualServers.only("0.0.0.0", 0, -1));
+    }
+
+    /**
+     * As above with the virtual servers whose TACACS+ listeners it opens besides {@code default}'s, each with a
+     * connection pool of its own (ADR 0074).
+     */
+    TacacsAgent(
+            TacacsConfig config,
+            NasRegistry registry,
+            UdpAgent.NanoClock clock,
+            TacacsLink link,
+            TacacsAuthorizations authorizations,
+            TacacsClusterLink cluster,
+            int serverId,
+            VirtualServers servers) {
+        this.virtualServers = servers;
         this.authorizations = authorizations;
         this.config = config;
         this.registry = registry;
@@ -212,13 +229,10 @@ final class TacacsAgent implements Agent {
             }
         }
         this.certificateOnly = PeerSlots.certificateOnly(registry, tlsIndex);
-        this.connections = new PeerSlots<>(config.connections(), new AtomicIntegerArray(Math.max(1, names.length)));
-        this.tasks = new HandshakeTasks(config.handshakeThreads(), config.connections());
-    }
-
-    /** The virtual servers whose TACACS+ listeners it opens besides {@code default}'s; before it starts. */
-    void virtualServers(VirtualServers servers) {
-        this.virtualServers = servers;
+        this.connections = new PeerSlots<>(
+                PeerSlots.sizes(config.connections(), servers, ConnectionPool.TACACS),
+                new AtomicIntegerArray(Math.max(1, names.length)));
+        this.tasks = new HandshakeTasks(config.handshakeThreads(), connections.capacity());
     }
 
     @Override
@@ -286,6 +300,11 @@ final class TacacsAgent implements Agent {
         } catch (IOException e) {
             throw new IllegalStateException("cannot bind TACACS+ socket " + where, e);
         }
+    }
+
+    /** The connection slots, a range per virtual server (ADR 0074). */
+    PeerSlots<TacacsConnection> connections() {
+        return connections;
     }
 
     /** The TLS ({@code true}) or plain port virtual server {@code virtualServer} listens on; -1 for none. */
@@ -411,7 +430,7 @@ final class TacacsAgent implements Agent {
                     continue;
                 }
             }
-            int slot = connections.free();
+            int slot = connections.free(listener.virtualServer()); // its virtual server's own pool
             if (slot < 0) {
                 counts.increment(Counter.CONNECTIONS_REFUSED);
                 channel.close();

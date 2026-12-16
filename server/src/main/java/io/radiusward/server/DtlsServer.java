@@ -79,7 +79,7 @@ final class DtlsServer {
     private Listeners listeners = new Listeners();
 
     private final List<Socket> sockets = new java.util.ArrayList<>();
-    private VirtualServers virtualServers = VirtualServers.only("0.0.0.0", 0, -1);
+    private final VirtualServers virtualServers;
     private ByteBuffer datagramIn;
     private ByteBuffer datagramOut;
     private long now;
@@ -88,6 +88,8 @@ final class DtlsServer {
      * @param dtlsIndex the index in {@link RadsecLink#clients} of each NAS entry allowed over DTLS, by name
      * @param connectedNas established peers per NAS index, shared with the TCP connections (CoA goes to any)
      * @param routeOffset the first route slot of the associations: the number of TCP connection slots
+     * @param servers the virtual servers whose DTLS sockets it binds besides {@code default}'s, each with a pool of
+     *     associations of its own (ADR 0074)
      */
     DtlsServer(
             RadsecConfig config,
@@ -96,7 +98,9 @@ final class DtlsServer {
             Map<String, Integer> dtlsIndex,
             AtomicIntegerArray connectedNas,
             int routeOffset,
-            HandshakeTasks tasks) {
+            HandshakeTasks tasks,
+            VirtualServers servers) {
+        this.virtualServers = servers;
         this.config = config;
         this.tasks = tasks;
         this.registry = registry;
@@ -104,7 +108,8 @@ final class DtlsServer {
         this.dtlsIndex = Map.copyOf(dtlsIndex);
         this.routeOffset = routeOffset;
         this.certificateOnly = PeerSlots.certificateOnly(registry, config.dtls().clients());
-        this.associations = new PeerSlots<>(config.dtls().associations(), connectedNas);
+        this.associations = new PeerSlots<>(
+                PeerSlots.sizes(config.dtls().associations(), servers, ConnectionPool.DTLS), connectedNas);
     }
 
     /** One DTLS association: a NAS address and port, its engine, and the plaintext of the record being read. */
@@ -187,8 +192,8 @@ final class DtlsServer {
     }
 
     /** The virtual servers whose DTLS sockets it opens besides {@code default}'s; before {@link #open}. */
-    void virtualServers(VirtualServers servers) {
-        this.virtualServers = servers;
+    PeerSlots<Association> associations() {
+        return associations;
     }
 
     /** Binds the UDP sockets, {@code default}'s and every virtual server's, and registers them with the selector. */
@@ -326,7 +331,7 @@ final class DtlsServer {
             counts.increment(Counter.NAS_REFUSED); // no state for strangers
             return null;
         }
-        int index = associations.free();
+        int index = associations.free(socket.virtualServer); // its virtual server's own pool
         if (index < 0) {
             counts.increment(Counter.CONNECTIONS_REFUSED);
             return null;

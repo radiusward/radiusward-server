@@ -165,7 +165,7 @@ class VirtualServerStreamsIT {
             Map<String, String> moved = new HashMap<>(settings);
             moved.put("virtual-server.harbour.tcp.auth.port", Integer.toString(io.radiusward.testing.Ports.freePort()));
             assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(moved))))
-                    .hasMessageContaining("DTLS and TACACS+ ports change with a restart");
+                    .hasMessageContaining("DTLS and TACACS+ ports and their connection pools change with a restart");
             assertThat(tcp(harbourTcp, "guest-1", "lounge-pass", HOTEL))
                     .as("nothing reloaded")
                     .isEqualTo(RadiusCode.ACCESS_ACCEPT);
@@ -315,7 +315,7 @@ class VirtualServerStreamsIT {
             Map<String, String> moved = new HashMap<>(settings);
             moved.put("virtual-server.harbour.dtls.port", Integer.toString(io.radiusward.testing.Ports.freePort()));
             assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(moved))))
-                    .hasMessageContaining("DTLS and TACACS+ ports change with a restart");
+                    .hasMessageContaining("DTLS and TACACS+ ports and their connection pools change with a restart");
         }
     }
 
@@ -387,7 +387,7 @@ class VirtualServerStreamsIT {
                     "virtual-server.harbour.tacacs.plain.port",
                     Integer.toString(io.radiusward.testing.Ports.freePort()));
             assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(moved))))
-                    .hasMessageContaining("DTLS and TACACS+ ports change with a restart");
+                    .hasMessageContaining("DTLS and TACACS+ ports and their connection pools change with a restart");
         }
     }
 

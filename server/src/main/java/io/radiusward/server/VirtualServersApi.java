@@ -434,6 +434,26 @@ final class VirtualServersApi implements HttpHandler {
         }
         RadiusServer.Authentication auth = server.authentication(v.index());
         json.append(']');
+        boolean noPools = true;
+        for (ConnectionPool p : ConnectionPool.values()) { // its own connection pools (ADR 0074)
+            RadiusServer.Pool pool = server.pool(v, p);
+            if (pool != null) {
+                json.append(noPools ? ",\"pools\":[" : ",")
+                        .append("{\"pool\":\"")
+                        .append(p.wireName)
+                        .append("\",\"size\":")
+                        .append(pool.size())
+                        .append(",\"open\":")
+                        .append(pool.open())
+                        .append(",\"refused\":")
+                        .append(pool.refused())
+                        .append('}');
+                noPools = false;
+            }
+        }
+        if (!noPools) {
+            json.append(']');
+        }
         java.util.List<String> notExposed = server.notExposed(v); // V5e: listening, missing from the Service
         if (!notExposed.isEmpty()) {
             json.append(",\"notExposed\":[");

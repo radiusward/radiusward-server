@@ -165,6 +165,23 @@ groups:
           summary: "RADIUS server {{ $labels.server }} refuses TACACS+ connections ({{ $labels.result }})"
           description: "connections_refused: raise tacacs.connections; device_limit: a device opens more than tacacs.connections.per.device (single-connection mode on the device helps); handshake_pool_full: raise tacacs.handshake.threads."
 
+      # connection pools of each virtual server (ADR 0074)
+      - alert: RadiuswardConnectionPoolNearlyFull
+        expr: max by (server, virtual_server, pool) (radiusward_server_virtual_server_connections / radiusward_server_virtual_server_connection_slots) > 0.9
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Virtual server {{ $labels.virtual_server }}'s {{ $labels.pool }} pool on RADIUS server {{ $labels.server }} is over 90 % used"
+          description: "Its next connections will be refused once it is full; the other virtual servers are not affected. Raise virtual-server.<name>.radsec.connections, .dtls.associations or .tacacs.connections (default's: radsec.connections, radsec.dtls.associations, tacacs.connections) and restart, or look for a NAS or a flood opening connections it does not need."
+
+      - alert: RadiuswardConnectionPoolRefusing
+        expr: sum by (server, virtual_server, pool) (rate(radiusward_server_virtual_server_connections_refused_total[5m])) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "RADIUS server {{ $labels.server }} refuses {{ $labels.pool }} connections of virtual server {{ $labels.virtual_server }}: its pool is full"
+          description: "Connections to this virtual server's ports are closed right after accepting (DTLS: ClientHellos dropped); the other virtual servers connect as before. Raise its pool and restart, or find the NAS or flood holding the slots."
+
       # cluster backup (ADR 0065)
       - alert: RadiuswardBackupNotBackingUp
         expr: max(radiusward_backup_state{state="backing_up"}) == 0

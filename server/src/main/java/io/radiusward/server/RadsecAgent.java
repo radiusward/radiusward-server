@@ -97,7 +97,7 @@ final class RadsecAgent implements Agent {
     /** RadSec, plain TCP and DTLS listeners, default's and every virtual server's (ADR 0074, V5b, V5c). */
     private final Listeners listeners = new Listeners();
 
-    private VirtualServers virtualServers = VirtualServers.only("0.0.0.0", 0, -1);
+    private final VirtualServers virtualServers;
     private final RadsecPeers peers;
     private final DtlsServer dtls; // null without DTLS
     private Selector selector;
@@ -119,7 +119,34 @@ final class RadsecAgent implements Agent {
             Map<String, Integer> tcpIndex,
             boolean auth,
             UdpAgent.NanoClock clock) {
+        this(
+                config,
+                registry,
+                link,
+                clientIndex,
+                dtlsIndex,
+                tcpIndex,
+                auth,
+                clock,
+                VirtualServers.only("0.0.0.0", 0, -1));
+    }
+
+    /**
+     * As above with the virtual servers whose RadSec, TCP and DTLS listeners it opens besides {@code default}'s, each
+     * with connection pools of its own (ADR 0074).
+     */
+    RadsecAgent(
+            RadsecConfig config,
+            NasRegistry registry,
+            RadsecLink link,
+            Map<String, Integer> clientIndex,
+            Map<String, Integer> dtlsIndex,
+            Map<String, Integer> tcpIndex,
+            boolean auth,
+            UdpAgent.NanoClock clock,
+            VirtualServers servers) {
         this.config = config;
+        this.virtualServers = servers;
         this.registry = registry;
         this.link = link;
         this.clientIndex = Map.copyOf(clientIndex);
@@ -128,21 +155,19 @@ final class RadsecAgent implements Agent {
         this.clock = clock;
         this.certificateOnly = PeerSlots.certificateOnly(registry, config.clients());
         var connectedNas = new java.util.concurrent.atomic.AtomicIntegerArray(Math.max(1, link.clients.length));
-        this.connections = new PeerSlots<>(config.connections(), connectedNas);
+        this.connections =
+                new PeerSlots<>(PeerSlots.sizes(config.connections(), servers, ConnectionPool.STREAMS), connectedNas);
         this.peers = new RadsecPeers(registry, link, auth);
-        this.tasks = new HandshakeTasks(
-                config.handshakeThreads(), config.connections() + config.dtls().associations());
+        int associations = config.dtls().enabled()
+                ? PeerSlots.sizes(config.dtls().associations(), servers, ConnectionPool.DTLS).values().stream()
+                        .mapToInt(Integer::intValue)
+                        .sum()
+                : 0;
+        this.tasks = new HandshakeTasks(config.handshakeThreads(), connections.capacity() + associations);
         this.dtls = config.dtls().enabled()
-                ? new DtlsServer(config, registry, peers, dtlsIndex, connectedNas, config.connections(), tasks)
+                ? new DtlsServer(
+                        config, registry, peers, dtlsIndex, connectedNas, connections.capacity(), tasks, servers)
                 : null;
-    }
-
-    /** The virtual servers whose RadSec and TCP listeners it opens besides {@code default}'s; before it starts. */
-    void virtualServers(VirtualServers servers) {
-        this.virtualServers = servers;
-        if (dtls != null) {
-            dtls.virtualServers(servers); // their DTLS sockets (V5c)
-        }
     }
 
     @Override
@@ -219,6 +244,16 @@ final class RadsecAgent implements Agent {
         } catch (IOException e) {
             throw new IllegalStateException("cannot bind RadSec socket " + where, e);
         }
+    }
+
+    /** The RadSec and plain TCP connection slots, a range per virtual server (ADR 0074). */
+    PeerSlots<StreamConnection> connections() {
+        return connections;
+    }
+
+    /** The DTLS association slots, a range per virtual server; {@code null} without DTLS. */
+    PeerSlots<DtlsServer.Association> associations() {
+        return dtls == null ? null : dtls.associations();
     }
 
     /** {@code default}'s RadSec port as bound (useful when configured as 0); -1 without it. */
@@ -370,7 +405,7 @@ final class RadsecAgent implements Agent {
     private void accept(Listeners.Listener listener) throws IOException {
         SocketChannel channel;
         while ((channel = ((ServerSocketChannel) listener.channel()).accept()) != null) {
-            int index = connections.free();
+            int index = connections.free(listener.virtualServer()); // its virtual server's own pool
             if (index < 0) {
                 increment(Counter.CONNECTIONS_REFUSED);
                 channel.close();
@@ -410,7 +445,7 @@ final class RadsecAgent implements Agent {
             InetSocketAddress remote = (InetSocketAddress) channel.getRemoteAddress();
             NasClient nas = registry.lookup(listener.virtualServer(), remote.getAddress()); // its listener's only
             Integer nasIndex = nas == null ? null : tcpIndex.get(nas.name());
-            int index = connections.free();
+            int index = nasIndex == null ? -1 : connections.free(listener.virtualServer()); // its own pool
             if (nasIndex == null || index < 0) {
                 tcpCounts.increment(nasIndex == null ? Counter.NAS_REFUSED : Counter.CONNECTIONS_REFUSED);
                 channel.close();

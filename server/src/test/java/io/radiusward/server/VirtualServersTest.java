@@ -645,4 +645,63 @@ class VirtualServersTest {
                         .any())
                 .isFalse();
     }
+
+    /** ADR 0074: connection pools of its own for each pool its listeners take slots of, 256 when not set. */
+    @Test
+    void aVirtualServerHasAPoolOfItsOwnForEachKindOfListener() {
+        VirtualServers v = VirtualServers.from(
+                config(
+                        "radsec.enabled", "true",
+                        "radsec.dtls.enabled", "true",
+                        "virtual-server.harbour.accounting.port", "21813",
+                        "virtual-server.harbour.radsec.port", "22083",
+                        "virtual-server.harbour.dtls.port", "22084",
+                        "virtual-server.harbour.dtls.associations", "16",
+                        "virtual-server.marina.accounting.port", "21814"),
+                "0.0.0.0",
+                1813,
+                -1);
+        assertThat(v.named("harbour").pools())
+                .containsExactly(Map.entry(ConnectionPool.STREAMS, 256), Map.entry(ConnectionPool.DTLS, 16));
+        assertThat(v.named("harbour").pool(ConnectionPool.TACACS)).isZero();
+        assertThat(v.named("marina").pools()).as("UDP only: no pools").isEmpty();
+        assertThat(v.named("default").pools())
+                .as("default's are the transports' own keys")
+                .isEmpty();
+        assertThat(v.named("harbour"))
+                .as("compared with its pools: a reload that resizes one is told apart")
+                .isNotEqualTo(new VirtualServers.VirtualServer(
+                        "harbour", 1, "0.0.0.0", v.named("harbour").ports()));
+    }
+
+    @Test
+    void poolSizesAreChecked() {
+        refused(
+                config(
+                        "virtual-server.harbour.accounting.port", "21813",
+                        "virtual-server.harbour.dtls.associations", "16"),
+                -1,
+                "virtual-server.harbour.dtls.associations: no listener of its own uses this pool (dtls.port)");
+        refused(
+                config(
+                        "radsec.enabled", "true",
+                        "virtual-server.harbour.accounting.port", "21813",
+                        "virtual-server.harbour.radsec.port", "22083",
+                        "virtual-server.harbour.radsec.connections", "0"),
+                -1,
+                "virtual-server.harbour.radsec.connections");
+        refused(
+                config(
+                        "tacacs.enabled", "true",
+                        "tacacs.connections", "65000",
+                        "nas.hotel.address", "127.0.0.1",
+                        "nas.hotel.secret", "hotel-secret",
+                        "nas.hotel.tacacs.key", "harbour-key",
+                        "nas.hotel.virtual-server", "harbour",
+                        "virtual-server.harbour.accounting.port", "21813",
+                        "virtual-server.harbour.tacacs.plain.port", "2049",
+                        "virtual-server.harbour.tacacs.connections", "1000"),
+                -1,
+                "66000 TACACS+ connections, more than 65535");
+    }
 }
