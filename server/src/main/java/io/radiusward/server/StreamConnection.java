@@ -26,8 +26,9 @@ final class StreamConnection extends StreamPeer {
 
     final int index;
     final int generation;
-    /** Plain TCP (no engine): {@link RadsecAgent#AUTH_PORT} or {@link RadsecAgent#ACCOUNTING_PORT}; 0 for TLS. */
-    final int port;
+    /** What its listener was: {@link PortKind#RADSEC} for TLS, {@link PortKind#TCP_AUTH} or
+     * {@link PortKind#TCP_ACCOUNTING} for plain TCP, whose connections carry that kind of request only. */
+    final PortKind port;
     /** The agent's counters this connection counts in: RadSec's, or plain TCP's. */
     final EnumCounters<RadsecAgent.Counter> counters;
 
@@ -56,7 +57,7 @@ final class StreamConnection extends StreamPeer {
             SocketChannel channel,
             SSLEngine engine,
             long now,
-            int port,
+            PortKind port,
             EnumCounters<RadsecAgent.Counter> counters,
             RadsecPeers peers,
             Handshakes handshakes,
@@ -142,11 +143,11 @@ final class StreamConnection extends StreamPeer {
                     break;
                 }
                 int code = in.get(at) & 0xFF;
-                if ((port == RadsecAgent.AUTH_PORT && code == RadiusCode.ACCOUNTING_REQUEST)
-                        || (port == RadsecAgent.ACCOUNTING_PORT && code == RadiusCode.ACCESS_REQUEST)) {
+                if ((port == PortKind.TCP_AUTH && code == RadiusCode.ACCOUNTING_REQUEST)
+                        || (port == PortKind.TCP_ACCOUNTING && code == RadiusCode.ACCESS_REQUEST)) {
                     counters.increment(RadsecAgent.Counter.NOT_HANDLED); // the other port's kind
                 } else if (!peers.forward(
-                        route(), nas, appView, code, at, length, counters, port == RadsecAgent.ACCOUNTING_PORT)) {
+                        route(), nas, appView, code, at, length, counters, port == PortKind.TCP_ACCOUNTING)) {
                     paused = true; // keep it: offered again by resumeDispatch, the socket unread meanwhile
                     counters.increment(RadsecAgent.Counter.PAUSED);
                     break;

@@ -103,12 +103,29 @@ final class PeerSlots<P> {
         return nas >= 0 && nas < connectedNas.length() && connectedNas.get(nas) > 0;
     }
 
-    /** The entries identified by certificate alone that this transport allows, by name, for {@link RadsecPeers#nasOf}. */
-    static List<NasClient> certificateOnly(NasRegistry registry, Map<String, ?> allowed) {
-        return registry.clients().stream()
+    /**
+     * The entries identified by certificate alone that a transport allows, by the virtual server whose listener a peer
+     * reaches (ADR 0074): a peer is matched against its listener's only. Read at start, as these entries change with a
+     * restart only.
+     */
+    record CertificateOnly(Map<Integer, List<NasClient>> byVirtualServer) {
+
+        /** Virtual server {@code virtualServer}'s, in name order; empty for none. */
+        List<NasClient> of(int virtualServer) {
+            return byVirtualServer.getOrDefault(virtualServer, List.of());
+        }
+    }
+
+    /** The certificate-only entries this transport allows ({@code allowed}, by name), split by virtual server. */
+    static CertificateOnly certificateOnly(NasRegistry registry, Map<String, ?> allowed) {
+        Map<Integer, List<NasClient>> by = new java.util.TreeMap<>();
+        registry.clients().stream()
                 .filter(NasClient::certificateOnly)
                 .filter(n -> allowed.containsKey(n.name()))
                 .sorted(Comparator.comparing(NasClient::name))
-                .toList();
+                .forEach(n -> by.computeIfAbsent(registry.virtualServerOf(n), k -> new java.util.ArrayList<>())
+                        .add(n));
+        by.replaceAll((k, list) -> List.copyOf(list));
+        return new CertificateOnly(java.util.Collections.unmodifiableMap(by));
     }
 }

@@ -14,7 +14,6 @@ import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
-import java.util.List;
 import java.util.Map;
 import javax.net.ssl.SSLEngine;
 import org.agrona.DirectBuffer;
@@ -85,7 +84,7 @@ final class RadsecAgent implements Agent {
     private final Map<String, Integer> tcpIndex;
     private final boolean auth;
     private final UdpAgent.NanoClock clock;
-    private final List<NasClient> certificateOnly;
+    private final PeerSlots.CertificateOnly certificateOnly;
     private final PeerSlots<StreamConnection> connections;
     private final EnumCounters<Counter> counts = new EnumCounters<>(Counter.class);
     private final EnumCounters<Counter> tcpCounts = new EnumCounters<>(Counter.class);
@@ -95,17 +94,8 @@ final class RadsecAgent implements Agent {
     private final StreamConnection.Handshakes handshakes = this::established;
     private final ByteBuffer reply = ByteBuffer.allocate(RadiusPacket.MAX_LENGTH);
 
-    /**
-     * A listener: RadSec ({@code kind} 0) or plain TCP ({@link #AUTH_PORT}, {@link #ACCOUNTING_PORT}) of a virtual
-     * server, attached to its key.
-     */
-    private record Listener(int virtualServer, int kind, ServerSocketChannel channel) {}
-
-    private ServerSocketChannel server;
-    private ServerSocketChannel tcpAuth;
-    private ServerSocketChannel tcpAccounting;
-    /** The listeners of virtual servers other than {@code default} (ADR 0074, V5b), opened at start. */
-    private final List<Listener> others = new java.util.ArrayList<>();
+    /** RadSec, plain TCP and DTLS listeners, default's and every virtual server's (ADR 0074, V5b, V5c). */
+    private final Listeners listeners = new Listeners();
 
     private VirtualServers virtualServers = VirtualServers.only("0.0.0.0", 0, -1);
     private final RadsecPeers peers;
@@ -147,33 +137,12 @@ final class RadsecAgent implements Agent {
                 : null;
     }
 
-    /** One TLS connection; its buffers are the engine's sizes, the plaintext one holds a packet more. */
-    static final int AUTH_PORT = 1;
-
-    static final int ACCOUNTING_PORT = 2;
-
     /** The virtual servers whose RadSec and TCP listeners it opens besides {@code default}'s; before it starts. */
     void virtualServers(VirtualServers servers) {
         this.virtualServers = servers;
         if (dtls != null) {
             dtls.virtualServers(servers); // their DTLS sockets (V5c)
         }
-    }
-
-    private ServerSocketChannel listen(String host, int port, int virtualServer, int kind) throws IOException {
-        ServerSocketChannel channel = ServerSocketChannel.open();
-        try {
-            channel.bind(new InetSocketAddress(host, port), 128);
-            channel.configureBlocking(false);
-            channel.register(selector, SelectionKey.OP_ACCEPT, new Listener(virtualServer, kind, channel));
-        } catch (IOException | RuntimeException e) {
-            channel.close();
-            throw e;
-        }
-        if (virtualServer > 0) {
-            others.add(new Listener(virtualServer, kind, channel));
-        }
-        return channel;
     }
 
     @Override
@@ -198,22 +167,27 @@ final class RadsecAgent implements Agent {
         try {
             selector = Selector.open();
             if (config.tcp()) {
-                server = listen(config.host(), config.port(), 0, 0);
-                LOG.info("listening for RadSec on {}", server.getLocalAddress());
+                LOG.info(
+                        "listening for RadSec on {}",
+                        listeners
+                                .tcp(selector, config.host(), config.port(), 0, PortKind.RADSEC)
+                                .getLocalAddress());
             }
             if (config.plain().enabled()) {
                 where = config.host() + ":" + config.plain().authPort() + "/tcp";
-                tcpAuth = listen(config.host(), config.plain().authPort(), 0, AUTH_PORT);
+                ServerSocketChannel auth =
+                        listeners.tcp(selector, config.host(), config.plain().authPort(), 0, PortKind.TCP_AUTH);
                 where = config.host() + ":" + config.plain().accountingPort() + "/tcp";
-                tcpAccounting = listen(config.host(), config.plain().accountingPort(), 0, ACCOUNTING_PORT);
+                ServerSocketChannel accounting = listeners.tcp(
+                        selector, config.host(), config.plain().accountingPort(), 0, PortKind.TCP_ACCOUNTING);
                 LOG.info(
                         "listening for RADIUS over TCP on {} (authentication) and {} (accounting)",
-                        tcpAuth.getLocalAddress(),
-                        tcpAccounting.getLocalAddress());
+                        auth.getLocalAddress(),
+                        accounting.getLocalAddress());
             }
             if (dtls != null) {
                 where = config.host() + ":" + config.dtls().port() + "/udp";
-                dtls.open(selector);
+                dtls.open(selector, listeners);
             }
             for (VirtualServers.VirtualServer v : virtualServers.all()) {
                 String prefix = "virtual-server." + v.name() + ".";
@@ -222,13 +196,17 @@ final class RadsecAgent implements Agent {
                     LOG.info(
                             "listening for RadSec of virtual server {} on {}",
                             v.name(),
-                            listen(v.host(), v.radsecPort(), v.index(), 0).getLocalAddress());
+                            listeners
+                                    .tcp(selector, v.host(), v.radsecPort(), v.index(), PortKind.RADSEC)
+                                    .getLocalAddress());
                 }
                 if (v.index() > 0 && v.tcpAuthPort() >= 0) {
                     where = v.host() + ":" + v.tcpAuthPort() + "/tcp (" + prefix + "tcp.auth.port)";
-                    ServerSocketChannel a = listen(v.host(), v.tcpAuthPort(), v.index(), AUTH_PORT);
+                    ServerSocketChannel a =
+                            listeners.tcp(selector, v.host(), v.tcpAuthPort(), v.index(), PortKind.TCP_AUTH);
                     where = v.host() + ":" + v.tcpAccountingPort() + "/tcp (" + prefix + "tcp.accounting.port)";
-                    ServerSocketChannel b = listen(v.host(), v.tcpAccountingPort(), v.index(), ACCOUNTING_PORT);
+                    ServerSocketChannel b = listeners.tcp(
+                            selector, v.host(), v.tcpAccountingPort(), v.index(), PortKind.TCP_ACCOUNTING);
                     LOG.info(
                             "listening for RADIUS over TCP of virtual server {} on {} (authentication) and {}"
                                     + " (accounting)",
@@ -243,56 +221,24 @@ final class RadsecAgent implements Agent {
         }
     }
 
-    /** Port actually bound (useful when configured as 0); -1 without the TCP listener. */
+    /** {@code default}'s RadSec port as bound (useful when configured as 0); -1 without it. */
     int localPort() {
-        try {
-            return server == null ? -1 : ((InetSocketAddress) server.getLocalAddress()).getPort();
-        } catch (IOException e) {
-            return -1;
-        }
+        return listeners.localPort(0, PortKind.RADSEC);
     }
 
-    /** The plain TCP authentication ({@code true}) or accounting port actually bound; -1 without plain TCP. */
+    /** {@code default}'s plain TCP authentication ({@code true}) or accounting port as bound; -1 without plain TCP. */
     int localTcpPort(boolean authentication) {
-        ServerSocketChannel s = authentication ? tcpAuth : tcpAccounting;
-        try {
-            return s == null ? -1 : ((InetSocketAddress) s.getLocalAddress()).getPort();
-        } catch (IOException e) {
-            return -1;
-        }
+        return listeners.localPort(0, authentication ? PortKind.TCP_AUTH : PortKind.TCP_ACCOUNTING);
     }
 
-    /**
-     * The RadSec ({@code kind} 0) or plain TCP ({@link #AUTH_PORT}, {@link #ACCOUNTING_PORT}) port virtual server
-     * {@code virtualServer} listens on; -1 for none.
-     */
-    int localPort(int virtualServer, int kind) {
-        if (kind < 0) {
-            return virtualServer == 0 ? localDtlsPort() : localDtlsPort(virtualServer);
-        }
-        if (virtualServer == 0) {
-            return kind == 0 ? localPort() : localTcpPort(kind == AUTH_PORT);
-        }
-        for (Listener l : others) {
-            if (l.virtualServer() == virtualServer && l.kind() == kind) {
-                try {
-                    return ((InetSocketAddress) l.channel().getLocalAddress()).getPort();
-                } catch (IOException e) {
-                    return -1;
-                }
-            }
-        }
-        return -1;
+    /** The port of {@code kind} (RadSec, plain TCP, DTLS) virtual server {@code virtualServer} listens on; -1 for none. */
+    int localPort(int virtualServer, PortKind kind) {
+        return listeners.localPort(virtualServer, kind);
     }
 
-    /** The DTLS port of virtual server {@code virtualServer} actually bound; -1 for none (V5c). */
-    int localDtlsPort(int virtualServer) {
-        return dtls == null ? -1 : dtls.localPort(virtualServer);
-    }
-
-    /** DTLS port actually bound; -1 without DTLS. */
+    /** {@code default}'s DTLS port as bound; -1 without DTLS. */
     int localDtlsPort() {
-        return dtls == null ? -1 : dtls.localPort();
+        return listeners.localPort(0, PortKind.DTLS);
     }
 
     @Override
@@ -320,8 +266,8 @@ final class RadsecAgent implements Agent {
             return;
         }
         try {
-            if (key.isAcceptable() && key.attachment() instanceof Listener l) {
-                if (l.kind() == 0) {
+            if (key.isAcceptable() && key.attachment() instanceof Listeners.Listener l) {
+                if (l.kind() == PortKind.RADSEC) {
                     accept(l);
                 } else {
                     acceptPlain(l);
@@ -421,9 +367,9 @@ final class RadsecAgent implements Agent {
         return tasks.running();
     }
 
-    private void accept(Listener listener) throws IOException {
+    private void accept(Listeners.Listener listener) throws IOException {
         SocketChannel channel;
-        while ((channel = listener.channel().accept()) != null) {
+        while ((channel = ((ServerSocketChannel) listener.channel()).accept()) != null) {
             int index = connections.free();
             if (index < 0) {
                 increment(Counter.CONNECTIONS_REFUSED);
@@ -438,7 +384,16 @@ final class RadsecAgent implements Agent {
             engine.setNeedClientAuth(true);
             engine.setEnabledProtocols(config.versions().toArray(String[]::new));
             StreamConnection c = new StreamConnection(
-                    index, connections.generation(index), channel, engine, now, 0, counts, peers, handshakes, tasks);
+                    index,
+                    connections.generation(index),
+                    channel,
+                    engine,
+                    now,
+                    PortKind.RADSEC,
+                    counts,
+                    peers,
+                    handshakes,
+                    tasks);
             c.virtualServer = listener.virtualServer();
             engine.beginHandshake();
             c.key = channel.register(selector, SelectionKey.OP_READ, c);
@@ -448,10 +403,10 @@ final class RadsecAgent implements Agent {
     }
 
     /** A plain TCP connection: bound to the NAS entry of its address at once, which must allow TCP. */
-    private void acceptPlain(Listener listener) throws IOException {
-        int port = listener.kind();
+    private void acceptPlain(Listeners.Listener listener) throws IOException {
+        PortKind port = listener.kind(); // TCP_AUTH or TCP_ACCOUNTING: which requests its connections may carry
         SocketChannel channel;
-        while ((channel = listener.channel().accept()) != null) {
+        while ((channel = ((ServerSocketChannel) listener.channel()).accept()) != null) {
             InetSocketAddress remote = (InetSocketAddress) channel.getRemoteAddress();
             NasClient nas = registry.lookup(listener.virtualServer(), remote.getAddress()); // its listener's only
             Integer nasIndex = nas == null ? null : tcpIndex.get(nas.name());
@@ -486,7 +441,14 @@ final class RadsecAgent implements Agent {
     /** The handshake is done: the connection belongs to the NAS entry of its address, if that allows RadSec. */
     private void established(StreamConnection c) throws IOException {
         c.nas = peers.nasOf(
-                c.virtualServer, c.engine, c.remote, config.clients(), clientIndex, certificateOnly, "RadSec", counts);
+                c.virtualServer,
+                c.engine,
+                c.remote,
+                config.clients(),
+                clientIndex,
+                certificateOnly.of(c.virtualServer),
+                "RadSec",
+                counts);
         connections.established(c.nas);
         if (c.engine.getSession().getCreationTime() < c.acceptedAt) {
             increment(Counter.HANDSHAKES_RESUMED); // a session from an earlier connection
@@ -620,7 +582,7 @@ final class RadsecAgent implements Agent {
         counts.write(w, radiusServer);
         w.gauge("radiusward_server_radsec_connections", "Open RadSec connections")
                 .sample(connections.open(), "server", radiusServer);
-        if (tcpAuth != null) {
+        if (listeners.any(PortKind.TCP_AUTH)) {
             w.counter("radiusward_server_tcp_total", "Plain TCP connections and packets by what happened to them");
             tcpCounts.write(w, radiusServer);
         }
@@ -648,13 +610,7 @@ final class RadsecAgent implements Agent {
                 close(c);
             }
         }
-        // each on its own: after a start that failed midway some are null, and one failing must not keep the rest open
-        quietly(server);
-        quietly(tcpAuth);
-        quietly(tcpAccounting);
-        for (Listener l : others) {
-            quietly(l.channel());
-        }
+        listeners.closeAll(); // each on its own: after a start that failed midway, whatever was opened
         if (dtls != null) {
             try {
                 dtls.close();
@@ -672,7 +628,7 @@ final class RadsecAgent implements Agent {
         try {
             c.close();
         } catch (IOException | RuntimeException e) {
-            LOG.warn("closing a RadSec socket: {}", e.toString());
+            LOG.warn("closing the RadSec selector: {}", e.toString());
         }
     }
 

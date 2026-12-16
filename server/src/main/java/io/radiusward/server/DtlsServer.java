@@ -40,7 +40,7 @@ final class DtlsServer {
     private final NasRegistry registry;
     private final RadsecPeers peers;
     private final Map<String, Integer> dtlsIndex;
-    private final List<NasClient> certificateOnly;
+    private final PeerSlots.CertificateOnly certificateOnly;
     private final int routeOffset;
     private final PeerSlots<Association> associations;
     private final HandshakeTasks tasks;
@@ -74,6 +74,9 @@ final class DtlsServer {
             }
         }
     }
+
+    /** The agent's listeners, which the sockets join to be found by virtual server and closed. */
+    private Listeners listeners = new Listeners();
 
     private final List<Socket> sockets = new java.util.ArrayList<>();
     private VirtualServers virtualServers = VirtualServers.only("0.0.0.0", 0, -1);
@@ -189,7 +192,8 @@ final class DtlsServer {
     }
 
     /** Binds the UDP sockets, {@code default}'s and every virtual server's, and registers them with the selector. */
-    void open(Selector selector) throws IOException {
+    void open(Selector selector, Listeners listeners) throws IOException {
+        this.listeners = listeners;
         datagramIn = ByteBuffer.allocate(1 << 16);
         datagramOut = ByteBuffer.allocate(1 << 16);
         bind(selector, 0, VirtualServers.DEFAULT, config.host(), config.dtls().port());
@@ -221,28 +225,14 @@ final class DtlsServer {
             channel.bind(new InetSocketAddress(host, port));
             channel.configureBlocking(false);
             Socket socket = new Socket(virtualServer, name, channel);
-            socket.byCertificate = certificateOnly.stream().anyMatch(c -> registry.virtualServerOf(c) == virtualServer);
+            socket.byCertificate = !certificateOnly.of(virtualServer).isEmpty();
             channel.register(selector, SelectionKey.OP_READ, socket);
             sockets.add(socket);
+            listeners.add(virtualServer, PortKind.DTLS, channel); // found and closed with the agent's others
         } catch (IOException | RuntimeException e) {
             channel.close();
             throw e;
         }
-    }
-
-    /** {@code default}'s port actually bound; -1 before {@link #open}. */
-    int localPort() {
-        return sockets.isEmpty() ? -1 : sockets.get(0).localPort();
-    }
-
-    /** The DTLS port of virtual server {@code virtualServer} actually bound; -1 for none. */
-    int localPort(int virtualServer) {
-        for (Socket s : sockets) {
-            if (s.virtualServer == virtualServer) {
-                return s.localPort();
-            }
-        }
-        return -1;
     }
 
     /** The route of an association: its slot after the TCP connections. */
@@ -407,7 +397,7 @@ final class DtlsServer {
                 a.remote,
                 config.dtls().clients(),
                 dtlsIndex,
-                certificateOnly,
+                certificateOnly.of(a.socket.virtualServer),
                 "DTLS",
                 counts);
         associations.established(a.nas);

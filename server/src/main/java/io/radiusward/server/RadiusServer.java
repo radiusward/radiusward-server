@@ -1164,14 +1164,7 @@ public final class RadiusServer implements AutoCloseable {
                     yield -1;
                 }
                 awaitBound(() -> radsecAgent.bound() || radsecAgent.failed());
-                yield radsecAgent.localPort(
-                        v.index(),
-                        switch (kind) {
-                            case TCP_AUTH -> RadsecAgent.AUTH_PORT;
-                            case TCP_ACCOUNTING -> RadsecAgent.ACCOUNTING_PORT;
-                            case DTLS -> -1;
-                            default -> 0; // RadSec
-                        });
+                yield radsecAgent.localPort(v.index(), kind);
             }
         };
     }

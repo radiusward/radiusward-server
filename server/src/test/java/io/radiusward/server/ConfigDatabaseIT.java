@@ -160,11 +160,10 @@ class ConfigDatabaseIT {
                 // 3. a second virtual server appears; a nested value is refused
                 put("lounge", "{\"accounting.port\": 0, \"auth.port\": 0}");
                 put("pier", "{\"accounting.port\": {\"port\": 1}}");
-                Await.until(
+                Await.until( // added by the reload, its sockets opened when the agents next receive (V5a)
                         Duration.ofSeconds(10),
                         "lounge listening",
-                        () -> radius.virtualServers().named("lounge") != null);
-                assertThat(radius.authPort("lounge")).isPositive();
+                        () -> radius.virtualServers().named("lounge") != null && radius.authPort("lounge") > 0);
                 Await.until(
                         Duration.ofSeconds(10),
                         "pier refused",
@@ -257,6 +256,8 @@ class ConfigDatabaseIT {
                         assertThat(new String(rs.getBytes(1), StandardCharsets.ISO_8859_1))
                                 .doesNotContain(secret);
                     }
+                    Await.until( // created by the API, its sockets opened when the agents next receive (V5a)
+                            Duration.ofSeconds(10), "harbour listening", () -> radius.authPort("harbour") > 0);
                     int harbour = radius.authPort("harbour");
                     byte[] first = secret.getBytes(StandardCharsets.US_ASCII);
                     assertThat(decide(harbour, first))
