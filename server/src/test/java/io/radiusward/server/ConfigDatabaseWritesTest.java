@@ -27,13 +27,13 @@ class ConfigDatabaseWritesTest {
             "nas.local.secret", "s"));
 
     /** The tables in memory. */
-    static final class Memory implements ConfigDatabase.Store {
-        final Map<String, ConfigDatabase.Row> rows = new TreeMap<>();
-        final List<ConfigDatabase.PortRow> ports = new ArrayList<>();
+    static final class Memory implements ConfigStore {
+        final Map<String, ConfigRow> rows = new TreeMap<>();
+        final List<PortStateRow> ports = new ArrayList<>();
         long sequence = 10;
 
         @Override
-        public List<ConfigDatabase.Row> read() {
+        public List<ConfigRow> read() {
             return List.copyOf(rows.values());
         }
 
@@ -42,14 +42,14 @@ class ConfigDatabaseWritesTest {
             if (rows.containsKey(name)) {
                 return -1;
             }
-            rows.put(name, new ConfigDatabase.Row(name, settings, ++sequence, null, b64(sealed), null, null));
+            rows.put(name, new ConfigRow(name, settings, ++sequence, null, b64(sealed), null, null));
             return sequence;
         }
 
         @Override
         public long replace(
                 String name, Map<String, String> settings, long expected, String by, byte[] sealed, boolean drop) {
-            ConfigDatabase.Row r = rows.get(name);
+            ConfigRow r = rows.get(name);
             if (r == null) {
                 return -2;
             }
@@ -59,7 +59,7 @@ class ConfigDatabaseWritesTest {
             String secret = sealed != null ? b64(sealed) : drop ? null : r.secret();
             rows.put(
                     name,
-                    new ConfigDatabase.Row(
+                    new ConfigRow(
                             name,
                             settings,
                             ++sequence,
@@ -72,7 +72,7 @@ class ConfigDatabaseWritesTest {
 
         @Override
         public long delete(String name, long expected) {
-            ConfigDatabase.Row r = rows.get(name);
+            ConfigRow r = rows.get(name);
             if (r == null) {
                 return -2;
             }
@@ -85,34 +85,32 @@ class ConfigDatabaseWritesTest {
 
         @Override
         public boolean rotate(String name, byte[] sealed, Instant until) {
-            ConfigDatabase.Row r = rows.get(name);
+            ConfigRow r = rows.get(name);
             if (r == null || r.secret() == null) {
                 return false;
             }
-            rows.put(
-                    name,
-                    new ConfigDatabase.Row(name, r.settings(), r.version(), null, b64(sealed), r.secret(), until));
+            rows.put(name, new ConfigRow(name, r.settings(), r.version(), null, b64(sealed), r.secret(), until));
             return true;
         }
 
         @Override
         public boolean endOverlap(String name) {
-            ConfigDatabase.Row r = rows.get(name);
+            ConfigRow r = rows.get(name);
             if (r == null || r.secret() == null) {
                 return false;
             }
-            rows.put(name, new ConfigDatabase.Row(name, r.settings(), r.version(), null, r.secret(), null, null));
+            rows.put(name, new ConfigRow(name, r.settings(), r.version(), null, r.secret(), null, null));
             return true;
         }
 
         @Override
-        public void ports(int serverId, List<ConfigDatabase.PortRow> rows) {
+        public void ports(int serverId, List<PortStateRow> rows) {
             ports.removeIf(p -> p.serverId() == serverId);
             ports.addAll(rows);
         }
 
         @Override
-        public List<ConfigDatabase.PortRow> ports(String virtualServer, Duration stale) throws SQLException {
+        public List<PortStateRow> ports(String virtualServer, Duration stale) throws SQLException {
             return ports.stream()
                     .filter(p -> p.virtualServer().equals(virtualServer))
                     .toList();
@@ -138,8 +136,8 @@ class ConfigDatabaseWritesTest {
         return db;
     }
 
-    private static ConfigDatabase.Refused refused(ThrowingWrite write) {
-        return catchThrowableOfType(ConfigDatabase.Refused.class, write::run);
+    private static ConfigWrites.Refused refused(ThrowingWrite write) {
+        return catchThrowableOfType(ConfigWrites.Refused.class, write::run);
     }
 
     private interface ThrowingWrite {
@@ -149,25 +147,27 @@ class ConfigDatabaseWritesTest {
     @Test
     void aCreatedVirtualServerIsCheckedWrittenAndAppliedAtOnce() throws Exception {
         try (ConfigDatabase db = started(seal)) {
-            ConfigDatabase.Written w = db.create("harbour", Map.of("accounting.port", "21813"), "config.api.token");
+            ConfigWrites.Written w =
+                    db.writes().create("harbour", Map.of("accounting.port", "21813"), "config.api.token");
             assertThat(w.secret()).as("no catch-all, no secret").isNull();
             assertThat(db.names()).containsExactly("harbour");
             assertThat(reloads.getLast().string("virtual-server.harbour.accounting.port"))
                     .isEqualTo("21813");
 
-            assertThat(refused(() -> db.create("harbour", Map.of("accounting.port", "21814"), "t")).status)
+            assertThat(refused(() -> db.writes().create("harbour", Map.of("accounting.port", "21814"), "t")).status)
                     .isEqualTo(409);
-            assertThat(refused(() -> db.create("marina", Map.of("accounting.port", "21899"), "t")).status)
+            assertThat(refused(() -> db.writes().create("marina", Map.of("accounting.port", "21899"), "t")).status)
                     .as("the file's")
                     .isEqualTo(409);
-            ConfigDatabase.Refused bad = refused(() -> db.create("pier", Map.of("accounting.port", "x"), "t"));
+            ConfigWrites.Refused bad = refused(() -> db.writes().create("pier", Map.of("accounting.port", "x"), "t"));
             assertThat(bad.status).isEqualTo(422);
             assertThat(bad.problems)
-                    .containsExactly(new ConfigDatabase.Problem("accounting.port", "expected an integer, got \"x\""));
-            ConfigDatabase.Refused taken = refused(() -> db.create("pier", Map.of("accounting.port", "21813"), "t"));
+                    .containsExactly(new ConfigWrites.Problem("accounting.port", "expected an integer, got \"x\""));
+            ConfigWrites.Refused taken =
+                    refused(() -> db.writes().create("pier", Map.of("accounting.port", "21813"), "t"));
             assertThat(taken.problems.getFirst().field()).isEqualTo("accounting.port");
             assertThat(taken.problems.getFirst().message()).contains("already taken by virtual-server.harbour");
-            assertThat(refused(() -> db.create("Default", Map.of(), "t"))
+            assertThat(refused(() -> db.writes().create("Default", Map.of(), "t"))
                             .problems
                             .getFirst()
                             .field())
@@ -179,34 +179,39 @@ class ConfigDatabaseWritesTest {
     @Test
     void replacingNeedsTheVersionItWasReadAt() throws Exception {
         try (ConfigDatabase db = started(seal)) {
-            long v1 = db.create("harbour", Map.of("accounting.port", "21813"), "t")
+            long v1 = db.writes()
+                    .create("harbour", Map.of("accounting.port", "21813"), "t")
                     .version();
-            long v2 = db.replace("harbour", Map.of("accounting.port", "21814"), v1, "t")
+            long v2 = db.writes()
+                    .replace("harbour", Map.of("accounting.port", "21814"), v1, "t")
                     .version();
             assertThat(v2).isGreaterThan(v1);
             assertThat(reloads.getLast().string("virtual-server.harbour.accounting.port"))
                     .isEqualTo("21814");
-            assertThat(refused(() -> db.replace("harbour", Map.of("accounting.port", "21815"), v1, "t")).status)
+            assertThat(refused(() -> db.writes().replace("harbour", Map.of("accounting.port", "21815"), v1, "t"))
+                            .status)
                     .as("changed since")
                     .isEqualTo(412);
-            assertThat(refused(() -> db.replace("pier", Map.of(), 1, "t")).status)
+            assertThat(refused(() -> db.writes().replace("pier", Map.of(), 1, "t")).status)
                     .isEqualTo(404);
-            assertThat(refused(() -> db.replace("marina", Map.of(), 1, "t")).status)
+            assertThat(refused(() -> db.writes().replace("marina", Map.of(), 1, "t")).status)
                     .isEqualTo(409);
-            assertThat(refused(() -> db.replace("harbour", Map.of("accounting.port", "x"), v2, "t")).status)
+            assertThat(refused(() -> db.writes().replace("harbour", Map.of("accounting.port", "x"), v2, "t")).status)
                     .isEqualTo(422);
             assertThat(memory.rows.get("harbour").version())
                     .as("unchanged by a refused write")
                     .isEqualTo(v2);
 
-            assertThat(refused(() -> db.delete("harbour", v1, "t")).status)
+            assertThat(refused(() -> db.writes().delete("harbour", v1, "t")).status)
                     .as("a delete of a version changed since: lost updates are not")
                     .isEqualTo(412);
             assertThat(memory.rows).containsKey("harbour");
-            db.delete("harbour", v2, "t");
+            db.writes().delete("harbour", v2, "t");
             assertThat(db.names()).isEmpty();
-            assertThat(refused(() -> db.delete("harbour", v2, "t")).status).isEqualTo(404);
-            assertThat(refused(() -> db.delete("marina", 1, "t")).status).isEqualTo(409);
+            assertThat(refused(() -> db.writes().delete("harbour", v2, "t")).status)
+                    .isEqualTo(404);
+            assertThat(refused(() -> db.writes().delete("marina", 1, "t")).status)
+                    .isEqualTo(409);
         }
     }
 
@@ -220,7 +225,7 @@ class ConfigDatabaseWritesTest {
                     "81.2.69.160/29",
                     "catch-all.identity",
                     "called-station-id");
-            ConfigDatabase.Written w = db.create("harbour", settings, "t");
+            ConfigWrites.Written w = db.writes().create("harbour", settings, "t");
             assertThat(w.secret()).hasSize(32);
             assertThat(w.toString()).doesNotContain(w.secret());
             assertThat(memory.rows.get("harbour").secret())
@@ -238,7 +243,7 @@ class ConfigDatabaseWritesTest {
             assertThat(memory.rows.get("harbour").toString())
                     .doesNotContain(memory.rows.get("harbour").secret());
 
-            ConfigDatabase.Written rotated = db.rotate("harbour", Duration.ofHours(24), "t");
+            ConfigWrites.Written rotated = db.writes().rotate("harbour", Duration.ofHours(24), "t");
             assertThat(rotated.secret()).isNotEqualTo(w.secret());
             assertThat(rotated.previousUntil()).isAfter(Instant.now().plus(Duration.ofHours(23)));
             Config after = reloads.getLast();
@@ -247,20 +252,21 @@ class ConfigDatabaseWritesTest {
             assertThat(after.string("nas.harbour-catch-all.secret.previous.until"))
                     .isEqualTo(rotated.previousUntil().toString());
 
-            db.endOverlap("harbour", "t");
+            db.writes().endOverlap("harbour", "t");
             assertThat(reloads.getLast().has("nas.harbour-catch-all.secret.previous"))
                     .isFalse();
-            assertThat(refused(() -> db.rotate("harbour", Duration.ofDays(31), "t")).status)
+            assertThat(refused(() -> db.writes().rotate("harbour", Duration.ofDays(31), "t")).status)
                     .isEqualTo(422);
 
             // the catch-all taken away: its secret goes
             long version = memory.rows.get("harbour").version();
-            assertThat(db.replace("harbour", Map.of("accounting.port", "21813"), version, "t")
+            assertThat(db.writes()
+                            .replace("harbour", Map.of("accounting.port", "21813"), version, "t")
                             .secret())
                     .isNull();
             assertThat(memory.rows.get("harbour").secret()).isNull();
             assertThat(reloads.getLast().has("nas.harbour-catch-all.secret")).isFalse();
-            assertThat(refused(() -> db.rotate("harbour", Duration.ofHours(1), "t")).status)
+            assertThat(refused(() -> db.writes().rotate("harbour", Duration.ofHours(1), "t")).status)
                     .isEqualTo(409);
         }
     }
@@ -268,39 +274,44 @@ class ConfigDatabaseWritesTest {
     @Test
     void aCatchAllNeedsTheKeyNamedNetworksAndItsOwnEntryName() throws Exception {
         try (ConfigDatabase none = started(null)) {
-            ConfigDatabase.Refused noKey = refused(() ->
-                    none.create("harbour", Map.of("accounting.port", "1", "catch-all.address", "10.0.0.0/8"), "t"));
+            ConfigWrites.Refused noKey = refused(() -> none.writes()
+                    .create("harbour", Map.of("accounting.port", "1", "catch-all.address", "10.0.0.0/8"), "t"));
             assertThat(noKey.problems.getFirst().field()).isEqualTo("catch-all.address");
             assertThat(noKey.problems.getFirst().message()).contains("config.secrets.key-file");
         }
         memory.rows.clear();
         try (ConfigDatabase db = started(seal)) {
-            assertThat(refused(() -> db.create(
-                                    "harbour",
-                                    Map.of("accounting.port", "21813", "catch-all.address", "0.0.0.0/0"),
-                                    "t"))
+            assertThat(refused(() -> db.writes()
+                                    .create(
+                                            "harbour",
+                                            Map.of("accounting.port", "21813", "catch-all.address", "0.0.0.0/0"),
+                                            "t"))
                             .problems
                             .getFirst())
-                    .isEqualTo(new ConfigDatabase.Problem(
+                    .isEqualTo(new ConfigWrites.Problem(
                             "catch-all.address",
                             "0.0.0.0/0 is every address; a catch-all over UDP names the networks its devices send"
                                     + " from"));
-            assertThat(refused(() -> db.create(
-                                    "harbour", Map.of("accounting.port", "21813", "catch-all.secret", "mine"), "t"))
+            assertThat(refused(() -> db.writes()
+                                    .create(
+                                            "harbour",
+                                            Map.of("accounting.port", "21813", "catch-all.secret", "mine"),
+                                            "t"))
                             .problems
                             .getFirst()
                             .field())
                     .isEqualTo("catch-all.secret");
-            assertThat(refused(() -> db.create(
-                                    "harbour",
-                                    Map.of(
-                                            "accounting.port",
-                                            "21813",
-                                            "catch-all.address",
-                                            "10.0.0.1",
-                                            "catch-all.identity",
-                                            "nonsense"),
-                                    "t"))
+            assertThat(refused(() -> db.writes()
+                                    .create(
+                                            "harbour",
+                                            Map.of(
+                                                    "accounting.port",
+                                                    "21813",
+                                                    "catch-all.address",
+                                                    "10.0.0.1",
+                                                    "catch-all.identity",
+                                                    "nonsense"),
+                                            "t"))
                             .problems
                             .getFirst()
                             .field())
@@ -326,13 +337,13 @@ class ConfigDatabaseWritesTest {
                 }
                 return "ok";
             });
-            ConfigDatabase.Refused early = refused(
-                    () -> db.create("harbour", Map.of("accounting.port", "21813", "auth.reject.delay", "0s"), "t"));
-            assertThat(early.problems).containsExactly(new ConfigDatabase.Problem("auth", "with a restart only"));
+            ConfigWrites.Refused early = refused(() ->
+                    db.writes().create("harbour", Map.of("accounting.port", "21813", "auth.reject.delay", "0s"), "t"));
+            assertThat(early.problems).containsExactly(new ConfigWrites.Problem("auth", "with a restart only"));
             assertThat(memory.rows).as("refused before it was stored").isEmpty();
 
-            ConfigDatabase.Written late =
-                    db.create("harbour", Map.of("accounting.port", "21813", "listen.host", "10.9.9.9"), "t");
+            ConfigWrites.Written late =
+                    db.writes().create("harbour", Map.of("accounting.port", "21813", "listen.host", "10.9.9.9"), "t");
             assertThat(late.refusal()).isEqualTo("virtual-server.harbour.listen.host: cannot bind");
             assertThat(memory.rows).as("stored all the same").containsKey("harbour");
             assertThat(db.names()).isEmpty();
@@ -345,10 +356,10 @@ class ConfigDatabaseWritesTest {
                 "nas.hotel.address", "10.0.0.9",
                 "nas.hotel.secret", "s",
                 "nas.hotel.virtual-server", "harbour"));
-        memory.rows.put("harbour", new ConfigDatabase.Row("harbour", Map.of("accounting.port", "21813"), 1));
+        memory.rows.put("harbour", new ConfigRow("harbour", Map.of("accounting.port", "21813"), 1));
         try (ConfigDatabase db = new ConfigDatabase(memory, Duration.ofSeconds(5), seal)) {
             db.atStart(file, Duration.ofSeconds(1), ServerMain::check);
-            ConfigDatabase.Refused inUse = refused(() -> db.delete("harbour", 1, "t"));
+            ConfigWrites.Refused inUse = refused(() -> db.writes().delete("harbour", 1, "t"));
             assertThat(inUse.status).isEqualTo(409);
             assertThat(inUse.getMessage()).contains("still in use").contains("nas.hotel.virtual-server");
             assertThat(memory.rows)
@@ -360,21 +371,22 @@ class ConfigDatabaseWritesTest {
     @Test
     void aSecondRotationWaitsForTheOverlapToEnd() throws Exception {
         try (ConfigDatabase db = started(seal)) {
-            db.create("harbour", Map.of("accounting.port", "21813", "catch-all.address", "10.0.0.0/24"), "t");
-            db.rotate("harbour", Duration.ofHours(1), "t");
-            ConfigDatabase.Refused again = refused(() -> db.rotate("harbour", Duration.ofHours(1), "t"));
+            db.writes().create("harbour", Map.of("accounting.port", "21813", "catch-all.address", "10.0.0.0/24"), "t");
+            db.writes().rotate("harbour", Duration.ofHours(1), "t");
+            ConfigWrites.Refused again = refused(() -> db.writes().rotate("harbour", Duration.ofHours(1), "t"));
             assertThat(again.status).isEqualTo(409);
             assertThat(again.getMessage()).contains("end that overlap first");
-            db.endOverlap("harbour", "t");
-            assertThat(db.rotate("harbour", Duration.ofHours(1), "t").secret()).isNotNull();
+            db.writes().endOverlap("harbour", "t");
+            assertThat(db.writes().rotate("harbour", Duration.ofHours(1), "t").secret())
+                    .isNotNull();
         }
     }
 
     @Test
     void anApiTokenBelongsInTheFile() throws Exception {
         try (ConfigDatabase db = started(seal)) {
-            ConfigDatabase.Refused token = refused(() ->
-                    db.create("harbour", Map.of("accounting.port", "21813", "api.token", "a-token-of-sixteen+"), "t"));
+            ConfigWrites.Refused token = refused(() -> db.writes()
+                    .create("harbour", Map.of("accounting.port", "21813", "api.token", "a-token-of-sixteen+"), "t"));
             assertThat(token.status).isEqualTo(422);
             assertThat(token.problems.getFirst().field()).isEqualTo("api.token");
         }
@@ -390,7 +402,7 @@ class ConfigDatabaseWritesTest {
                 }
                 return "ok";
             });
-            ConfigDatabase.Written w = db.create("harbour", Map.of("accounting.port", "21813"), "t");
+            ConfigWrites.Written w = db.writes().create("harbour", Map.of("accounting.port", "21813"), "t");
             assertThat(w.refusal()).isEqualTo("the reload failed: IllegalStateException");
             assertThat(db.refusal("harbour")).isEqualTo(w.refusal());
             assertThat(db.row("harbour")).as("stored: GET shows it with why").isNotNull();
@@ -399,7 +411,7 @@ class ConfigDatabaseWritesTest {
 
     @Test
     void aFileReloadThatNowDefinesARowsNameKeepsTheFiles() throws Exception {
-        memory.rows.put("lounge", new ConfigDatabase.Row("lounge", Map.of("accounting.port", "21833"), 1));
+        memory.rows.put("lounge", new ConfigRow("lounge", Map.of("accounting.port", "21833"), 1));
         try (ConfigDatabase db = started(seal)) {
             assertThat(db.names()).containsExactly("lounge");
             db.reloadFile(FILE.with(Map.of("virtual-server.lounge.accounting.port", "21834")), c -> {
@@ -434,7 +446,7 @@ class ConfigDatabaseWritesTest {
     void aRowSealedForAnotherVirtualServerIsRefusedNotOpened() throws Exception {
         memory.rows.put(
                 "harbour",
-                new ConfigDatabase.Row(
+                new ConfigRow(
                         "harbour",
                         Map.of("accounting.port", "21813", "catch-all.address", "10.0.0.1"),
                         1,

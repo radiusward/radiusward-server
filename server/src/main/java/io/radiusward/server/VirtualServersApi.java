@@ -116,17 +116,16 @@ final class VirtualServersApi implements HttpHandler {
         StringBuilder json = new StringBuilder();
         write(json, v);
         ConfigDatabase database = server.configDatabase();
-        ConfigDatabase.Row row =
-                database == null || !server.source(name).equals("database") ? null : database.row(name);
+        ConfigRow row = database == null || !server.source(name).equals("database") ? null : database.row(name);
         if (row != null) { // V6c/V6d: what the API changes, and every server's ports
             json.setLength(json.length() - 1);
             json.append(",\"version\":")
                     .append(row.version())
                     .append(",\"settings\":")
-                    .append(ConfigDatabase.Jdbc.json(redacted(row.settings())));
+                    .append(ConfigJdbc.json(redacted(row.settings())));
             if (row.secret() != null) {
                 json.append(",\"catchAll\":{\"entry\":")
-                        .append(HttpJson.quote(ConfigDatabase.catchAllEntry(name)))
+                        .append(HttpJson.quote(ConfigRowProperties.catchAllEntry(name)))
                         .append(",\"previousUntil\":")
                         .append(HttpJson.quote(
                                 row.previousUntil() == null
@@ -158,20 +157,20 @@ final class VirtualServersApi implements HttpHandler {
 
     /** A row of the database that this server has not applied: its version, settings and why. */
     private static void refusedRow(HttpExchange exchange, ConfigDatabase database, String name) throws IOException {
-        ConfigDatabase.Row row = database.row(name);
+        ConfigRow row = database.row(name);
         String why = database.refusal(name);
         exchange.getResponseHeaders().set("ETag", "\"" + row.version() + "\"");
         HttpJson.respond(
                 exchange,
                 200,
                 "{\"name\":" + HttpJson.quote(name) + ",\"source\":\"database\",\"version\":" + row.version()
-                        + ",\"settings\":" + ConfigDatabase.Jdbc.json(redacted(row.settings())) + ",\"applied\":false"
+                        + ",\"settings\":" + ConfigJdbc.json(redacted(row.settings())) + ",\"applied\":false"
                         + ",\"refused\":" + HttpJson.quote(why) + "}");
     }
 
     /** Every server's ports of {@code name} from {@code server_port_state} (V6d); {@code stale}: not reported lately. */
     private static void servers(StringBuilder json, ConfigDatabase database, String name) {
-        java.util.List<ConfigDatabase.PortRow> rows;
+        java.util.List<PortStateRow> rows;
         try {
             rows = database.ports(name);
         } catch (java.sql.SQLException e) {
@@ -180,7 +179,7 @@ final class VirtualServersApi implements HttpHandler {
         }
         json.append(",\"servers\":[");
         for (int i = 0; i < rows.size(); i++) {
-            ConfigDatabase.PortRow p = rows.get(i);
+            PortStateRow p = rows.get(i);
             json.append(i == 0 ? "" : ",")
                     .append("{\"server\":")
                     .append(p.serverId())
@@ -245,24 +244,25 @@ final class VirtualServersApi implements HttpHandler {
                 java.util.Map<String, Object> body = body(exchange);
                 Object name = body.get("name");
                 if (!(name instanceof String n)) {
-                    throw new ConfigDatabase.Refused(
-                            422, java.util.List.of(new ConfigDatabase.Problem("name", "a string, required")));
+                    throw new ConfigWrites.Refused(
+                            422, java.util.List.of(new ConfigWrites.Problem("name", "a string, required")));
                 }
-                ConfigDatabase.Written w = database.create(n, settings(body), by);
+                ConfigWrites.Written w = database.writes().create(n, settings(body), by);
                 written(exchange, 201, n, w);
             } else if (method.equals("PUT") && one.matches()) {
                 Long expected = ifMatch(exchange);
                 if (expected == null) {
                     return;
                 }
-                ConfigDatabase.Written w = database.replace(one.group(1), settings(body(exchange)), expected, by);
+                ConfigWrites.Written w =
+                        database.writes().replace(one.group(1), settings(body(exchange)), expected, by);
                 written(exchange, 200, one.group(1), w);
             } else if (method.equals("DELETE") && one.matches()) {
                 Long expected = ifMatch(exchange);
                 if (expected == null) {
                     return;
                 }
-                database.delete(one.group(1), expected, by);
+                database.writes().delete(one.group(1), expected, by);
                 exchange.sendResponseHeaders(204, -1);
                 exchange.close();
             } else if (method.equals("POST")
@@ -275,18 +275,18 @@ final class VirtualServersApi implements HttpHandler {
                                     java.util.Map.of("overlap", String.valueOf(body.getOrDefault("overlap", "24h"))))
                             .duration("overlap", java.time.Duration.ofHours(24));
                 } catch (ConfigException e) {
-                    throw new ConfigDatabase.Refused(
-                            422, java.util.List.of(new ConfigDatabase.Problem("overlap", "a duration, e.g. 24h")));
+                    throw new ConfigWrites.Refused(
+                            422, java.util.List.of(new ConfigWrites.Problem("overlap", "a duration, e.g. 24h")));
                 }
-                ConfigDatabase.Written w = database.rotate(secret.group(1), overlap, by);
+                ConfigWrites.Written w = database.writes().rotate(secret.group(1), overlap, by);
                 written(exchange, 200, secret.group(1), w);
             } else if (method.equals("POST") && secret.matches()) {
-                database.endOverlap(secret.group(1), by);
+                database.writes().endOverlap(secret.group(1), by);
                 HttpJson.respond(exchange, 200, "{\"name\":" + HttpJson.quote(secret.group(1)) + ",\"previous\":null}");
             } else {
                 HttpJson.respond(exchange, 405, "{\"error\":\"not a request of /virtual-servers\"}");
             }
-        } catch (ConfigDatabase.Refused e) {
+        } catch (ConfigWrites.Refused e) {
             refused(exchange, e);
         }
     }
@@ -302,7 +302,7 @@ final class VirtualServersApi implements HttpHandler {
         return Long.parseLong(version);
     }
 
-    private static void written(HttpExchange exchange, int status, String name, ConfigDatabase.Written w)
+    private static void written(HttpExchange exchange, int status, String name, ConfigWrites.Written w)
             throws IOException {
         StringBuilder json = new StringBuilder("{\"name\":")
                 .append(HttpJson.quote(name))
@@ -324,14 +324,14 @@ final class VirtualServersApi implements HttpHandler {
         HttpJson.respond(exchange, status, json.append('}').toString());
     }
 
-    private static void refused(HttpExchange exchange, ConfigDatabase.Refused e) throws IOException {
+    private static void refused(HttpExchange exchange, ConfigWrites.Refused e) throws IOException {
         if (e.status != 422) {
             HttpJson.respond(exchange, e.status, "{\"error\":" + HttpJson.quote(e.getMessage()) + "}");
             return;
         }
         StringBuilder json = new StringBuilder("[");
         for (int i = 0; i < e.problems.size(); i++) {
-            ConfigDatabase.Problem p = e.problems.get(i);
+            ConfigWrites.Problem p = e.problems.get(i);
             json.append(i == 0 ? "" : ",")
                     .append("{\"field\":")
                     .append(HttpJson.quote(p.field()))
@@ -343,36 +343,35 @@ final class VirtualServersApi implements HttpHandler {
     }
 
     /** The request's JSON object, at most 64 KiB. */
-    private static java.util.Map<String, Object> body(HttpExchange exchange)
-            throws ConfigDatabase.Refused, IOException {
+    private static java.util.Map<String, Object> body(HttpExchange exchange) throws ConfigWrites.Refused, IOException {
         byte[] bytes;
         try (java.io.InputStream in = exchange.getRequestBody()) {
             bytes = in.readNBytes(64 * 1024 + 1);
         }
         if (bytes.length > 64 * 1024) {
-            throw new ConfigDatabase.Refused(413, "at most 64 KiB");
+            throw new ConfigWrites.Refused(413, "at most 64 KiB");
         }
         try {
             return JsonBody.parse(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
         } catch (IllegalArgumentException e) {
-            throw new ConfigDatabase.Refused(400, e.getMessage());
+            throw new ConfigWrites.Refused(400, e.getMessage());
         }
     }
 
     /** {@code settings}: an object of strings, numbers and booleans, the keys a file's virtual server has. */
     private static java.util.Map<String, String> settings(java.util.Map<String, Object> body)
-            throws ConfigDatabase.Refused {
+            throws ConfigWrites.Refused {
         Object settings = body.getOrDefault("settings", java.util.Map.of());
         if (!(settings instanceof java.util.Map<?, ?> map)) {
-            throw new ConfigDatabase.Refused(
-                    422, java.util.List.of(new ConfigDatabase.Problem("settings", "an object expected")));
+            throw new ConfigWrites.Refused(
+                    422, java.util.List.of(new ConfigWrites.Problem("settings", "an object expected")));
         }
         java.util.Map<String, String> out = new java.util.TreeMap<>();
         for (java.util.Map.Entry<?, ?> e : map.entrySet()) {
             if (!(e.getValue() instanceof String v)) {
-                throw new ConfigDatabase.Refused(
+                throw new ConfigWrites.Refused(
                         422,
-                        java.util.List.of(new ConfigDatabase.Problem(
+                        java.util.List.of(new ConfigWrites.Problem(
                                 String.valueOf(e.getKey()), "a string, number or boolean expected")));
             }
             out.put(String.valueOf(e.getKey()), v);

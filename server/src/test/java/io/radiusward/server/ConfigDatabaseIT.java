@@ -120,7 +120,7 @@ class ConfigDatabaseIT {
         Config file = Config.of(settings);
 
         // the schema and its table are created on the first read; harbour's row before the start
-        try (ConfigDatabase.Source first = jdbc(file)) {
+        try (ConfigSource first = jdbc(file)) {
             assertThat(first.read()).isEmpty();
         }
         put("harbour", "{\"accounting.port\": 0, \"auth.port\": 0}");
@@ -398,8 +398,8 @@ class ConfigDatabaseIT {
         return m.group(1);
     }
 
-    private static ConfigDatabase.Source jdbc(Config file) {
-        return new ConfigDatabase.Jdbc(
+    private static ConfigSource jdbc(Config file) {
+        return new ConfigJdbc(
                 file.string("config.sql.url"),
                 file.string("config.sql.user"),
                 file.string("config.sql.password"),

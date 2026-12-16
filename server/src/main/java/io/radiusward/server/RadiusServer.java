@@ -764,10 +764,10 @@ public final class RadiusServer implements AutoCloseable {
      * minute since the last call (UDP sockets) and whether {@code server.exposed.ports} has them, draining ones, and
      * new ones that failed to bind with why. For the configuration database's {@code server_port_state}.
      */
-    synchronized java.util.List<ConfigDatabase.PortRow> portRows() {
+    synchronized java.util.List<PortStateRow> portRows() {
         long now = System.nanoTime();
         VirtualServers servers = virtualServers;
-        java.util.List<ConfigDatabase.PortRow> rows = new java.util.ArrayList<>();
+        java.util.List<PortStateRow> rows = new java.util.ArrayList<>();
         for (VirtualServers.VirtualServer v : servers.all()) {
             listening(v).forEach((port, what) -> {
                 String[] p = port.split("/");
@@ -778,7 +778,7 @@ public final class RadiusServer implements AutoCloseable {
                     case AUTH -> perMinute(v.index() + "/auth", virtualServerStats.access(v.index()), now);
                     default -> null; // counted with the UDP socket of their kind
                 };
-                rows.add(new ConfigDatabase.PortRow(
+                rows.add(new PortStateRow(
                         0,
                         v.name(),
                         what.wireName,
@@ -799,13 +799,13 @@ public final class RadiusServer implements AutoCloseable {
     }
 
     private static void others(
-            java.util.List<ConfigDatabase.PortRow> rows,
+            java.util.List<PortStateRow> rows,
             VirtualServers.VirtualServer v,
             String transport,
             java.util.List<VirtualServerSockets.Port> ports) {
         for (VirtualServerSockets.Port p : ports) {
             if (p.virtualServer() == v.index() && p.state() != VirtualServerSockets.State.LISTENING) {
-                rows.add(new ConfigDatabase.PortRow(
+                rows.add(new PortStateRow(
                         0,
                         v.name(),
                         transport,

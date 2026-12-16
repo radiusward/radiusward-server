@@ -14,6 +14,6 @@ public final class ConfigDatabaseSchema {
     /** Every migration with its {@code schema_version} row, in the schema {@code radiusward_config}. */
     public static String script() {
         return "CREATE SCHEMA IF NOT EXISTS " + ConfigDatabase.SCHEMA + ";\nSET search_path TO " + ConfigDatabase.SCHEMA
-                + ";\n\n" + SqlMigrations.script(ConfigDatabase.Jdbc.migrations());
+                + ";\n\n" + SqlMigrations.script(ConfigJdbc.migrations());
     }
 }

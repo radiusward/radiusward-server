@@ -1,0 +1,361 @@
+/*
+ * Copyright 2026 The radiusward Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package io.radiusward.server;
+
+import io.radiusward.export.SqlMigrations;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.TreeMap;
+
+/** The rows of {@code radiusward_config.virtual_server} over JDBC, its schema created or checked first. */
+final class ConfigJdbc implements ConfigStore {
+
+    private static final String SELECT = "SELECT v.name, v.version, s.key, s.value #>> '{}', jsonb_typeof(s.value),"
+            + " x.secret, x.previous, x.previous_until FROM virtual_server v"
+            + " LEFT JOIN virtual_server_secret x ON x.name = v.name"
+            + " LEFT JOIN LATERAL jsonb_each(v.settings) s ON true ORDER BY v.name, s.key";
+
+    private final String url;
+    private final String user;
+    private final String password;
+    private final SqlMigrations.Manage manage;
+    private Connection connection;
+
+    ConfigJdbc(String url, String user, String password, SqlMigrations.Manage manage) {
+        this.url = url;
+        this.user = user;
+        this.password = password;
+        this.manage = manage;
+    }
+
+    static List<SqlMigrations.Migration> migrations() {
+        return SqlMigrations.load(ConfigDatabase.class.getClassLoader(), "io/radiusward/server/config/migrations");
+    }
+
+    private synchronized Connection connection() throws SQLException {
+        if (connection != null && connection.isValid(2)) {
+            return connection;
+        }
+        close();
+        Properties props = new Properties();
+        if (!user.isEmpty()) {
+            props.setProperty("user", user);
+        }
+        if (!password.isEmpty()) {
+            props.setProperty("password", password);
+        }
+        props.setProperty("ApplicationName", "radiusward-server-config");
+        props.setProperty("currentSchema", ConfigDatabase.SCHEMA); // its own schema_version, apart from a sink's
+        props.setProperty("connectTimeout", "5");
+        props.setProperty("socketTimeout", "10");
+        Connection c = DriverManager.getConnection(url, props);
+        try {
+            if (manage == SqlMigrations.Manage.AUTO) {
+                try (Statement st = c.createStatement()) {
+                    st.execute("CREATE SCHEMA IF NOT EXISTS radiusward_config");
+                }
+            }
+            SqlMigrations.apply(
+                    c, migrations(), manage, "SELECT pg_advisory_lock(7102)", "SELECT pg_advisory_unlock(7102)");
+        } catch (SQLException | RuntimeException e) {
+            c.close();
+            throw e;
+        }
+        connection = c;
+        return c;
+    }
+
+    private static String base64(byte[] b) {
+        return b == null ? null : java.util.Base64.getEncoder().encodeToString(b);
+    }
+
+    @Override
+    public synchronized List<ConfigRow> read() throws SQLException {
+        try (PreparedStatement st = connection().prepareStatement(SELECT);
+                ResultSet rs = st.executeQuery()) {
+            List<ConfigRow> rows = new ArrayList<>();
+            ConfigRow at = null;
+            Map<String, String> settings = new TreeMap<>();
+            String problem = null;
+            while (rs.next()) {
+                if (at == null || !rs.getString(1).equals(at.name())) {
+                    if (at != null) {
+                        rows.add(withSettings(at, settings, problem));
+                    }
+                    java.sql.Timestamp until = rs.getTimestamp(8);
+                    at = new ConfigRow(
+                            rs.getString(1),
+                            Map.of(),
+                            rs.getLong(2),
+                            null,
+                            base64(rs.getBytes(6)),
+                            base64(rs.getBytes(7)),
+                            until == null ? null : until.toInstant());
+                    settings = new TreeMap<>();
+                    problem = null;
+                }
+                String key = rs.getString(3);
+                if (key == null) {
+                    continue; // no settings
+                }
+                String type = rs.getString(5);
+                if (type.equals("object") || type.equals("array") || type.equals("null")) {
+                    problem = "virtual-server." + at.name() + "." + key + ": a string, number or boolean"
+                            + " expected, got " + type;
+                } else {
+                    settings.put(key, rs.getString(4));
+                }
+            }
+            if (at != null) {
+                rows.add(withSettings(at, settings, problem));
+            }
+            return rows;
+        } catch (SQLException e) {
+            close(); // connect again next time
+            throw e;
+        }
+    }
+
+    private static ConfigRow withSettings(ConfigRow r, Map<String, String> settings, String problem) {
+        return new ConfigRow(r.name(), settings, r.version(), problem, r.secret(), r.previous(), r.previousUntil());
+    }
+
+    /** Settings as the JSON object the column holds: every value a string, as the file has them. */
+    static String json(Map<String, String> settings) {
+        StringBuilder out = new StringBuilder("{");
+        new TreeMap<>(settings)
+                .forEach((k, v) -> out.append(out.length() == 1 ? "" : ",")
+                        .append(HttpJson.quote(k))
+                        .append(':')
+                        .append(HttpJson.quote(v)));
+        return out.append('}').toString();
+    }
+
+    /** Runs {@code work} in one transaction, connecting again next time if it fails. */
+    private <T> T transaction(SqlWork<T> work) throws SQLException {
+        Connection c = connection();
+        c.setAutoCommit(false);
+        try {
+            T result = work.run(c);
+            c.commit();
+            return result;
+        } catch (SQLException | RuntimeException e) {
+            try {
+                c.rollback();
+            } catch (SQLException ignored) {
+                // the connection is replaced below
+            }
+            close();
+            throw e;
+        } finally {
+            if (connection != null) {
+                connection.setAutoCommit(true);
+            }
+        }
+    }
+
+    private interface SqlWork<T> {
+        T run(Connection c) throws SQLException;
+    }
+
+    private static void putSecret(Connection c, String name, byte[] sealed) throws SQLException {
+        try (PreparedStatement st = c.prepareStatement("INSERT INTO virtual_server_secret (name, secret) VALUES"
+                + " (?, ?) ON CONFLICT (name) DO UPDATE SET secret = EXCLUDED.secret, previous = NULL,"
+                + " previous_until = NULL, changed_at = now()")) {
+            st.setString(1, name);
+            st.setBytes(2, sealed);
+            st.executeUpdate();
+        }
+    }
+
+    @Override
+    public synchronized long create(String name, Map<String, String> settings, String by, byte[] sealed)
+            throws SQLException {
+        return transaction(c -> {
+            try (PreparedStatement st = c.prepareStatement("INSERT INTO virtual_server (name, settings, changed_by)"
+                    + " VALUES (?, ?::jsonb, ?) ON CONFLICT (name) DO NOTHING RETURNING version")) {
+                st.setString(1, name);
+                st.setString(2, json(settings));
+                st.setString(3, by);
+                try (ResultSet rs = st.executeQuery()) {
+                    if (!rs.next()) {
+                        return -1L;
+                    }
+                    long version = rs.getLong(1);
+                    if (sealed != null) {
+                        putSecret(c, name, sealed);
+                    }
+                    return version;
+                }
+            }
+        });
+    }
+
+    @Override
+    public synchronized long replace(
+            String name, Map<String, String> settings, long expected, String by, byte[] sealed, boolean dropSecret)
+            throws SQLException {
+        return transaction(c -> {
+            try (PreparedStatement st = c.prepareStatement("UPDATE virtual_server SET settings = ?::jsonb,"
+                    + " version = nextval('virtual_server_version'), changed_at = now(), changed_by = ?"
+                    + " WHERE name = ? AND version = ? RETURNING version")) {
+                st.setString(1, json(settings));
+                st.setString(2, by);
+                st.setString(3, name);
+                st.setLong(4, expected);
+                try (ResultSet rs = st.executeQuery()) {
+                    if (!rs.next()) {
+                        try (PreparedStatement exists =
+                                c.prepareStatement("SELECT 1 FROM virtual_server WHERE name = ?")) {
+                            exists.setString(1, name);
+                            try (ResultSet e = exists.executeQuery()) {
+                                return e.next() ? -1L : -2L;
+                            }
+                        }
+                    }
+                    long version = rs.getLong(1);
+                    if (sealed != null) {
+                        putSecret(c, name, sealed);
+                    } else if (dropSecret) {
+                        try (PreparedStatement d =
+                                c.prepareStatement("DELETE FROM virtual_server_secret WHERE name = ?")) {
+                            d.setString(1, name);
+                            d.executeUpdate();
+                        }
+                    }
+                    return version;
+                }
+            }
+        });
+    }
+
+    @Override
+    public synchronized long delete(String name, long expected) throws SQLException {
+        return transaction(c -> {
+            try (PreparedStatement st =
+                    c.prepareStatement("DELETE FROM virtual_server WHERE name = ? AND version = ?")) {
+                st.setString(1, name);
+                st.setLong(2, expected);
+                if (st.executeUpdate() > 0) {
+                    return 0L;
+                }
+            }
+            try (PreparedStatement exists = c.prepareStatement("SELECT 1 FROM virtual_server WHERE name = ?")) {
+                exists.setString(1, name);
+                try (ResultSet e = exists.executeQuery()) {
+                    return e.next() ? -1L : -2L;
+                }
+            }
+        });
+    }
+
+    @Override
+    public synchronized boolean rotate(String name, byte[] sealed, Instant until) throws SQLException {
+        return transaction(c -> {
+            try (PreparedStatement st = c.prepareStatement("UPDATE virtual_server_secret SET previous = secret,"
+                    + " previous_until = ?, secret = ?, changed_at = now() WHERE name = ?")) {
+                st.setTimestamp(1, java.sql.Timestamp.from(until));
+                st.setBytes(2, sealed);
+                st.setString(3, name);
+                return st.executeUpdate() > 0;
+            }
+        });
+    }
+
+    @Override
+    public synchronized boolean endOverlap(String name) throws SQLException {
+        return transaction(c -> {
+            try (PreparedStatement st = c.prepareStatement("UPDATE virtual_server_secret SET previous = NULL,"
+                    + " previous_until = NULL, changed_at = now() WHERE name = ?")) {
+                st.setString(1, name);
+                return st.executeUpdate() > 0;
+            }
+        });
+    }
+
+    @Override
+    public synchronized void ports(int serverId, List<PortStateRow> rows) throws SQLException {
+        transaction(c -> {
+            try (PreparedStatement d = c.prepareStatement("DELETE FROM server_port_state WHERE server_id = ?"
+                    + " OR updated_at < now() - interval '1 day'")) {
+                d.setInt(1, serverId);
+                d.executeUpdate();
+            }
+            try (PreparedStatement st = c.prepareStatement("INSERT INTO server_port_state (server_id,"
+                    + " virtual_server, transport, address, port, state, error, requests_per_minute, exposed)"
+                    + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING")) {
+                for (PortStateRow r : rows) {
+                    st.setInt(1, serverId);
+                    st.setString(2, r.virtualServer());
+                    st.setString(3, r.transport());
+                    st.setString(4, r.address());
+                    st.setInt(5, r.port());
+                    st.setString(6, r.state());
+                    st.setString(7, r.error());
+                    st.setObject(8, r.requestsPerMinute(), java.sql.Types.BIGINT);
+                    st.setObject(9, r.exposed(), java.sql.Types.BOOLEAN);
+                    st.addBatch();
+                }
+                st.executeBatch();
+            }
+            return null;
+        });
+    }
+
+    @Override
+    public synchronized List<PortStateRow> ports(String virtualServer, Duration stale) throws SQLException {
+        try (PreparedStatement st = connection()
+                .prepareStatement("SELECT server_id, virtual_server, transport, address, port, state, error,"
+                        + " requests_per_minute, exposed, updated_at,"
+                        + " updated_at < now() - make_interval(secs => ?) FROM server_port_state"
+                        + " WHERE virtual_server = ? ORDER BY server_id, transport, address, port")) {
+            st.setDouble(1, stale.toMillis() / 1000.0);
+            st.setString(2, virtualServer);
+            try (ResultSet rs = st.executeQuery()) {
+                List<PortStateRow> out = new ArrayList<>();
+                while (rs.next()) {
+                    out.add(new PortStateRow(
+                            rs.getInt(1),
+                            rs.getString(2),
+                            rs.getString(3),
+                            rs.getString(4),
+                            rs.getInt(5),
+                            rs.getString(6),
+                            rs.getString(7),
+                            rs.getObject(8) == null ? null : rs.getLong(8),
+                            rs.getObject(9) == null ? null : rs.getBoolean(9),
+                            rs.getTimestamp(10).toInstant(),
+                            rs.getBoolean(11)));
+                }
+                return out;
+            }
+        } catch (SQLException e) {
+            close();
+            throw e;
+        }
+    }
+
+    @Override
+    public synchronized void close() {
+        if (connection != null) {
+            try {
+                connection.close();
+            } catch (SQLException e) {
+                // closing anyway
+            }
+            connection = null;
+        }
+    }
+}
