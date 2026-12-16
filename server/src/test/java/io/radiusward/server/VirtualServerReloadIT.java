@@ -179,6 +179,56 @@ class VirtualServerReloadIT {
         }
     }
 
+    /**
+     * A reload that fails at any step after stores were built (a virtual server's own policies, a new virtual server's
+     * policies once its handler is built, no NAS entry left, default's policies) closes every store it built and
+     * changes nothing: the next good reload starts from what ran before.
+     */
+    @Test
+    void aReloadThatFailsAtAnyStepClosesEverythingItBuiltAndChangesNothing() throws Exception {
+        Map<String, String> settings = base();
+        settings.putAll(Map.of(
+                "virtual-server.harbour.auth.stores", "own",
+                "virtual-server.harbour.auth.store.own.type", "counted"));
+        Map<String, Map<String, String>> failures = new java.util.LinkedHashMap<>();
+        failures.put("harbour's own policies", Map.of("virtual-server.harbour.auth.time.zone", "Nowhere/Nothing"));
+        failures.put(
+                "a new virtual server's policies, its handler built",
+                Map.of(
+                        "virtual-server.marina.accounting.port", "0",
+                        "virtual-server.marina.auth.port", "0",
+                        "virtual-server.marina.auth.stores", "guests",
+                        "virtual-server.marina.auth.store.guests.type", "counted",
+                        "virtual-server.marina.auth.time.zone", "Nowhere/Nothing"));
+        failures.put("default's policies", Map.of("auth.time.zone", "Nowhere/Nothing"));
+        try (RadiusServer radius = start(settings)) {
+            VirtualServers before = radius.virtualServers();
+            int nas = radius.registry().clients().size();
+            for (Map.Entry<String, Map<String, String>> f : failures.entrySet()) {
+                Map<String, String> broken = new HashMap<>(settings);
+                broken.putAll(f.getValue());
+                assertThat(catchThrowable(() -> radius.reload(Config.of(broken))))
+                        .as(f.getKey())
+                        .hasMessageContaining("time.zone");
+                assertThat(opened.get() - closed.get())
+                        .as(f.getKey() + ": only harbour's store in use is still open")
+                        .isEqualTo(1);
+                assertThat(radius.virtualServers()).as(f.getKey()).isSameAs(before);
+            }
+            Map<String, String> noNas = new HashMap<>(settings);
+            noNas.keySet().removeIf(k -> k.startsWith("nas."));
+            assertThat(catchThrowable(() -> radius.reload(Config.of(noNas)))).hasMessageContaining("no NAS configured");
+            assertThat(opened.get() - closed.get()).as("no NAS entry left").isEqualTo(1);
+            assertThat(radius.registry().clients()).hasSize(nas);
+
+            assertThat(radius.reload(Config.of(settings))).contains("virtual servers with their own stores: 1");
+            assertThat(opened.get() - closed.get())
+                    .as("a good reload replaces harbour's store: the old one stays open for the grace")
+                    .isEqualTo(2);
+            assertThat(pap(radius.authPort(), SECRET)).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+        }
+    }
+
     @Test
     void aRemovedVirtualServersOwnStoresAreClosedAfterTheGrace() throws Exception {
         Map<String, String> settings = base();
