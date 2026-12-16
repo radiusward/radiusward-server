@@ -109,8 +109,9 @@ final class VirtualServersApi implements HttpHandler {
         String name = path.startsWith(PATH + "/") ? path.substring(PATH.length() + 1) : "";
         VirtualServers.VirtualServer v = server.virtualServers().named(name);
         ConfigDatabase stored = server.configDatabase();
-        if (v == null && stored != null && scope.reaches(name) && stored.row(name) != null) {
-            refusedRow(exchange, stored, name); // stored but never applied: still to be read, fixed or deleted
+        ConfigRow storedRow = v == null && stored != null ? stored.row(name) : null; // read once: a poll may replace it
+        if (storedRow != null && scope.reaches(name)) {
+            refusedRow(exchange, stored, storedRow); // stored but never applied: still to be read, fixed or deleted
             return;
         }
         if (v == null || !scope.reaches(v.name())) { // another's is as unknown as none
@@ -155,9 +156,9 @@ final class VirtualServersApi implements HttpHandler {
     }
 
     /** A row of the database that this server has not applied: its version, settings and why. */
-    private static void refusedRow(HttpExchange exchange, ConfigDatabase database, String name) throws IOException {
-        ConfigRow row = database.row(name);
-        String why = database.refusal(name);
+    private static void refusedRow(HttpExchange exchange, ConfigDatabase database, ConfigRow row) throws IOException {
+        String name = row.name();
+        String why = database.refusal(name); // null if it was applied meanwhile
         exchange.getResponseHeaders().set("ETag", "\"" + row.version() + "\"");
         HttpJson.respond(
                 exchange,
