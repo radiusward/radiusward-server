@@ -18,6 +18,7 @@ import io.radiusward.export.FencedException;
 import io.radiusward.export.SessionSnapshot;
 import io.radiusward.export.SinkContext;
 import io.radiusward.radius.dictionary.DictionaryLoader;
+import io.radiusward.testing.DockerRequirement;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -45,7 +46,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.testcontainers.DockerClientFactory;
 import org.testcontainers.kafka.KafkaContainer;
 
 /** Against a real broker (the official {@code apache/kafka} image, KRaft), as the sink guide asks of every sink. */
@@ -65,8 +65,7 @@ class KafkaSinkTest extends AccountingSinkContract {
 
     @BeforeAll
     static void startKafka() {
-        DockerRequirement.check(
-                DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
+        DockerRequirement.check();
         kafka = new KafkaContainer("apache/kafka:4.4.0");
         kafka.start();
     }

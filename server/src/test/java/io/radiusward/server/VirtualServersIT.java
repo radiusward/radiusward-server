@@ -366,12 +366,10 @@ class VirtualServersIT {
         }
     }
 
-    private static int decide(int port, String user, String password) throws Exception {
-        byte[] request =
-                AuthAgentTest.accessRequest((int) (System.nanoTime() & 0xFF), user, password, AuthAgentTest.SECRET);
-        Reply reply = exchange(request, port);
-        assertThat(reply).as("an answer from port " + port).isNotNull();
-        return reply.packet()[0] & 0xFF;
+    private static int decide(int port, String user, String password) {
+        int code = Logins.pap(port, AuthAgentTest.SECRET, user, password);
+        assertThat(code).as("an answer from port " + port).isNotEqualTo(-1);
+        return code;
     }
 
     /**

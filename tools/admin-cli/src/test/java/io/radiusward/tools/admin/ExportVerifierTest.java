@@ -14,12 +14,11 @@ import io.radiusward.protocol.SessionStatus;
 import io.radiusward.radius.dictionary.DictionaryLoader;
 import io.radiusward.server.EventKeys;
 import io.radiusward.sink.postgres.PostgresSink;
-import io.radiusward.testing.Await;
+import io.radiusward.testing.Postgres;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -29,36 +28,30 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.testcontainers.DockerClientFactory;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /** {@code admin verify-export} finds every kind of problem in a real database. Skipped without Docker. */
 class ExportVerifierTest {
 
     private static final int NAS = 7;
-    private static PostgreSQLContainer postgres;
+    private static Postgres postgres;
 
     @TempDir
     Path dir;
 
     @BeforeAll
     static void start() throws Exception {
-        DockerRequirement.check(
-                DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
-        postgres = new PostgreSQLContainer("postgres:17-alpine");
-        postgres.start();
-        Await.database(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        postgres = Postgres.start();
     }
 
     @AfterAll
     static void stop() {
         if (postgres != null) {
-            postgres.stop();
+            postgres.close();
         }
     }
 
     private static Connection connect() throws java.sql.SQLException {
-        return DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        return postgres.connect();
     }
 
     private static UUID key(String sessionId) {
@@ -92,13 +85,7 @@ class ExportVerifierTest {
             sink.open(new SinkContext(
                     "pg",
                     0,
-                    Map.of(
-                            "url",
-                            postgres.getJdbcUrl(),
-                            "user",
-                            postgres.getUsername(),
-                            "password",
-                            postgres.getPassword()),
+                    Map.of("url", postgres.url(), "user", postgres.user(), "password", postgres.password()),
                     new Attributes(DictionaryLoader.loadBundled())));
             List<SessionSnapshot> rows = new ArrayList<>();
             rows.add(row("ok", 1, SessionSnapshot.State.STOPPED, 30));
@@ -137,11 +124,11 @@ class ExportVerifierTest {
                         new String[] {
                             "verify-export",
                             "--jdbc-url",
-                            postgres.getJdbcUrl(),
+                            postgres.url(),
                             "--jdbc-user",
-                            postgres.getUsername(),
+                            postgres.user(),
                             "--jdbc-password",
-                            postgres.getPassword(),
+                            postgres.password(),
                             "--ack-log",
                             acks.toString(),
                             "--nas-id",
@@ -163,13 +150,7 @@ class ExportVerifierTest {
             sink.open(new SinkContext(
                     "pg-tacacs",
                     0,
-                    Map.of(
-                            "url",
-                            postgres.getJdbcUrl(),
-                            "user",
-                            postgres.getUsername(),
-                            "password",
-                            postgres.getPassword()),
+                    Map.of("url", postgres.url(), "user", postgres.user(), "password", postgres.password()),
                     new Attributes(DictionaryLoader.loadBundled())));
             sink.write(new Batch("pg-tacacs", 1, 0, 1000, 0, List.of(), List.of(), TacacsExportVerifierTest.records()));
         }
@@ -178,11 +159,11 @@ class ExportVerifierTest {
                         new String[] {
                             "verify-export",
                             "--jdbc-url",
-                            postgres.getJdbcUrl(),
+                            postgres.url(),
                             "--jdbc-user",
-                            postgres.getUsername(),
+                            postgres.user(),
                             "--jdbc-password",
-                            postgres.getPassword(),
+                            postgres.password(),
                             "--tacacs-ack-log",
                             TacacsExportVerifierTest.acks(dir).toString(),
                             "--nas-id",

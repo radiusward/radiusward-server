@@ -12,9 +12,8 @@ import io.radiusward.auth.IdentityStore;
 import io.radiusward.auth.StoreContext;
 import io.radiusward.auth.StoreUnavailableException;
 import io.radiusward.auth.UserRecord;
-import io.radiusward.testing.Await;
+import io.radiusward.testing.Postgres;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
@@ -25,21 +24,15 @@ import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.testcontainers.DockerClientFactory;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /** The SQL store against PostgreSQL with the FreeRADIUS table layout (Testcontainers; skipped without Docker). */
 class SqlStoreTest {
 
-    private static PostgreSQLContainer postgres;
+    private static Postgres postgres;
 
     @BeforeAll
     static void startPostgres() throws Exception {
-        DockerRequirement.check(
-                DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
-        postgres = new PostgreSQLContainer("postgres:17-alpine");
-        postgres.start();
-        Await.database(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        postgres = Postgres.start();
         try (Connection c = connect();
                 Statement st = c.createStatement()) {
             // the FreeRADIUS layout (columns as the radcheck schema names them)
@@ -72,17 +65,17 @@ class SqlStoreTest {
     @AfterAll
     static void stopPostgres() {
         if (postgres != null) {
-            postgres.stop();
+            postgres.close();
         }
     }
 
     private static Connection connect() throws SQLException {
-        return DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        return postgres.connect();
     }
 
     private static IdentityStore store(Map<String, String> extra) {
-        Map<String, String> settings = new HashMap<>(Map.of(
-                "url", postgres.getJdbcUrl(), "user", postgres.getUsername(), "password", postgres.getPassword()));
+        Map<String, String> settings =
+                new HashMap<>(Map.of("url", postgres.url(), "user", postgres.user(), "password", postgres.password()));
         settings.putAll(extra);
         return new SqlStoreProvider().create(new StoreContext("main", settings, 4));
     }
@@ -170,9 +163,9 @@ class SqlStoreTest {
     @Test
     void theFullPoolMakesBorrowersWaitUntilTheirTimeout() throws Exception {
         java.util.Properties credentials = new java.util.Properties();
-        credentials.setProperty("user", postgres.getUsername());
-        credentials.setProperty("password", postgres.getPassword());
-        ConnectionPool pool = new ConnectionPool(postgres.getJdbcUrl(), credentials, 1, Duration.ofMillis(2_000));
+        credentials.setProperty("user", postgres.user());
+        credentials.setProperty("password", postgres.password());
+        ConnectionPool pool = new ConnectionPool(postgres.url(), credentials, 1, Duration.ofMillis(2_000));
         try {
             java.sql.Connection only = pool.borrow();
             Thread releaser = new Thread(() -> {
@@ -187,14 +180,13 @@ class SqlStoreTest {
             assertThat(pool.borrow()).as("handed over when released").isSameAs(only);
             releaser.join();
 
-            ConnectionPool impatient =
-                    new ConnectionPool(postgres.getJdbcUrl(), credentials, 1, Duration.ofMillis(200));
+            ConnectionPool impatient = new ConnectionPool(postgres.url(), credentials, 1, Duration.ofMillis(200));
             java.sql.Connection held = impatient.borrow();
             assertThatThrownBy(impatient::borrow).hasMessageContaining("no free database connection within 200 ms");
 
             java.util.concurrent.atomic.AtomicReference<Throwable> failure =
                     new java.util.concurrent.atomic.AtomicReference<>();
-            ConnectionPool patient = new ConnectionPool(postgres.getJdbcUrl(), credentials, 1, Duration.ofSeconds(30));
+            ConnectionPool patient = new ConnectionPool(postgres.url(), credentials, 1, Duration.ofSeconds(30));
             java.sql.Connection busy = patient.borrow();
             Thread waiter = new Thread(() -> {
                 try {

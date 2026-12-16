@@ -23,7 +23,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.utility.MountableFile;
@@ -51,8 +50,7 @@ class TacacsInteropIT {
 
     @BeforeAll
     static void start() throws Exception {
-        DockerRequirement.check(
-                DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
+        DockerRequirement.check();
         clients = new GenericContainer<>(TestImages.image("tacacs-client"))
                 .withExtraHost("host.docker.internal", "host-gateway");
         clients.start();

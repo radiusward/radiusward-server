@@ -4,11 +4,11 @@
  */
 package io.radiusward.store.ldap;
 
+import io.radiusward.testing.DockerRequirement;
 import io.radiusward.testing.images.TestImages;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.containers.wait.strategy.WaitAllStrategy;
@@ -29,8 +29,7 @@ final class SambaAd {
     private SambaAd() {}
 
     static synchronized GenericContainer<?> start() {
-        DockerRequirement.check(
-                DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
+        DockerRequirement.check();
         if (container == null) {
             GenericContainer<?> c = new GenericContainer<>(TestImages.image("samba-ad"))
                     .withPrivilegedMode(true) // Samba keeps ACLs in extended attributes

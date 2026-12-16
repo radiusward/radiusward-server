@@ -29,6 +29,20 @@
             <artifactId>allure-java-commons</artifactId>
             <scope>compile</scope>
         </dependency>
+        <dependency>
+            <!-- DockerRequirement: aborts a test without Docker; every module's tests have JUnit already -->
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-api</artifactId>
+            <scope>compile</scope>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <!-- Postgres and DockerRequirement.check(): only the modules whose tests use Docker declare them too -->
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers-postgresql</artifactId>
+            <scope>compile</scope>
+            <optional>true</optional>
+        </dependency>
     </dependencies>
 
 </project>

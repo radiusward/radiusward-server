@@ -11,16 +11,14 @@ import io.qameta.allure.Feature;
 import io.qameta.allure.Link;
 import io.radiusward.common.config.Config;
 import io.radiusward.testing.Await;
+import io.radiusward.testing.Postgres;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.testcontainers.DockerClientFactory;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * The default counter queries (ADR 0049) against PostgreSQL with the sink's {@code accounting_session} columns: time
@@ -34,24 +32,19 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
         url = "https://github.com/radiusward/radiusward-server/blob/main/docs/adr/0049-time-and-usage-limits.md")
 class UsageCountersIT {
 
-    private PostgreSQLContainer postgres;
+    private Postgres postgres;
 
     @AfterEach
     void stop() {
         if (postgres != null) {
-            postgres.stop();
+            postgres.close();
         }
     }
 
     @Test
     void defaultQueriesOverTheExportedSessions() throws Exception {
-        DockerRequirement.check(
-                DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
-        postgres = new PostgreSQLContainer("postgres:17-alpine");
-        postgres.start();
-        Await.database(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
-        try (Connection c = DriverManager.getConnection(
-                        postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        postgres = Postgres.start();
+        try (Connection c = postgres.connect();
                 Statement s = c.createStatement()) {
             s.execute("CREATE TABLE accounting_session (user_name text, session_seconds bigint,"
                     + " input_octets bigint NOT NULL, output_octets bigint NOT NULL, started_at timestamptz,"
@@ -78,9 +71,9 @@ class UsageCountersIT {
                 "auth.counter.data.check", "Max-Monthly-Octets",
                 "auth.counter.data.kind", "octets",
                 "auth.counter.data.reset", "monthly",
-                "auth.counter.sql.url", postgres.getJdbcUrl(),
-                "auth.counter.sql.user", postgres.getUsername(),
-                "auth.counter.sql.password", postgres.getPassword(),
+                "auth.counter.sql.url", postgres.url(),
+                "auth.counter.sql.user", postgres.user(),
+                "auth.counter.sql.password", postgres.password(),
                 "auth.time.zone", "UTC")));
         UsageCounters.Counter daily = counters.counters().get(0);
         UsageCounters.Counter data = counters.counters().get(1);
@@ -107,24 +100,23 @@ class UsageCountersIT {
                 "auth.counter.mine.query",
                 "SELECT COUNT(*) FROM accounting_session WHERE user_name = ? AND started_at >= ?",
                 "auth.counter.sql.url",
-                postgres.getJdbcUrl(),
+                postgres.url(),
                 "auth.counter.sql.user",
-                postgres.getUsername(),
+                postgres.user(),
                 "auth.counter.sql.password",
-                postgres.getPassword())));
+                postgres.password())));
         assertThat(ownQuery.usage(ownQuery.counters().get(0), "alice", "harbour", today))
                 .as("a query of one's own with two parameters still runs, over every virtual server")
                 .isEqualTo(4);
         UsageCounters connectionOnly = UsageCounters.from(Config.of(Map.of(
-                "auth.counter.sql.url", postgres.getJdbcUrl(),
-                "auth.counter.sql.user", postgres.getUsername(),
-                "auth.counter.sql.password", postgres.getPassword())));
+                "auth.counter.sql.url", postgres.url(),
+                "auth.counter.sql.user", postgres.user(),
+                "auth.counter.sql.password", postgres.password())));
         assertThat(connectionOnly.counters()).isEmpty();
         assertThat(connectionOnly.firstLogin("bob", "default")).isEqualTo(Instant.parse("2027-01-15T06:00:00Z"));
 
         // the authentication log in the same database (ADR 0058), its table as a server before ADR 0074 made it
-        try (Connection c = DriverManager.getConnection(
-                        postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        try (Connection c = postgres.connect();
                 Statement s = c.createStatement()) {
             s.execute("CREATE TABLE auth_log (id bigserial PRIMARY KEY, authdate timestamptz NOT NULL, nas text NOT"
                     + " NULL, username text, calling_station_id text, reply text NOT NULL, reason text)");
@@ -132,9 +124,9 @@ class UsageCountersIT {
                     + " VALUES ('2027-01-15T07:00:00Z', 'edge', 'earlier', 'Access-Accept')");
         }
         try (AuthLog log = AuthLog.from(Config.of(Map.of(
-                "auth.log.sql.url", postgres.getJdbcUrl(),
-                "auth.log.sql.user", postgres.getUsername(),
-                "auth.log.sql.password", postgres.getPassword())))) {
+                "auth.log.sql.url", postgres.url(),
+                "auth.log.sql.user", postgres.user(),
+                "auth.log.sql.password", postgres.password())))) {
             log.record(new AuthLog.Entry(Instant.parse("2027-01-15T08:00:00Z"), "edge", "alice", "aa", true, null));
             log.record(new AuthLog.Entry(
                     Instant.parse("2027-01-15T08:00:01Z"), "edge", "bob", null, false, "outside Login-Time"));
@@ -143,8 +135,7 @@ class UsageCountersIT {
             Await.until(Duration.ofSeconds(5), "the entries written", () -> log.written() == 3);
             assertThat(log.written()).isEqualTo(3);
         }
-        try (Connection c = DriverManager.getConnection(
-                        postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        try (Connection c = postgres.connect();
                 Statement s = c.createStatement();
                 java.sql.ResultSet r =
                         s.executeQuery("SELECT username, virtual_server FROM auth_log ORDER BY authdate")) {
@@ -157,8 +148,7 @@ class UsageCountersIT {
                     .containsExactly("earlier default", "alice default", "bob default", "anna harbour");
             s.execute("DELETE FROM auth_log WHERE username IN ('earlier', 'anna')");
         }
-        try (Connection c = DriverManager.getConnection(
-                        postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        try (Connection c = postgres.connect();
                 Statement s = c.createStatement();
                 java.sql.ResultSet r =
                         s.executeQuery("SELECT username, reply, reason, nas FROM auth_log ORDER BY authdate")) {

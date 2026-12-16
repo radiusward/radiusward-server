@@ -12,6 +12,7 @@ import io.qameta.allure.Feature;
 import io.qameta.allure.Link;
 import io.radiusward.common.config.Config;
 import io.radiusward.eap.Milenage;
+import io.radiusward.testing.DockerRequirement;
 import io.radiusward.testing.TestPki;
 import io.radiusward.testing.images.TestImages;
 import java.io.File;
@@ -27,7 +28,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.utility.MountableFile;
@@ -83,8 +83,7 @@ class ExternalEapComparisonIT {
         assumeTrue(Boolean.getBoolean("radiusward.interop"), "interop profile not active");
         Optional<Path> binary = ExternalRadiusServer.binary();
         assumeTrue(binary.isPresent(), "no radiusd installed");
-        DockerRequirement.check(
-                DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
+        DockerRequirement.check();
 
         TestPki pki = new TestPki(dir, "comparison");
         TestPki.Issued laptop = pki.client("alice");
