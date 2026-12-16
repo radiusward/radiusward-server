@@ -156,8 +156,8 @@ final class ServerReload {
         private final Config raw;
         private final VirtualServers current;
         private final VirtualServers next;
-        /** What this plan built and must close unless committed, in the order built. */
-        private final List<AutoCloseable> built = new ArrayList<>();
+        /** What this plan built and must close unless committed. */
+        private final Rollback built = new Rollback();
 
         private NasRegistry fresh;
         private Duration delay;
@@ -170,7 +170,6 @@ final class ServerReload {
         private final List<AccessHandler> retired = new ArrayList<>();
         private TacacsRulesFile tacacsRules;
         private TacacsRules nextTacacs;
-        private boolean committed;
 
         private Plan(Config raw, VirtualServers current, VirtualServers next) {
             this.raw = raw;
@@ -185,8 +184,7 @@ final class ServerReload {
 
         /** Registers {@code c} to be closed unless the plan is committed; returns it. */
         private <T extends AutoCloseable> T built(T c) {
-            built.add(c);
-            return c;
+            return built.add(c);
         }
 
         private void build() {
@@ -243,9 +241,7 @@ final class ServerReload {
                     AuthStores ownStores = built(AuthStores.from(
                             view, workers, dictionary, defaults.stores().plugins()));
                     StoreAccessHandler h = new StoreAccessHandler(ownStores, dictionary, System::currentTimeMillis);
-                    built.set(
-                            built.size() - 1,
-                            h); // ownStores, the last built: closed with its handler from now on, once
+                    built.replaceNewest(h); // ownStores: closed with its handler from now on, once
                     h.policies(AccessPolicies.from(view, dictionary));
                     h.proxyInner(defaults.innerProxy()); // default's realms: it has none of its own
                     nextHandlers[v.index()] = h;
@@ -263,7 +259,7 @@ final class ServerReload {
          * @return what was applied
          */
         String commit(Tracer tracer, Duration retireGrace) {
-            committed = true; // from here on, what was built belongs to what uses it
+            built.keep(); // from here on, what was built belongs to what uses it
             int before = registry.clients().size();
             directory.publish(next); // the agent, the workers and CoA see the new virtual servers at once
             if (nextHandlers != null) {
@@ -310,13 +306,7 @@ final class ServerReload {
         /** Closes everything built unless committed, newest first; nothing in use is touched. */
         @Override
         public void close() {
-            if (committed) {
-                return;
-            }
-            for (int i = built.size() - 1; i >= 0; i--) {
-                CloseHelper.quietClose(built.get(i));
-            }
-            built.clear();
+            built.close();
         }
     }
 

@@ -229,6 +229,25 @@ class VirtualServerReloadIT {
         }
     }
 
+    /**
+     * A start that fails after the virtual servers' own handlers are built and before the threads run (here: a TACACS+
+     * rules file that cannot be read) closes those handlers' stores too, not only default's.
+     */
+    @Test
+    void aStartThatFailsHalfwayClosesTheVirtualServersOwnStores() throws Exception {
+        Map<String, String> settings = base();
+        settings.putAll(Map.of(
+                "virtual-server.harbour.auth.stores", "own",
+                "virtual-server.harbour.auth.store.own.type", "counted",
+                "tacacs.enabled", "true",
+                "tacacs.plain.port", "0",
+                "nas.local.tacacs.key", "tacacs-key",
+                "tacacs.rules", dir.resolve("no-rules").toString()));
+        assertThat(catchThrowable(() -> start(settings))).hasMessageContaining("tacacs.rules: cannot read");
+        assertThat(opened).as("harbour's store was opened").hasValue(1);
+        assertThat(closed).as("and closed again: the start left nothing open").hasValue(1);
+    }
+
     @Test
     void aRemovedVirtualServersOwnStoresAreClosedAfterTheGrace() throws Exception {
         Map<String, String> settings = base();
