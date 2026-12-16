@@ -97,7 +97,35 @@ final class ConfigDatabase implements AutoCloseable {
             String error,
             Long requestsPerMinute,
             Boolean exposed,
-            Instant updatedAt) {}
+            Instant updatedAt,
+            boolean stale) {
+
+        /** A row as a server reports it: not stale. */
+        PortRow(
+                int serverId,
+                String virtualServer,
+                String transport,
+                String address,
+                int port,
+                String state,
+                String error,
+                Long requestsPerMinute,
+                Boolean exposed,
+                Instant updatedAt) {
+            this(
+                    serverId,
+                    virtualServer,
+                    transport,
+                    address,
+                    port,
+                    state,
+                    error,
+                    requestsPerMinute,
+                    exposed,
+                    updatedAt,
+                    false);
+        }
+    }
 
     /** What the API writes (V6c) and the port state (V6d): the database's tables, or a test's maps. */
     interface Store extends Source {
@@ -124,8 +152,11 @@ final class ConfigDatabase implements AutoCloseable {
         /** This RADIUS server's ports, replacing what it wrote before. */
         void ports(int serverId, List<PortRow> rows) throws SQLException;
 
-        /** Every server's ports of {@code virtualServer}. */
-        List<PortRow> ports(String virtualServer) throws SQLException;
+        /**
+         * Every server's ports of {@code virtualServer}, {@code stale} when not reported for {@code stale}: by the
+         * database's clock, the one that stamped them, so the servers' clocks need not agree.
+         */
+        List<PortRow> ports(String virtualServer, Duration stale) throws SQLException;
     }
 
     /** The settings keys of a catch-all (V6b), turned into its NAS entry. */
@@ -144,6 +175,27 @@ final class ConfigDatabase implements AutoCloseable {
     private Map<String, String> refused = new TreeMap<>();
     /** The rows as last read: nothing is reloaded while they stay the same. */
     private List<Row> lastRead;
+
+    /** What readers see without waiting for the lock a slow database may hold: published after every change. */
+    private record View(
+            java.util.SortedSet<String> names,
+            List<Row> rows,
+            int applied,
+            Map<String, String> refused,
+            String error,
+            Instant lastCheck) {}
+
+    private volatile View view = new View(new TreeSet<>(), List.of(), 0, Map.of(), null, null);
+
+    private void publish() {
+        view = new View(
+                java.util.Collections.unmodifiableSortedSet(new TreeSet<>(applied.keySet())),
+                lastRead == null ? List.of() : List.copyOf(lastRead),
+                applied.size(),
+                java.util.Collections.unmodifiableMap(new TreeMap<>(refused)),
+                error,
+                lastCheck);
+    }
 
     private final Set<String> logged = new TreeSet<>();
     private volatile String error; // the last failure to read, null after a good read
@@ -192,10 +244,17 @@ final class ConfigDatabase implements AutoCloseable {
                 check.accept(effective);
                 applied = candidates;
                 lastRead = rows;
+                publish();
                 return effective;
             } catch (ConfigException e) {
                 String name = rowOf(e.getMessage(), candidates.keySet());
                 if (name == null) {
+                    for (Map.Entry<String, String> r : refused.entrySet()) { // a file entry naming a refused row
+                        if (e.getMessage().contains("no virtual server " + r.getKey() + ";")) {
+                            throw new ConfigException(e.getMessage() + ". " + r.getKey() + " is a virtual server of the"
+                                    + " configuration database that was refused: " + r.getValue());
+                        }
+                    }
                     throw e; // the file's, not a row's
                 }
                 refuse(name, candidates.get(name).version(), e.getMessage());
@@ -214,7 +273,7 @@ final class ConfigDatabase implements AutoCloseable {
                 lastCheck = Instant.now();
                 return rows;
             } catch (SQLException e) {
-                error = e.getMessage();
+                error = UNREADABLE;
                 if (System.nanoTime() - deadline >= 0) {
                     throw new ConfigException("config.sql.url: the configuration database cannot be read within "
                             + timeout.toSeconds() + "s (config.sql.start.timeout): " + e.getMessage());
@@ -276,19 +335,42 @@ final class ConfigDatabase implements AutoCloseable {
      *
      * @return whether anything was applied
      */
-    synchronized boolean check(Function<Config, String> reload) {
+    boolean check(Function<Config, String> reload) {
         List<Row> rows;
         try {
-            rows = source.read();
+            rows = source.read(); // without this lock: a slow database never holds up /state or the API's reads
         } catch (SQLException e) {
-            if (!Objects.equals(error, e.getMessage())) {
-                LOG.warn(
-                        "configuration database not readable, the virtual servers stay as they are: {}",
-                        e.getMessage());
+            synchronized (this) {
+                if (!Objects.equals(error, UNREADABLE)) {
+                    LOG.warn(
+                            "configuration database not readable, the virtual servers stay as they are: {}",
+                            e.getMessage());
+                }
+                error = UNREADABLE; // the details (host, user) stay in the log
+                publish();
             }
-            error = e.getMessage();
             return false;
         }
+        synchronized (this) {
+            try {
+                return apply(rows, reload);
+            } finally {
+                publish();
+            }
+        }
+    }
+
+    /** Said in /state and to API clients when the database fails: what failed, never its host or user. */
+    static final String UNREADABLE = "the configuration database cannot be read; the RADIUS server's log has why";
+
+    /** A reload's refusal as said to clients: a configuration mistake as it is, anything else by its kind. */
+    private static String why(RuntimeException e) {
+        return e instanceof ConfigException
+                ? e.getMessage()
+                : "the reload failed: " + e.getClass().getSimpleName();
+    }
+
+    private boolean apply(List<Row> rows, Function<Config, String> reload) {
         if (error != null) {
             LOG.info("configuration database readable again");
         }
@@ -308,7 +390,10 @@ final class ConfigDatabase implements AutoCloseable {
             applied = wanted;
             LOG.info("configuration database applied: {}", summary);
             return true;
-        } catch (ConfigException e) {
+        } catch (RuntimeException e) { // any failure, not only a mistake in the settings: one at a time below
+            if (!(e instanceof ConfigException)) {
+                LOG.warn("configuration database: the reload failed, trying one virtual server at a time", e);
+            }
             // one at a time from what runs now: each change kept only if it validates on its own
             Map<String, Row> now = new TreeMap<>(applied);
             Set<String> names = new TreeSet<>(now.keySet());
@@ -329,8 +414,8 @@ final class ConfigDatabase implements AutoCloseable {
                     reload.apply(file.with(properties(trial)));
                     now = trial;
                     any = true;
-                } catch (ConfigException one) {
-                    refuse(name, want == null ? -1 : want.version(), one.getMessage());
+                } catch (RuntimeException one) {
+                    refuse(name, want == null ? -1 : want.version(), why(one));
                 }
             }
             applied = now;
@@ -338,11 +423,27 @@ final class ConfigDatabase implements AutoCloseable {
         }
     }
 
-    /** A SIGHUP or {@code POST /reload}: the file read again, with the rows in use. */
+    /**
+     * A SIGHUP or {@code POST /reload}: the file read again with the rows as last read, shaped against the new file
+     * (a name the file now defines is the file's). A failure keeps everything, the file before included.
+     */
     synchronized String reloadFile(Config next, Function<Config, String> reload) {
-        String summary = reload.apply(next.with(properties(applied)));
-        this.file = next;
-        return summary;
+        Config previous = file;
+        Map<String, String> refusedBefore = refused;
+        file = next;
+        try {
+            refused = new TreeMap<>();
+            Map<String, Row> wanted = shaped(lastRead == null ? List.of() : lastRead);
+            String summary = reload.apply(next.with(properties(wanted)));
+            applied = wanted;
+            return summary;
+        } catch (RuntimeException e) {
+            file = previous;
+            refused = refusedBefore;
+            throw e;
+        } finally {
+            publish();
+        }
     }
 
     /** The rows that have their shape: no name of the file, no nested values. Refusals noted for the others. */
@@ -422,6 +523,10 @@ final class ConfigDatabase implements AutoCloseable {
                 out.put("virtual-server." + r.name() + "." + k, v);
             }
         });
+        if (r.settings().containsKey("api.token")) { // tokens apply at a restart: they live in the file
+            throw new ConfigException("virtual-server." + r.name() + ".api.token: set in the configuration file;"
+                    + " a token in the database would only take effect at the next restart");
+        }
         if (catchAll.isEmpty()) {
             return out;
         }
@@ -475,8 +580,8 @@ final class ConfigDatabase implements AutoCloseable {
     }
 
     /** The names of the virtual servers in use from the database, in name order. */
-    synchronized java.util.SortedSet<String> names() {
-        return java.util.Collections.unmodifiableSortedSet(new TreeSet<>(applied.keySet())); // never hash-ordered
+    java.util.SortedSet<String> names() {
+        return view.names(); // in name order, never hash-ordered; without the lock
     }
 
     /** A setting and what is wrong with it, for a {@code 422}. */
@@ -518,6 +623,12 @@ final class ConfigDatabase implements AutoCloseable {
         }
     }
 
+    /** A 503 that says what failed but not the database's host or user: those go to the log. */
+    private static Refused unavailable(String what, SQLException e) {
+        LOG.warn("configuration database cannot be {}: {}", what, e.getMessage());
+        return new Refused(503, "the configuration database cannot be " + what + "; the RADIUS server's log has why");
+    }
+
     private Store store() throws Refused {
         if (source instanceof Store store) {
             return store;
@@ -536,11 +647,16 @@ final class ConfigDatabase implements AutoCloseable {
     }
 
     /** The row of {@code name} as last read, for the API; {@code null} for none. */
-    synchronized Row row(String name) {
-        if (lastRead == null) {
-            return null;
-        }
-        return lastRead.stream().filter(r -> r.name().equals(name)).findFirst().orElse(null);
+    Row row(String name) {
+        return view.rows().stream()
+                .filter(r -> r.name().equals(name))
+                .findFirst()
+                .orElse(null);
+    }
+
+    /** Why row {@code name} is not in use (or only an older version of it), {@code null} when it is. */
+    String refusal(String name) {
+        return view.refused().get(name);
     }
 
     /** Whether the configuration file defines virtual server {@code name}: the API never changes it. */
@@ -569,7 +685,7 @@ final class ConfigDatabase implements AutoCloseable {
         try {
             version = store.create(name, settings, by, secret == null ? null : seal.seal(name, secret));
         } catch (SQLException e) {
-            throw new Refused(503, "the configuration database cannot be written: " + e.getMessage());
+            throw unavailable("written", e);
         }
         if (version < 0) {
             throw new Refused(409, "virtual server " + name + " exists already");
@@ -595,7 +711,7 @@ final class ConfigDatabase implements AutoCloseable {
         try {
             current = fresh(name);
         } catch (SQLException e) {
-            throw new Refused(503, "the configuration database cannot be read: " + e.getMessage());
+            throw unavailable("read", e);
         }
         if (current == null) {
             throw new Refused(404, "no such virtual server");
@@ -619,7 +735,7 @@ final class ConfigDatabase implements AutoCloseable {
                     secret == null ? null : seal.seal(name, secret),
                     !catchAll && current.secret() != null);
         } catch (SQLException e) {
-            throw new Refused(503, "the configuration database cannot be written: " + e.getMessage());
+            throw unavailable("written", e);
         }
         if (version == -1) {
             throw new Refused(412, "virtual server " + name + " was changed meanwhile; read it again");
@@ -640,12 +756,23 @@ final class ConfigDatabase implements AutoCloseable {
         if (inFile(name)) {
             throw new Refused(409, "virtual server " + name + " is defined in the configuration file");
         }
+        Map<String, Row> without = new TreeMap<>(applied);
+        without.remove(name);
+        try { // what still names it (the file's NAS entries) would stop every RADIUS server's next start
+            Config effective = file.with(properties(without));
+            ServerMain.check(effective);
+            if (reloadCheck != null) {
+                reloadCheck.accept(effective);
+            }
+        } catch (ConfigException | IllegalArgumentException e) {
+            throw new Refused(409, "virtual server " + name + " is still in use: " + e.getMessage());
+        }
         try {
             if (!store().delete(name)) {
                 throw new Refused(404, "no such virtual server");
             }
         } catch (SQLException e) {
-            throw new Refused(503, "the configuration database cannot be written: " + e.getMessage());
+            throw unavailable("written", e);
         }
         LOG.info("virtual server {} deleted by {}", name, by);
         applyNow();
@@ -660,6 +787,14 @@ final class ConfigDatabase implements AutoCloseable {
             throw new Refused(422, List.of(new Problem("overlap", "from 0s to 30d")));
         }
         Row current = catchAllRow(name);
+        if (current.previousUntil() != null && current.previousUntil().isAfter(Instant.now())) {
+            throw new Refused(
+                    409,
+                    "virtual server " + name + ": the previous secret is accepted until "
+                            + current.previousUntil()
+                            + "; end that overlap first (secret/end-overlap), so devices still on it"
+                            + " are not cut off");
+        }
         String secret = SecretSeal.newSecret();
         Instant until = Instant.now().plus(overlap).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
         try {
@@ -667,7 +802,7 @@ final class ConfigDatabase implements AutoCloseable {
                 throw new Refused(409, "virtual server " + name + " has no catch-all secret");
             }
         } catch (SQLException e) {
-            throw new Refused(503, "the configuration database cannot be written: " + e.getMessage());
+            throw unavailable("written", e);
         }
         LOG.info(
                 "virtual server {}: catch-all secret rotated by {}, the previous one accepted for {}",
@@ -684,7 +819,7 @@ final class ConfigDatabase implements AutoCloseable {
         try {
             store().endOverlap(name);
         } catch (SQLException e) {
-            throw new Refused(503, "the configuration database cannot be written: " + e.getMessage());
+            throw unavailable("written", e);
         }
         LOG.info("virtual server {}: the previous catch-all secret ended by {}", name, by);
         applyNow();
@@ -698,7 +833,7 @@ final class ConfigDatabase implements AutoCloseable {
         try {
             current = fresh(name);
         } catch (SQLException e) {
-            throw new Refused(503, "the configuration database cannot be read: " + e.getMessage());
+            throw unavailable("read", e);
         }
         if (current == null) {
             throw new Refused(404, "no such virtual server");
@@ -765,8 +900,14 @@ final class ConfigDatabase implements AutoCloseable {
 
     /** {@code w}, saying why this server refused to apply it if it did: stored, but not in use. */
     private Written applied(String name, Written w) {
+        if (reload == null) {
+            return w;
+        }
+        if (error != null) {
+            return w.refused("stored; " + UNREADABLE + ", so it is not applied here yet");
+        }
         String why = refused.get(name);
-        return why == null || reload == null ? w : w.refused(why);
+        return why == null ? w : w.refused(why);
     }
 
     /** This server applies a write at once; the others at their next check. */
@@ -792,7 +933,7 @@ final class ConfigDatabase implements AutoCloseable {
 
     /** Every server's ports of {@code virtualServer}, for the API (V6d); empty without a store. */
     List<PortRow> ports(String virtualServer) throws SQLException {
-        return source instanceof Store store ? store.ports(virtualServer) : List.of();
+        return source instanceof Store store ? store.ports(virtualServer, stale()) : List.of();
     }
 
     /** How old a port row may be before its server counts as no longer reporting: three checks. */
@@ -801,17 +942,18 @@ final class ConfigDatabase implements AutoCloseable {
     }
 
     /** For {@code /state}: rows in use, refusals, the last check and read failure. */
-    synchronized void writeState(io.radiusward.common.management.JsonWriter json) {
+    void writeState(io.radiusward.common.management.JsonWriter json) {
+        View v = view;
         json.object("configDatabase")
-                .field("rows", lastRead == null ? 0 : lastRead.size())
-                .field("applied", applied.size())
-                .field("lastCheck", lastCheck == null ? "" : lastCheck.toString());
-        if (error != null) {
-            json.field("error", error);
+                .field("rows", v.rows().size())
+                .field("applied", v.applied())
+                .field("lastCheck", v.lastCheck() == null ? "" : v.lastCheck().toString());
+        if (v.error() != null) {
+            json.field("error", v.error());
         }
-        if (!refused.isEmpty()) {
+        if (!v.refused().isEmpty()) {
             json.object("refused");
-            refused.forEach(json::field);
+            v.refused().forEach(json::field);
             json.end();
         }
         json.end();
@@ -1084,7 +1226,8 @@ final class ConfigDatabase implements AutoCloseable {
         @Override
         public synchronized void ports(int serverId, List<PortRow> rows) throws SQLException {
             transaction(c -> {
-                try (PreparedStatement d = c.prepareStatement("DELETE FROM server_port_state WHERE server_id = ?")) {
+                try (PreparedStatement d = c.prepareStatement("DELETE FROM server_port_state WHERE server_id = ?"
+                        + " OR updated_at < now() - interval '1 day'")) {
                     d.setInt(1, serverId);
                     d.executeUpdate();
                 }
@@ -1110,12 +1253,14 @@ final class ConfigDatabase implements AutoCloseable {
         }
 
         @Override
-        public synchronized List<PortRow> ports(String virtualServer) throws SQLException {
+        public synchronized List<PortRow> ports(String virtualServer, Duration stale) throws SQLException {
             try (PreparedStatement st = connection()
-                    .prepareStatement("SELECT server_id, virtual_server, transport,"
-                            + " address, port, state, error, requests_per_minute, exposed, updated_at FROM server_port_state"
-                            + " WHERE virtual_server = ? ORDER BY server_id, transport, port")) {
-                st.setString(1, virtualServer);
+                    .prepareStatement("SELECT server_id, virtual_server, transport, address, port, state, error,"
+                            + " requests_per_minute, exposed, updated_at,"
+                            + " updated_at < now() - make_interval(secs => ?) FROM server_port_state"
+                            + " WHERE virtual_server = ? ORDER BY server_id, transport, address, port")) {
+                st.setDouble(1, stale.toMillis() / 1000.0);
+                st.setString(2, virtualServer);
                 try (ResultSet rs = st.executeQuery()) {
                     List<PortRow> out = new ArrayList<>();
                     while (rs.next()) {
@@ -1129,7 +1274,8 @@ final class ConfigDatabase implements AutoCloseable {
                                 rs.getString(7),
                                 rs.getObject(8) == null ? null : rs.getLong(8),
                                 rs.getObject(9) == null ? null : rs.getBoolean(9),
-                                rs.getTimestamp(10).toInstant()));
+                                rs.getTimestamp(10).toInstant(),
+                                rs.getBoolean(11)));
                     }
                     return out;
                 }

@@ -160,7 +160,8 @@ final class Restrictions {
             }
             long used;
             try {
-                used = counters.usage(counter, user, UsageCounters.periodStart(counter.reset(), local));
+                used = counters.usage(
+                        counter, user, context.virtualServerName(), UsageCounters.periodStart(counter.reset(), local));
             } catch (Exception e) {
                 once.warn(
                         "counter-unavailable:" + counter.name(),
@@ -284,7 +285,7 @@ final class Restrictions {
         }
         Instant first;
         try {
-            first = c.firstLogin(user);
+            first = c.firstLogin(user, context.virtualServerName());
         } catch (Exception e) {
             once.warn(
                     "expire-after-unavailable",

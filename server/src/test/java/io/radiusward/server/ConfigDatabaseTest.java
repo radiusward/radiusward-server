@@ -144,7 +144,10 @@ class ConfigDatabaseTest {
         rows = null;
         assertThat(db.check(this::reload)).isFalse();
         assertThat(db.names()).containsExactly("harbour");
-        assertThat(state(db)).contains("\"error\":\"connection refused\"");
+        assertThat(state(db))
+                .contains("\"error\":\"" + ConfigDatabase.UNREADABLE + "\"")
+                .as("the database's own message (host, user) stays in the log")
+                .doesNotContain("connection refused");
         rows = new ArrayList<>(List.of(row("harbour", 1, "accounting.port", "21813")));
         assertThat(db.check(this::reload)).as("back, unchanged").isFalse();
         assertThat(state(db)).doesNotContain("\"error\"");

@@ -229,6 +229,22 @@ final class TacacsAgent implements Agent {
 
     @Override
     public void onStart() {
+        try {
+            open();
+        } catch (RuntimeException e) {
+            failed = true; // said at once: nothing waits for a listener that will never bind
+            throw e;
+        }
+    }
+
+    /** Whether opening a listener failed: the agent stopped, its ports are not served. */
+    private volatile boolean failed;
+
+    boolean failed() {
+        return failed;
+    }
+
+    private void open() {
         String where = config.host() + ":" + config.tlsPort();
         try {
             selector = Selector.open();

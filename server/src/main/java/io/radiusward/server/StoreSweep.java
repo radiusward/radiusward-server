@@ -122,30 +122,32 @@ final class StoreSweep implements Runnable {
                 if (!running || name == null || nas == null || virtualServer == null) {
                     continue; // a virtual server with stores of its own is not looked up in default's
                 }
-                String user = VirtualServers.DEFAULT.equals(virtualServer) ? name : virtualServer + "/" + name;
-                if (!seen.add(user)) {
+                // always prefixed: a name has no '/', so default's user "harbour/alice" is never harbour's "alice"
+                String key = virtualServer + "/" + name;
+                String user = VirtualServers.DEFAULT.equals(virtualServer) ? name : key; // as logged
+                if (!seen.add(key)) {
                     continue;
                 }
                 increment(Counter.USERS);
                 UserDirectory.Review review = stores.review(nas, name, s.identity());
                 if (review.code() == AccessHandler.DROP) {
                     increment(Counter.UNAVAILABLE);
-                    List<AttributeItem> before = previous.get(user);
+                    List<AttributeItem> before = previous.get(key);
                     if (before != null) {
-                        current.put(user, before); // nothing learnt: compare with what was known next time
+                        current.put(key, before); // nothing learnt: compare with what was known next time
                     }
                 } else if (review.code() == AccessHandler.REJECT && (review.found() || config.disconnectMissing())) {
                     LOG.info("store sweep: {} is rejected now, disconnecting", user);
                     coa.disconnectUser(name, virtualServer);
                     increment(Counter.DISCONNECTED);
                 } else if (review.code() == AccessHandler.REJECT) {
-                    List<AttributeItem> before = previous.get(user);
+                    List<AttributeItem> before = previous.get(key);
                     if (before != null) {
-                        current.put(user, before); // missing but kept (e.g. a store being rewritten): remember
+                        current.put(key, before); // missing but kept (e.g. a store being rewritten): remember
                     }
                 } else if (review.code() == AccessHandler.ACCEPT) {
-                    current.put(user, review.reply());
-                    List<AttributeItem> before = previous.get(user);
+                    current.put(key, review.reply());
+                    List<AttributeItem> before = previous.get(key);
                     if (before != null
                             && !before.equals(review.reply())
                             && !review.reply().isEmpty()) {

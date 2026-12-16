@@ -178,6 +178,22 @@ final class RadsecAgent implements Agent {
 
     @Override
     public void onStart() {
+        try {
+            open();
+        } catch (RuntimeException e) {
+            failed = true; // said at once: nothing waits for a listener that will never bind
+            throw e;
+        }
+    }
+
+    /** Whether opening a listener failed: the agent stopped, its ports are not served. */
+    private volatile boolean failed;
+
+    boolean failed() {
+        return failed;
+    }
+
+    private void open() {
         String where = config.host() + ":" + config.port();
         try {
             selector = Selector.open();
@@ -632,25 +648,31 @@ final class RadsecAgent implements Agent {
                 close(c);
             }
         }
-        try {
-            if (server != null) {
-                server.close();
-            }
-            if (tcpAuth != null) {
-                tcpAuth.close();
-                tcpAccounting.close();
-            }
-            for (Listener l : others) {
-                l.channel().close();
-            }
-            if (dtls != null) {
+        // each on its own: after a start that failed midway some are null, and one failing must not keep the rest open
+        quietly(server);
+        quietly(tcpAuth);
+        quietly(tcpAccounting);
+        for (Listener l : others) {
+            quietly(l.channel());
+        }
+        if (dtls != null) {
+            try {
                 dtls.close();
+            } catch (IOException | RuntimeException e) {
+                LOG.warn("closing the DTLS sockets: {}", e.toString());
             }
-            if (selector != null) {
-                selector.close();
-            }
-        } catch (IOException e) {
-            LOG.warn("closing the RadSec socket: {}", e.toString());
+        }
+        quietly(selector);
+    }
+
+    private static void quietly(java.io.Closeable c) {
+        if (c == null) {
+            return;
+        }
+        try {
+            c.close();
+        } catch (IOException | RuntimeException e) {
+            LOG.warn("closing a RadSec socket: {}", e.toString());
         }
     }
 

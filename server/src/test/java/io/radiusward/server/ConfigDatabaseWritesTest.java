@@ -104,7 +104,7 @@ class ConfigDatabaseWritesTest {
         }
 
         @Override
-        public List<ConfigDatabase.PortRow> ports(String virtualServer) throws SQLException {
+        public List<ConfigDatabase.PortRow> ports(String virtualServer, Duration stale) throws SQLException {
             return ports.stream()
                     .filter(p -> p.virtualServer().equals(virtualServer))
                     .toList();
@@ -325,6 +325,97 @@ class ConfigDatabaseWritesTest {
             assertThat(memory.rows).as("stored all the same").containsKey("harbour");
             assertThat(db.names()).isEmpty();
         }
+    }
+
+    @Test
+    void aDeleteThatTheFileStillNeedsIsRefusedNotStored() throws Exception {
+        Config file = FILE.with(Map.of(
+                "nas.hotel.address", "10.0.0.9",
+                "nas.hotel.secret", "s",
+                "nas.hotel.virtual-server", "harbour"));
+        memory.rows.put("harbour", new ConfigDatabase.Row("harbour", Map.of("accounting.port", "21813"), 1));
+        try (ConfigDatabase db = new ConfigDatabase(memory, Duration.ofSeconds(5), seal)) {
+            db.atStart(file, Duration.ofSeconds(1), ServerMain::check);
+            ConfigDatabase.Refused inUse = refused(() -> db.delete("harbour", "t"));
+            assertThat(inUse.status).isEqualTo(409);
+            assertThat(inUse.getMessage()).contains("still in use").contains("nas.hotel.virtual-server");
+            assertThat(memory.rows)
+                    .as("never stored: every server's next start would fail")
+                    .containsKey("harbour");
+        }
+    }
+
+    @Test
+    void aSecondRotationWaitsForTheOverlapToEnd() throws Exception {
+        try (ConfigDatabase db = started(seal)) {
+            db.create("harbour", Map.of("accounting.port", "21813", "catch-all.address", "10.0.0.0/24"), "t");
+            db.rotate("harbour", Duration.ofHours(1), "t");
+            ConfigDatabase.Refused again = refused(() -> db.rotate("harbour", Duration.ofHours(1), "t"));
+            assertThat(again.status).isEqualTo(409);
+            assertThat(again.getMessage()).contains("end that overlap first");
+            db.endOverlap("harbour", "t");
+            assertThat(db.rotate("harbour", Duration.ofHours(1), "t").secret()).isNotNull();
+        }
+    }
+
+    @Test
+    void anApiTokenBelongsInTheFile() throws Exception {
+        try (ConfigDatabase db = started(seal)) {
+            ConfigDatabase.Refused token = refused(() ->
+                    db.create("harbour", Map.of("accounting.port", "21813", "api.token", "a-token-of-sixteen+"), "t"));
+            assertThat(token.status).isEqualTo(422);
+            assertThat(token.problems.getFirst().field()).isEqualTo("api.token");
+        }
+    }
+
+    @Test
+    void aReloadThatFailsOtherwiseIsARefusalNotALostAnswer() throws Exception {
+        try (ConfigDatabase db = new ConfigDatabase(memory, Duration.ofSeconds(5), seal)) {
+            db.atStart(FILE, Duration.ofSeconds(1), ServerMain::check);
+            db.start(c -> {
+                if (c.has("virtual-server.harbour.accounting.port")) {
+                    throw new IllegalStateException("a store plug-in failed");
+                }
+                return "ok";
+            });
+            ConfigDatabase.Written w = db.create("harbour", Map.of("accounting.port", "21813"), "t");
+            assertThat(w.refusal()).isEqualTo("the reload failed: IllegalStateException");
+            assertThat(db.refusal("harbour")).isEqualTo(w.refusal());
+            assertThat(db.row("harbour")).as("stored: GET shows it with why").isNotNull();
+        }
+    }
+
+    @Test
+    void aFileReloadThatNowDefinesARowsNameKeepsTheFiles() throws Exception {
+        memory.rows.put("lounge", new ConfigDatabase.Row("lounge", Map.of("accounting.port", "21833"), 1));
+        try (ConfigDatabase db = started(seal)) {
+            assertThat(db.names()).containsExactly("lounge");
+            db.reloadFile(FILE.with(Map.of("virtual-server.lounge.accounting.port", "21834")), c -> {
+                ServerMain.check(c);
+                reloads.add(c);
+                return "ok";
+            });
+            assertThat(reloads.getLast().string("virtual-server.lounge.accounting.port"))
+                    .as("the file wins")
+                    .isEqualTo("21834");
+            assertThat(db.names()).isEmpty();
+            assertThat(db.refusal("lounge")).contains("defined in the configuration file too");
+        }
+    }
+
+    @Test
+    void secretsAreNeverShownUnlessTheyOnlySayWhereTheyComeFrom() {
+        assertThat(VirtualServersApi.redacted(Map.of(
+                        "auth.store.db.password", "hunter2",
+                        "auth.store.db.url", "jdbc:postgresql://db/radius",
+                        "proxy.home.a.secret", "${env:HOME_A}",
+                        "auth.eap.tls.key", "/etc/key.pem",
+                        "api.token", "abcdefghijklmnop")))
+                .containsEntry("auth.store.db.password", "(hidden)")
+                .containsEntry("auth.store.db.url", "jdbc:postgresql://db/radius")
+                .containsEntry("proxy.home.a.secret", "${env:HOME_A}")
+                .containsEntry("auth.eap.tls.key", "(hidden)")
+                .containsEntry("api.token", "(hidden)");
     }
 
     @Test

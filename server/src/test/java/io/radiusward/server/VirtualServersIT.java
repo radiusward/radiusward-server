@@ -190,6 +190,22 @@ class VirtualServersIT {
                         .as("writes need the configuration database (V6c)")
                         .isEqualTo(409);
                 assertThat(post.body()).contains("no configuration database (config.sql.url)");
+                for (String[] write : new String[][] {
+                    {"POST", base},
+                    {"DELETE", base + "/harbour"},
+                    {"POST", base + "/harbour/secret/rotate"},
+                    {"POST", base + "/harbour/ports/1812/close"}
+                }) {
+                    HttpResponse<String> scoped = client.send(
+                            HttpRequest.newBuilder(URI.create(write[1]))
+                                    .header("Authorization", "Bearer a-harbour-token-of-16")
+                                    .method(write[0], HttpRequest.BodyPublishers.noBody())
+                                    .build(),
+                            HttpResponse.BodyHandlers.ofString());
+                    assertThat(scoped.statusCode())
+                            .as("a virtual server's own token reads only: " + write[0] + " " + write[1])
+                            .isEqualTo(403);
+                }
             } finally {
                 http.stop(0);
             }

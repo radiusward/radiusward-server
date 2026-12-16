@@ -222,7 +222,9 @@ final class AuthAgent implements Agent, Proxy.Replies {
 
     /** The proxy of virtual server {@code index}, {@code null} when it proxies nothing. */
     Proxy proxy(int index) {
-        return proxies == null ? proxy : proxies[index];
+        Proxy[] by = proxies;
+        // a virtual server added by a reload has none of its own (refused otherwise): default's
+        return by == null || index >= by.length ? proxy : by[index];
     }
 
     /** Every proxy once: {@code default}'s and the virtual servers' own. */

@@ -142,6 +142,26 @@ class VirtualServerStreamsIT {
                     .contains("\"radsec\":{\"port\":" + harbourRadsec + ",\"state\":\"listening\"}")
                     .contains("\"tcp\":{\"authPort\":" + harbourTcp);
 
+            // entries bound to connections change with a restart only: removed or moved, the reload is refused
+            Map<String, String> removed = new HashMap<>(settings);
+            removed.keySet().removeIf(k -> k.startsWith("nas.venue."));
+            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(removed))))
+                    .hasMessageContaining("nas.venue: an entry reached over RadSec, DTLS, TCP or TACACS+");
+            Map<String, String> toDefault = new HashMap<>(settings);
+            toDefault.remove("nas.hotel.virtual-server");
+            toDefault.put("nas.hotel.address", "127.0.0.2");
+            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(toDefault))))
+                    .hasMessageContaining("nas.hotel: an entry reached over");
+            assertThat(radsec(harbourRadsec, "venue-1", "guest-1", "lounge-pass"))
+                    .as("nothing reloaded: venue still harbour's")
+                    .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+
+            Map<String, String> rehosted = new HashMap<>(settings);
+            rehosted.put("virtual-server.harbour.listen.host", "0.0.0.0");
+            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(rehosted))))
+                    .as("its listeners stay on the address they bound: a change is refused, not half done")
+                    .hasMessageContaining("change with a restart");
+
             Map<String, String> moved = new HashMap<>(settings);
             moved.put("virtual-server.harbour.tcp.auth.port", Integer.toString(io.radiusward.testing.Ports.freePort()));
             assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(moved))))
@@ -149,6 +169,77 @@ class VirtualServerStreamsIT {
             assertThat(tcp(harbourTcp, "guest-1", "lounge-pass", HOTEL))
                     .as("nothing reloaded")
                     .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+        }
+    }
+
+    /** V2c over plain TCP: the previous secret is accepted there too until its end (its secret is the UDP one). */
+    @Test
+    void thePreviousSecretWorksOverPlainTcpDuringItsOverlap() throws Exception {
+        Path staff = Files.writeString(dir.resolve("staff-tcp"), "nemo    Cleartext-Password := \"arctangent\"\n");
+        Map<String, String> settings = new HashMap<>(Map.of(
+                "auth.stores", "staff",
+                "auth.store.staff.type", "file",
+                "auth.store.staff.path", staff.toString(),
+                "auth.plugins.dir", dir.resolve("no-plugins").toString(),
+                "auth.reject.delay", "0s",
+                "radius.tcp.enabled", "true",
+                "radius.tcp.auth.port", "0",
+                "radius.tcp.acct.port", "0"));
+        settings.putAll(Map.of(
+                "nas.local.address", "127.0.0.1",
+                "nas.local.secret", "the-new-secret",
+                "nas.local.secret.previous", new String(AuthAgentTest.SECRET, StandardCharsets.US_ASCII),
+                "nas.local.secret.previous.until",
+                        java.time.Instant.now().plusSeconds(3600).toString(),
+                "nas.local.tcp", "true"));
+        Config config = Config.of(settings);
+        AuthConfig auth = new AuthConfig(true, 0, 2, 256, 4096, Duration.ofSeconds(10));
+        ServerConfig server = UdpAgentTest.config(
+                Duration.ZERO, 1024, dir.resolve("aeron-tcp").toString());
+        try (RadiusServer radius = RadiusServer.builder(server, NasRegistry.from(config))
+                .auth(auth)
+                .handlerFactory(RadiusServer.storeHandler(config, auth))
+                .radsec(RadsecConfig.from(config, "127.0.0.1"))
+                .start()) {
+            int port = radius.tcpPort(true);
+            assertThat(tcp(port, "nemo", "arctangent", "the-new-secret".getBytes(StandardCharsets.US_ASCII)))
+                    .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+            assertThat(tcp(port, "nemo", "arctangent", AuthAgentTest.SECRET))
+                    .as("the previous secret, before its end")
+                    .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+        }
+    }
+
+    /** A stream port already taken: reported failed at once, never waited on, and closed cleanly. */
+    @Test
+    void aStreamPortThatCannotBeBoundIsReportedFailedAtOnce() throws Exception {
+        try (java.net.ServerSocket squatter =
+                new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
+            Map<String, String> settings = new HashMap<>(Map.of(
+                    "radsec.enabled", "true",
+                    "radsec.port", "0",
+                    "radsec.certificate", pki.serverPem.toString(),
+                    "radsec.key", pki.serverKey.toString(),
+                    "radsec.ca", pki.caPem.toString(),
+                    "nas.local.address", "127.0.0.1",
+                    "nas.local.secret", "s",
+                    "nas.local.radsec", "true",
+                    "virtual-server.harbour.accounting.port", "0"));
+            settings.put("virtual-server.harbour.radsec.port", Integer.toString(squatter.getLocalPort()));
+            Config config = Config.of(settings);
+            ServerConfig server = UdpAgentTest.config(
+                    Duration.ZERO, 1024, dir.resolve("aeron-busy").toString());
+            RadiusServer radius = RadiusServer.builder(server, NasRegistry.from(config))
+                    .radsec(RadsecConfig.from(config, "127.0.0.1"))
+                    .virtualServers(VirtualServers.from(config, "127.0.0.1", server.listenPort(), -1))
+                    .start();
+            long started = System.nanoTime();
+            assertThat(radius.streamPort("harbour", "radsec")).isEqualTo(-1);
+            assertThat(radius.stateJson()).contains("\"radsec\":{\"port\":-1,\"state\":\"failed\"}");
+            assertThat(Duration.ofNanos(System.nanoTime() - started))
+                    .as("no 5 s wait per call for a listener that will never bind")
+                    .isLessThan(Duration.ofSeconds(3));
+            radius.close(); // a start that failed midway closes without an error
         }
     }
 

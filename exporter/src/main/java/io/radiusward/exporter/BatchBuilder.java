@@ -218,17 +218,24 @@ public final class BatchBuilder implements StateMachineReplica.OutcomeListener, 
     }
 
     /**
-     * Keeps the latest snapshot of a session in this batch. A start time known from an earlier snapshot of the same
-     * batch is carried over, since sinks keep their stored start time only when a snapshot has none.
+     * Keeps the latest snapshot of a session in this batch. What an earlier snapshot of the same batch knew and this one
+     * does not (a closure without an event knows only the session) is carried over: the start time, the session id, the
+     * attributes, the NAS device and the virtual server (ADR 0074), since sinks keep a stored value only when a snapshot
+     * has none, and within one batch only the last snapshot reaches them.
      */
     private void put(SessionSnapshot s) {
-        SessionSnapshot previous = sessions.get(s.sessionKey());
-        if (s.startedAt() == null && previous != null && previous.startedAt() != null) {
+        SessionSnapshot p = sessions.get(s.sessionKey());
+        if (p != null
+                && ((s.startedAt() == null && p.startedAt() != null)
+                        || (s.acctSessionId() == null && p.acctSessionId() != null)
+                        || (s.rawAttributes() == null && p.rawAttributes() != null)
+                        || (s.nasDevice() == null && p.nasDevice() != null)
+                        || (s.virtualServer() == null && p.virtualServer() != null))) {
             s = new SessionSnapshot(
                     s.sessionKey(),
                     s.projectionVersion(),
                     s.nasId(),
-                    s.acctSessionId(),
+                    s.acctSessionId() != null ? s.acctSessionId() : p.acctSessionId(),
                     s.state(),
                     s.closeCause(),
                     s.statusType(),
@@ -236,11 +243,11 @@ public final class BatchBuilder implements StateMachineReplica.OutcomeListener, 
                     s.inputOctets(),
                     s.outputOctets(),
                     s.lastReceivedAt(),
-                    previous.startedAt(),
+                    s.startedAt() != null ? s.startedAt() : p.startedAt(),
                     s.stoppedAt(),
-                    s.rawAttributes(),
-                    s.nasDevice(),
-                    s.virtualServer());
+                    s.rawAttributes() != null ? s.rawAttributes() : p.rawAttributes(),
+                    s.nasDevice() != null ? s.nasDevice() : p.nasDevice(),
+                    s.virtualServer() != null ? s.virtualServer() : p.virtualServer());
         }
         sessions.put(s.sessionKey(), s);
     }

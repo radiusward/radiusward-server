@@ -164,9 +164,11 @@ final class UdpAgent implements Agent {
                 (from, route, length) -> onPacket(from, null, route, length));
     }
 
-    /** The virtual servers after a reload (V5a): their keys and names now, their sockets when the agent next receives. */
+    /**
+     * The virtual servers after a reload (V5a): their sockets when the agent next receives; after {@link #names} and
+     * the NAS registry, so a packet on a new socket finds every table grown.
+     */
     void virtualServersChanged(VirtualServers servers) {
-        names(servers);
         sockets.plan(servers);
     }
 
@@ -180,9 +182,14 @@ final class UdpAgent implements Agent {
         sockets.close(virtualServer, port);
     }
 
-    private void names(VirtualServers servers) {
-        this.userSalts = UserKeys.salts(servers);
-        UnsafeBuffer[] names = new UnsafeBuffer[servers.size()];
+    /**
+     * The virtual servers' keys and names by index. A removed one keeps its own (its index is never given again), so a
+     * packet already on its way is still keyed and named as it was, never as {@code default}'s.
+     */
+    void names(VirtualServers servers) {
+        this.userSalts = UserKeys.salts(userSalts, servers);
+        UnsafeBuffer[] names =
+                java.util.Arrays.copyOf(virtualServerNames, Math.max(virtualServerNames.length, servers.size()));
         for (VirtualServers.VirtualServer v : servers.all()) {
             names[v.index()] = new UnsafeBuffer(
                     v.index() == 0

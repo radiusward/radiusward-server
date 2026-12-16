@@ -57,6 +57,8 @@ final class DtlsServer {
         final String name;
         final DatagramChannel channel;
         final Map<InetSocketAddress, Association> byAddress = new HashMap<>();
+        /** Whether its virtual server has entries found by certificate alone: only then may strangers start a handshake. */
+        boolean byCertificate;
 
         Socket(int virtualServer, String name, DatagramChannel channel) {
             this.virtualServer = virtualServer;
@@ -219,6 +221,7 @@ final class DtlsServer {
             channel.bind(new InetSocketAddress(host, port));
             channel.configureBlocking(false);
             Socket socket = new Socket(virtualServer, name, channel);
+            socket.byCertificate = certificateOnly.stream().anyMatch(c -> registry.virtualServerOf(c) == virtualServer);
             channel.register(selector, SelectionKey.OP_READ, socket);
             sockets.add(socket);
         } catch (IOException | RuntimeException e) {
@@ -329,7 +332,7 @@ final class DtlsServer {
             return null;
         }
         NasClient nas = registry.lookup(socket.virtualServer, from.getAddress()); // its socket's virtual server only
-        if ((nas == null || !dtlsIndex.containsKey(nas.name())) && certificateOnly.isEmpty()) {
+        if ((nas == null || !dtlsIndex.containsKey(nas.name())) && !socket.byCertificate) { // its own virtual server's
             counts.increment(Counter.NAS_REFUSED); // no state for strangers
             return null;
         }

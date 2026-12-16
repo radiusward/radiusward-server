@@ -38,6 +38,46 @@ class ForwardedRequestTest {
     }
 
     @Test
+    void anotherVirtualServersEventsStayWithItUnlessListed() {
+        ExportEvent harbours = withVirtualServer(event("alice@partner.example", NOW), "harbour");
+        ExportEvent defaults = withVirtualServer(event("alice@partner.example", NOW), null);
+        ForwardedRequest plain = new ForwardedRequest(List.of("partner.example"), false, () -> NOW);
+        assertThat(plain.forwarded(defaults))
+                .as("default's, as before virtual servers")
+                .isTrue();
+        assertThat(plain.forwarded(harbours))
+                .as("harbour's realm of the same name is its own tenant's: never to default's home servers")
+                .isFalse();
+        ForwardedRequest harbour =
+                new ForwardedRequest(List.of("partner.example"), List.of("harbour"), false, () -> NOW);
+        assertThat(harbour.forwarded(harbours)).isTrue();
+        assertThat(harbour.forwarded(defaults)).isFalse();
+        ForwardedRequest every = new ForwardedRequest(List.of("partner.example"), List.of("*"), false, () -> NOW);
+        assertThat(every.forwarded(harbours)).isTrue();
+        assertThat(every.forwarded(defaults)).isTrue();
+    }
+
+    private static ExportEvent withVirtualServer(ExportEvent e, String virtualServer) {
+        return new ExportEvent(
+                e.eventId(),
+                e.logPosition(),
+                e.commitTime(),
+                e.nasId(),
+                e.serverId(),
+                e.sessionKey(),
+                e.acctSessionId(),
+                e.statusType(),
+                e.outcome(),
+                e.sessionTime(),
+                e.eventTimestamp(),
+                e.inputOctets(),
+                e.outputOctets(),
+                e.rawAttributes(),
+                e.nasDevice(),
+                virtualServer);
+    }
+
+    @Test
     void theDelaySinceTheCommitIsAddedAndTheRealmStrippedIfConfigured() {
         byte[] delayFive = {41, 6, 0, 0, 0, 5};
         byte[] messageAuthenticator = new byte[18];

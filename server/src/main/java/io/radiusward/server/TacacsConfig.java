@@ -158,8 +158,12 @@ public record TacacsConfig(
             throw new ConfigException("tacacs.enabled: no NAS entry allows it; set nas.<name>.tacacs = true (TLS) or"
                     + " nas.<name>.tacacs.key (plain TACACS+)");
         }
-        boolean tls = devices.values().stream().anyMatch(Device::tls);
-        boolean plain = devices.values().stream().anyMatch(d -> d.key() != null);
+        boolean tls = devices.values().stream().anyMatch(Device::tls); // the certificate: any device over TLS
+        // default's own listeners open only for default's devices (ADR 0074): a virtual server's use its own ports
+        boolean defaultTls =
+                devices.entrySet().stream().anyMatch(e -> e.getValue().tls() && ofDefault(config, e.getKey()));
+        boolean plain =
+                devices.entrySet().stream().anyMatch(e -> e.getValue().key() != null && ofDefault(config, e.getKey()));
         if (tls && config.string("tacacs.tls.ca", "").isBlank()) {
             throw new ConfigException(
                     "tacacs.tls.ca: required, devices over TLS authenticate with certificates (RFC 9887)");
@@ -167,7 +171,7 @@ public record TacacsConfig(
         return new TacacsConfig(
                 true,
                 listenHost,
-                tls ? config.port("tacacs.tls.port", 300) : -1,
+                defaultTls ? config.port("tacacs.tls.port", 300) : -1,
                 plain ? config.port("tacacs.plain.port", 49) : -1,
                 tls ? credentials(config) : null,
                 config.integer("tacacs.connections", 256, 1, TacacsLink.MAX_CONNECTIONS),
@@ -200,6 +204,13 @@ public record TacacsConfig(
     }
 
     /** The NAS entries with {@code nas.<name>.tacacs = true} or a {@code nas.<name>.tacacs.key}. */
+    /** Whether NAS entry {@code name} is {@code default}'s. */
+    static boolean ofDefault(Config config, String name) {
+        return config.string("nas." + name + ".virtual-server", VirtualServers.DEFAULT)
+                .trim()
+                .equals(VirtualServers.DEFAULT);
+    }
+
     static Map<String, Device> devices(Config config) {
         Map<String, Device> devices = new TreeMap<>();
         for (String name : config.names("nas")) {

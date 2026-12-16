@@ -424,6 +424,24 @@ class BatchBuilderTest {
     }
 
     @Test
+    void aClosureInTheSameBatchKeepsWhatTheStartKnew() {
+        BatchBuilder builder = new BatchBuilder("pg", true);
+        StateMachineReplica replica = replica(builder, 0);
+        command(replica, 1, AccountingStateMachine.STATUS_START, 0, 1_780_000_000L, 1_000, 7, "ap-1", "harbour");
+        command(replica, 99, AccountingStateMachine.STATUS_ACCOUNTING_ON, 0, 1_780_000_100L, 100_000, 7, "", "harbour");
+        Batch batch = builder.take(1);
+        SessionSnapshot s = session(batch, 1);
+        assertThat(s.state()).as("closed in this batch").isNotEqualTo(SessionSnapshot.State.ACTIVE);
+        assertThat(s.virtualServer())
+                .as("the Start in the same batch knew it: never erased to unknown, which sinks write as NULL")
+                .isEqualTo("harbour");
+        assertThat(s.acctSessionId()).isNotNull();
+        assertThat(s.nasDevice()).isEqualTo("ap-1");
+        assertThat(s.rawAttributes()).isNotNull();
+        assertThat(s.startedAt()).isNotNull();
+    }
+
+    @Test
     void lostStopEndsTheSessionAtItsLastEventNotAtTheSweep() {
         BatchBuilder builder = new BatchBuilder("pg", false);
         StateMachineReplica replica = replica(builder, 0);

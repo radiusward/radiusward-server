@@ -420,6 +420,50 @@ class VirtualServersTest {
     }
 
     @Test
+    void aRemovedVirtualServerKeepsItsSaltForRequestsOnTheirWay() {
+        VirtualServers start =
+                VirtualServers.from(config("virtual-server.harbour.accounting.port", "21813"), "0.0.0.0", 1813, -1);
+        long[] salts = UserKeys.salts(new long[] {0}, start);
+        assertThat(salts[1]).isEqualTo(UserKeys.salt("harbour")).isNotZero();
+        VirtualServers next = VirtualServers.from(
+                config("virtual-server.marina.accounting.port", "21823"), "0.0.0.0", 1813, -1, start);
+        long[] after = UserKeys.salts(salts, next);
+        assertThat(after[1]).as("harbour's, removed: never default's 0").isEqualTo(UserKeys.salt("harbour"));
+        assertThat(after[2]).isEqualTo(UserKeys.salt("marina"));
+        assertThat(after[0]).isZero();
+    }
+
+    @Test
+    void defaultsTacacsListenersAreForItsOwnDevicesAndATlsPortNeedsATlsDevice() {
+        Config onlyHarbour = config(
+                "tacacs.enabled", "true",
+                "virtual-server.h.accounting.port", "21813",
+                "virtual-server.h.tacacs.plain.port", "4950",
+                "nas.r.address", "10.0.0.1",
+                "nas.r.secret", "s",
+                "nas.r.tacacs.key", "k",
+                "nas.r.virtual-server", "h");
+        assertThat(VirtualServers.from(onlyHarbour, "0.0.0.0", 1813, -1)
+                        .named("h")
+                        .tacacsPlainPort())
+                .isEqualTo(4950);
+        assertThat(TacacsConfig.from(onlyHarbour, "0.0.0.0").plainPort())
+                .as("only h's device has a key: default's port 49 is not opened, nor needed")
+                .isEqualTo(-1);
+        refused(
+                config(
+                        "tacacs.enabled", "true",
+                        "tacacs.tls.ca", "/ca.pem",
+                        "virtual-server.h.accounting.port", "21813",
+                        "virtual-server.h.tacacs.tls.port", "3301",
+                        "nas.r.address", "10.0.0.1",
+                        "nas.r.tacacs.key", "k",
+                        "nas.r.virtual-server", "h"),
+                -1,
+                "virtual-server.h.tacacs.tls.port: no NAS entry of h uses TACACS+ over TLS");
+    }
+
+    @Test
     void aReloadKeepsIndexesAndNeverGivesOneBack() {
         VirtualServers start = VirtualServers.from(
                 config(

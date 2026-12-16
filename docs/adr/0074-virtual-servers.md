@@ -101,6 +101,17 @@ must also live somewhere other than the properties file, written through an API 
 - **Asking each server for its ports, or Kubernetes for its Service**: needs a list of servers and a route to each,
   or cluster-wide API access; written rows and a list from the chart need neither.
 
+## Review (2026-12-16)
+A review of V1–V6 found and fixed: the proxy table not grown for a virtual server added by a reload; a socket plan
+lost between two reloads; failed binds using up socket slots; moving back to a draining port; stores leaked by a
+failed reload and by a removed virtual server; a removed virtual server's packets keyed as `default`'s; usage
+counters, Expire-After, the `radius` sink and relayed CoA not kept apart by virtual server; a closure erasing the
+virtual server in an export batch; stream connections re-assigned by a reload (now refused); DTLS strangers allowed on
+every socket; a failed stream bind waited on for seconds; `default`'s TACACS+ listeners opened for other virtual
+servers' devices; the previous secret lost over plain TCP; and in the API: secrets shown, a delete that broke the
+next start, overlapping rotations, tokens in rows, scoped closes, internals in errors, the API blocking `/health`, port
+state staleness by each server's clock and a key without the address (migration V4).
+
 ## Consequences
 - Each virtual server needs its ports opened: a firewall rule and, on Kubernetes, the Service's ports (the chart's
   values list them). More sockets per server; a few per virtual server.
