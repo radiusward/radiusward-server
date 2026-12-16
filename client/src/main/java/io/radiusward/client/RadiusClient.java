@@ -337,28 +337,9 @@ public final class RadiusClient implements AutoCloseable {
                 socket.getOutputStream().write(request);
                 socket.getOutputStream().flush();
             } catch (IOException e) {
-                // the connection is gone: its reader says how (its end follows at once on a dead connection)
-                Ended end = endOf(received);
-                if (end != null && end.cause() instanceof javax.net.ssl.SSLException refusal) {
-                    throw refused(refusal);
-                }
-                received.add(new Ended(e)); // the next read reports no answer
+                // the connection is gone: its reader reports how into the queue (a refusal or a close), and the read
+                // that follows acts on it, as on any other end of the connection
             }
-        }
-
-        /** The reader's report of how the connection ended, skipping anything before it; null if it never came. */
-        private static Ended endOf(java.util.concurrent.BlockingQueue<Object> queue) {
-            try {
-                for (Object o; (o = queue.poll(5, java.util.concurrent.TimeUnit.SECONDS)) != null; ) {
-                    if (o instanceof Ended end) {
-                        queue.add(end); // still there for the read that follows
-                        return end;
-                    }
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-            return null;
         }
 
         private UncheckedIOException refused(javax.net.ssl.SSLException e) {
