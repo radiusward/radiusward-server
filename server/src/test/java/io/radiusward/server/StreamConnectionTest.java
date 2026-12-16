@@ -77,14 +77,14 @@ class StreamConnectionTest {
     }
 
     /** The server side of a new connection from {@code client}, bound to the NAS at once as plain TCP is. */
-    private StreamConnection plain(java.net.Socket client, int port) throws IOException {
+    private StreamConnection plain(java.net.Socket client, PortKind port) throws IOException {
         client.connect(listener.getLocalAddress());
         StreamConnection c = connection(null, port);
         c.nas = 0;
         return c;
     }
 
-    private StreamConnection connection(SSLEngine engine, int port) throws IOException {
+    private StreamConnection connection(SSLEngine engine, PortKind port) throws IOException {
         accepted = listener.accept();
         accepted.configureBlocking(false);
         StreamConnection c =
@@ -128,7 +128,7 @@ class StreamConnectionTest {
     @Test
     void packetsAreFramedFromTheStreamHoweverTheyArrive() throws Exception {
         try (java.net.Socket client = new java.net.Socket()) {
-            StreamConnection c = plain(client, RadsecAgent.ACCOUNTING_PORT);
+            StreamConnection c = plain(client, PortKind.TCP_ACCOUNTING);
             OutputStream out = client.getOutputStream();
             byte[] two = new byte[40];
             System.arraycopy(packet(RadiusCode.ACCOUNTING_REQUEST, 1), 0, two, 0, 20);
@@ -146,7 +146,7 @@ class StreamConnectionTest {
     @Test
     void eachPlainPortRefusesTheOtherPortsKind() throws Exception {
         try (java.net.Socket client = new java.net.Socket()) {
-            StreamConnection c = plain(client, RadsecAgent.AUTH_PORT);
+            StreamConnection c = plain(client, PortKind.TCP_AUTH);
             client.getOutputStream().write(packet(RadiusCode.ACCOUNTING_REQUEST, 1));
             client.getOutputStream().write(packet(RadiusCode.ACCESS_REQUEST, 2));
             assertThat(awaitPackets(c, link.toAuth, 1)).containsExactly(2);
@@ -166,7 +166,7 @@ class StreamConnectionTest {
             filled++; // to the last byte
         }
         try (java.net.Socket client = new java.net.Socket()) {
-            StreamConnection c = plain(client, RadsecAgent.ACCOUNTING_PORT);
+            StreamConnection c = plain(client, PortKind.TCP_ACCOUNTING);
             client.getOutputStream().write(packet(RadiusCode.ACCOUNTING_REQUEST, 9));
             Await.until(Duration.ofSeconds(5), "paused", () -> {
                 try {
@@ -199,7 +199,7 @@ class StreamConnectionTest {
     @Test
     void aMalformedLengthClosesTheConnection() throws Exception {
         try (java.net.Socket client = new java.net.Socket()) {
-            StreamConnection c = plain(client, RadsecAgent.ACCOUNTING_PORT);
+            StreamConnection c = plain(client, PortKind.TCP_ACCOUNTING);
             byte[] bad = packet(RadiusCode.ACCOUNTING_REQUEST, 1);
             bad[3] = 19; // shorter than a header (RFC 6613 §2.6.4)
             client.getOutputStream().write(bad);
@@ -219,7 +219,7 @@ class StreamConnectionTest {
     @Test
     void repliesAreWrittenBackAndAClosedPeerIsSeen() throws Exception {
         try (java.net.Socket client = new java.net.Socket()) {
-            StreamConnection c = plain(client, RadsecAgent.ACCOUNTING_PORT);
+            StreamConnection c = plain(client, PortKind.TCP_ACCOUNTING);
             c.send(ByteBuffer.wrap(packet(RadiusCode.ACCOUNTING_RESPONSE, 4)));
             c.flush();
             byte[] reply = client.getInputStream().readNBytes(20);
@@ -250,7 +250,7 @@ class StreamConnectionTest {
             engine.setUseClientMode(false);
             engine.setNeedClientAuth(true);
             engine.beginHandshake();
-            StreamConnection c = connection(engine, 0);
+            StreamConnection c = connection(engine, PortKind.RADSEC);
             Thread handshake = Thread.ofPlatform().start(() -> {
                 try {
                     client.startHandshake();

@@ -124,10 +124,7 @@ final class RadsecPeers {
         NasClient nas = registry.lookup(virtualServer, remote.getAddress());
         Integer index = nas == null ? null : indexes.get(nas.name());
         if (index == null && certificate != null) { // no entry for the address allows it: by certificate alone
-            for (NasClient candidate : byCertificate) {
-                if (registry.virtualServerOf(candidate) != virtualServer) {
-                    continue;
-                }
+            for (NasClient candidate : byCertificate) { // its listener's virtual server's only
                 if (CertificateIdentity.matches(certificate, identityOf.apply(candidate.name()))) {
                     nas = candidate;
                     index = indexes.get(candidate.name());
