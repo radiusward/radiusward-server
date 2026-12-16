@@ -154,10 +154,13 @@ public final class VirtualServers {
             use(usedTcp, host, config.port("radius.tcp.acct.port", 1813), "radius.tcp.acct.port", "TCP");
         }
         boolean tacacs = config.bool("tacacs.enabled", false);
-        if (tacacs && !config.namesWhere("nas", "tacacs").isEmpty()) { // default's listeners open as the devices ask
+        // default's TACACS+ listeners open only for default's own devices (TacacsConfig)
+        if (tacacs && config.namesWhere("nas", "tacacs").stream().anyMatch(n -> TacacsConfig.ofDefault(config, n))) {
             use(usedTcp, host, config.port("tacacs.tls.port", 300), "tacacs.tls.port", "TCP");
         }
-        if (tacacs && config.names("nas").stream().anyMatch(n -> config.has("nas." + n + ".tacacs.key"))) {
+        if (tacacs
+                && config.names("nas").stream()
+                        .anyMatch(n -> config.has("nas." + n + ".tacacs.key") && TacacsConfig.ofDefault(config, n))) {
             use(usedTcp, host, config.port("tacacs.plain.port", 49), "tacacs.plain.port", "TCP");
         }
         List<String> names = names(config);
@@ -221,6 +224,13 @@ public final class VirtualServers {
             if (tacacsTls >= 0 && config.string("tacacs.tls.ca", "").isBlank()) {
                 throw new ConfigException(prefix + "tacacs.tls.port: needs tacacs.tls.ca and the server certificate"
                         + " of tacacs.tls.*, which it uses");
+            }
+            if (tacacsTls >= 0
+                    && config.namesWhere("nas", "tacacs").stream()
+                            .noneMatch(n -> name.equals(config.string("nas." + n + ".virtual-server", "")
+                                    .trim()))) {
+                throw new ConfigException(prefix + "tacacs.tls.port: no NAS entry of " + name + " uses TACACS+ over"
+                        + " TLS (nas.<name>.tacacs = true and nas.<name>.virtual-server = " + name + ")");
             }
             list.add(new VirtualServer(
                     name,

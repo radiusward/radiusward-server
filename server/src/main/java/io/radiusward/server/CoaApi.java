@@ -102,7 +102,13 @@ final class CoaApi implements HttpHandler {
                         ? service.changeUser(q.get("user"), vs, attributes)
                         : service.disconnectUser(q.get("user"), vs);
             } else if (q.containsKey("nas") && q.containsKey("session")) {
-                if (!scope.reaches(service.virtualServerOfNas(q.get("nas")))) {
+                String owner;
+                try {
+                    owner = service.virtualServerOfNas(q.get("nas"));
+                } catch (IllegalArgumentException e) {
+                    owner = null; // unknown: as another's to a scoped token, so names cannot be probed
+                }
+                if (!scope.unrestricted() && (owner == null || !scope.reaches(owner))) {
                     HttpJson.respond(
                             exchange, 403, error("this token reaches virtual server " + scope.virtualServer()));
                     return;

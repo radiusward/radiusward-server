@@ -39,8 +39,29 @@ final class VirtualServersApi implements HttpHandler {
         this.server = server;
     }
 
+    /**
+     * The management server answers on one thread; this API may wait on the configuration database, so it answers on
+     * its own, and /health and /ready never wait behind it.
+     */
+    private static final java.util.concurrent.ExecutorService OWN =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "virtual-servers-api");
+                t.setDaemon(true);
+                return t;
+            });
+
     @Override
-    public void handle(HttpExchange exchange) throws IOException {
+    public void handle(HttpExchange exchange) {
+        OWN.execute(() -> {
+            try {
+                answer(exchange);
+            } catch (IOException | RuntimeException e) {
+                exchange.close(); // the client sees the connection end; nothing half-written stays open
+            }
+        });
+    }
+
+    private void answer(HttpExchange exchange) throws IOException {
         ApiTokens.Scope scope = tokens.scope(exchange);
         if (scope == null) {
             HttpJson.respond(exchange, 401, "{\"error\":\"missing or wrong bearer token\"}");
@@ -51,6 +72,10 @@ final class VirtualServersApi implements HttpHandler {
                 .matcher(path);
         if (exchange.getRequestMethod().equals("POST") && close.matches()) { // V5a: a moved-away port
             String name = close.group(1);
+            if (!scope.unrestricted() && scope.reaches(name)) {
+                HttpJson.respond(exchange, 403, "{\"error\":\"a virtual server's own token reads only\"}");
+                return;
+            }
             if (!scope.reaches(name) || !server.closePort(name, Integer.parseInt(close.group(2)))) {
                 HttpJson.respond(exchange, 404, "{\"error\":\"no such virtual server\"}");
                 return;
@@ -79,6 +104,11 @@ final class VirtualServersApi implements HttpHandler {
         }
         String name = path.startsWith(PATH + "/") ? path.substring(PATH.length() + 1) : "";
         VirtualServers.VirtualServer v = server.virtualServers().named(name);
+        ConfigDatabase stored = server.configDatabase();
+        if (v == null && stored != null && scope.reaches(name) && stored.row(name) != null) {
+            refusedRow(exchange, stored, name); // stored but never applied: still to be read, fixed or deleted
+            return;
+        }
         if (v == null || !scope.reaches(v.name())) { // another's is as unknown as none
             HttpJson.respond(exchange, 404, "{\"error\":\"no such virtual server\"}");
             return;
@@ -93,7 +123,7 @@ final class VirtualServersApi implements HttpHandler {
             json.append(",\"version\":")
                     .append(row.version())
                     .append(",\"settings\":")
-                    .append(ConfigDatabase.Jdbc.json(row.settings()));
+                    .append(ConfigDatabase.Jdbc.json(redacted(row.settings())));
             if (row.secret() != null) {
                 json.append(",\"catchAll\":{\"entry\":")
                         .append(HttpJson.quote(ConfigDatabase.catchAllEntry(name)))
@@ -111,16 +141,43 @@ final class VirtualServersApi implements HttpHandler {
         HttpJson.respond(exchange, 200, json.toString());
     }
 
+    /**
+     * Settings as shown: a value whose key names a secret ({@code password}, {@code secret}, {@code token}, {@code key})
+     * is never shown unless it only names where it comes from ({@code ${env:...}}).
+     */
+    static java.util.Map<String, String> redacted(java.util.Map<String, String> settings) {
+        java.util.Map<String, String> out = new java.util.TreeMap<>();
+        settings.forEach((k, v) -> {
+            String last = k.substring(k.lastIndexOf('.') + 1).toLowerCase(java.util.Locale.ROOT);
+            boolean secret =
+                    last.contains("password") || last.contains("secret") || last.equals("token") || last.equals("key");
+            out.put(k, secret && !v.trim().startsWith("${") ? "(hidden)" : v);
+        });
+        return out;
+    }
+
+    /** A row of the database that this server has not applied: its version, settings and why. */
+    private static void refusedRow(HttpExchange exchange, ConfigDatabase database, String name) throws IOException {
+        ConfigDatabase.Row row = database.row(name);
+        String why = database.refusal(name);
+        exchange.getResponseHeaders().set("ETag", "\"" + row.version() + "\"");
+        HttpJson.respond(
+                exchange,
+                200,
+                "{\"name\":" + HttpJson.quote(name) + ",\"source\":\"database\",\"version\":" + row.version()
+                        + ",\"settings\":" + ConfigDatabase.Jdbc.json(redacted(row.settings())) + ",\"applied\":false"
+                        + ",\"refused\":" + HttpJson.quote(why) + "}");
+    }
+
     /** Every server's ports of {@code name} from {@code server_port_state} (V6d); {@code stale}: not reported lately. */
     private static void servers(StringBuilder json, ConfigDatabase database, String name) {
         java.util.List<ConfigDatabase.PortRow> rows;
         try {
             rows = database.ports(name);
         } catch (java.sql.SQLException e) {
-            json.append(",\"servers\":null,\"serversError\":").append(HttpJson.quote(e.getMessage()));
+            json.append(",\"servers\":null,\"serversError\":").append(HttpJson.quote(ConfigDatabase.UNREADABLE));
             return;
         }
-        java.time.Instant staleBefore = java.time.Instant.now().minus(database.stale());
         json.append(",\"servers\":[");
         for (int i = 0; i < rows.size(); i++) {
             ConfigDatabase.PortRow p = rows.get(i);
@@ -147,7 +204,7 @@ final class VirtualServersApi implements HttpHandler {
             json.append(",\"updatedAt\":")
                     .append(HttpJson.quote(p.updatedAt().toString()))
                     .append(",\"stale\":")
-                    .append(p.updatedAt().isBefore(staleBefore))
+                    .append(p.stale()) // by the database's clock
                     .append('}');
         }
         json.append(']');

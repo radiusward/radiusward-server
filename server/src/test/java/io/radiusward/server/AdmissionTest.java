@@ -40,7 +40,7 @@ class AdmissionTest extends HandlerFixture {
                                 UsageCounters.Reset.MONTHLY,
                                 "",
                                 "Reply-Message")),
-                (counter, user, start) -> {
+                (counter, user, virtualServer, start) -> {
                     if (down[0]) {
                         throw new java.sql.SQLException("down");
                     }
@@ -250,7 +250,7 @@ class AdmissionTest extends HandlerFixture {
         Map<String, java.time.Instant> first = new HashMap<>();
         boolean[] down = {false};
         UsageCounters counters =
-                new UsageCounters(List.of(), (counter, user, start) -> 0, java.time.ZoneOffset.UTC, user -> {
+                new UsageCounters(List.of(), (counter, user, vs, start) -> 0, java.time.ZoneOffset.UTC, (user, vs) -> {
                     if (down[0]) {
                         throw new java.sql.SQLException("down");
                     }

@@ -170,8 +170,10 @@ nas.harbour-aps.virtual-server = harbour-guests
   without `proxy.enabled = true` among them it proxies nothing, whatever `default` does. With none it uses
   `default`'s. A virtual server with its own authentication settings and `proxy.inner` sends its inner users to its
   own realms. Home server names are unique across virtual servers (their metrics stay apart); CoA from home servers
-  (`home.<id>.coa`) is relayed for `default`'s only, and the `radius` sink forwards the accounting of `default`'s
-  realms. As for `default`, proxy settings change with a restart.
+  (`home.<id>.coa`) is relayed for `default`'s only, and looks the user and NAS up in every virtual server that uses
+  `default`'s realms (one found in two is not delivered); the `radius` sink forwards the accounting of `default`'s
+  virtual server only, unless its `virtual-servers` lists others. As for `default`, proxy settings change with a
+  restart.
 
   ```properties
   virtual-server.harbour-guests.proxy.enabled         = true
@@ -205,13 +207,18 @@ nas.harbour-aps.virtual-server = harbour-guests
   - a **removed** one closes its ports (its NAS entries went with it);
   - one whose **port or address changed** opens the new port and keeps the old one answering, `draining`, so NAS
     clients can be moved over; close it with `POST /virtual-servers/<name>/ports/<port>/close` (`202`; `404` for an
-    unknown virtual server) or a restart. A new port that cannot be bound is reported `failed` with the reason, and
-    the old one keeps listening.
+    unknown virtual server; the full token only) or a restart. A new port that cannot be bound is reported `failed`
+    with the reason and tried again in its place on the next reload, and the old one keeps listening; moving back to
+    a port still draining listens there again.
 
-  Still with a restart only: `default`'s ports, RadSec, TCP, DTLS and TACACS+ ports (as their NAS entries), giving an existing
-  virtual server authentication settings of its own or taking them away, a new virtual server with proxy settings of
-  its own, and API tokens (a reload that tries any but the last is refused and changes nothing). A removed virtual server's number is not given to another until a
-  restart; after 255 added since start a reload asks for one.
+  Still with a restart only: `default`'s ports; RadSec, TCP, DTLS and TACACS+ ports and their address; removing a NAS
+  entry reached over RadSec, DTLS, TCP or TACACS+ or moving it to another virtual server (its connections are bound
+  to it); giving an existing virtual server authentication settings of its own or taking them away; a new virtual
+  server with proxy settings of its own; and API tokens (a reload that tries any but the last is refused and changes
+  nothing). A removed virtual server's number is not given to another until a restart; after 255 added since start a
+  reload asks for one. Its own stores close 30 s after it is removed, so requests already with the workers finish.
+- **Renaming** a virtual server is removing one and adding another: open sessions keep the old name's user keys, so
+  Simultaneous-Use and CoA by user under the new name do not see them until they end.
 - **Seen in** `/state` (`virtualServers`: ports, their state, `draining` ports and the reason a new one `failed`,
   `radsec`, `tcp`, `dtls` and `tacacs` listeners, `notExposed` ports,
   requests, packets from unknown addresses, `authentication`
@@ -290,8 +297,14 @@ changed, never a value or a secret.
 | `POST /virtual-servers/{name}/secret/end-overlap` | only the new secret from now on |
 | `GET /virtual-servers/{name}/impact` | what deleting it stops: its NAS entries, its ports, its requests so far |
 
-A refused write answers `422` with `[{"field": "auth.port", "message": "..."}]`; what only a restart changes (a RadSec
-port, authentication settings of its own for one that runs without) is refused before it is stored. A write that is
+A refused write answers `422` with `[{"field": "auth.port", "message": "..."}]`. A row holds no `api.token` (tokens take
+effect at a restart: set them in the file). `GET` hides a setting that names a secret (`password`, `secret`,
+`token`, `key`) unless it is an `${env:...}` reference, and shows a stored row this server has not applied, with
+`"applied": false` and why. `DELETE` of a virtual server the file's NAS entries still name is `409`, as is a second
+rotation while the previous secret is still accepted (end the overlap first). The API answers on a thread of its
+own, so a slow database never holds up `/health` or `/ready`; a database failure is said without its host or user,
+which go to the log. Port state is `stale` by the database's clock; rows of a server gone for a day are removed.
+What only a restart changes (a RadSec port, authentication settings of its own for one that runs without) is refused before it is stored. A write that is
 stored but that this server then cannot apply says `"applied": false` with the reason, also listed in `/state`. A
 virtual server of the file is `409`, as is a write without a configuration database.
 
@@ -643,9 +656,9 @@ RADIUS servers with `server.auth.enabled=true` ([ADR 0021](adr/0021-identity-sto
 | `auth.counters` | none | usage counters by name; a user whose check items hold a counter's `check` item is limited by it |
 | `auth.counter.<name>.check` | — | the check item with the user's limit (seconds or octets), e.g. `Max-Daily-Session` |
 | `auth.counter.<name>.kind` / `.reset` | `time` / `daily` | `time` or `octets`; `daily`, `weekly` (from Monday), `monthly`, `never` |
-| `auth.counter.<name>.query` | over `accounting_session` | SQL with two parameters, user name and period start, returning the usage; the default reads the PostgreSQL sink's table |
+| `auth.counter.<name>.query` | over `accounting_session` | SQL with the parameters user name, period start and, if it takes a third, the virtual server's name, returning the usage; the default reads the PostgreSQL sink's table and counts each virtual server's users apart (ADR 0074), rows without a `virtual_server` as `default`'s |
 | `auth.counter.<name>.reply` | none | `octets`: a reply attribute that gets the octets left |
-| `auth.counter.first.query` | first session in `accounting_session` | SQL with one parameter, the user name, returning the first login time for `Expire-After := <seconds>` ([ADR 0060](adr/0060-expire-after.md)); uses the counters' connection, which works without `auth.counters` |
+| `auth.counter.first.query` | first session in `accounting_session` | SQL with the parameters user name and, if it takes a second, the virtual server's name, returning the first login time for `Expire-After := <seconds>` ([ADR 0060](adr/0060-expire-after.md)); uses the counters' connection, which works without `auth.counters` |
 | `auth.counter.sql.url` / `.user` / `.password` | — / empty / empty | JDBC connection of the counters; unreachable = no answer |
 | `auth.pools` | none | IPv4 address pools by name; `Pool-Name := <pool>` in a user's or group's check items gives a `Framed-IP-Address` ([ADR 0050](adr/0050-ip-pools.md)) |
 | `auth.pool.<name>.prefix` / `.length` / `.attribute` | — / `64` / `Delegated-IPv6-Prefix` | an IPv6 pool instead of `range`: the prefixes of `length` within `prefix` (65 536 at most), returned in `Delegated-IPv6-Prefix`, `Framed-IPv6-Prefix` or `Framed-IPv6-Address` (length 128) ([ADR 0059](adr/0059-ipv6-pools.md)); `Pool-Name` may name several pools, comma-separated |

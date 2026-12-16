@@ -90,6 +90,18 @@ public final class UserKeys {
         return h == 0 ? 1 : h;
     }
 
+    /**
+     * The salts after a reload: every virtual server's by index, and a removed one's kept from {@code previous} (its
+     * index is never given again), so requests already on their way stay keyed as its own, never as {@code default}'s.
+     */
+    static long[] salts(long[] previous, VirtualServers servers) {
+        long[] salts = java.util.Arrays.copyOf(previous, Math.max(previous.length, servers.size()));
+        for (VirtualServers.VirtualServer v : servers.all()) {
+            salts[v.index()] = salt(v.name());
+        }
+        return salts;
+    }
+
     /** The salts of every virtual server, by index. */
     static long[] salts(VirtualServers servers) {
         long[] salts = new long[servers.size()];

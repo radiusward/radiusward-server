@@ -97,6 +97,17 @@ public final class AccessContext {
         this.virtualServer = index;
     }
 
+    private String virtualServerName = VirtualServers.DEFAULT;
+
+    /** The name of the virtual server the request arrived on: what its usage counters and first login look up. */
+    public String virtualServerName() {
+        return virtualServerName;
+    }
+
+    void virtualServerName(String name) {
+        this.virtualServerName = name == null ? VirtualServers.DEFAULT : name;
+    }
+
     /** What the virtual server's user keys mix in ({@link UserKeys#user(long, org.agrona.DirectBuffer, int, int)}). */
     public long userSalt() {
         return userSalt;

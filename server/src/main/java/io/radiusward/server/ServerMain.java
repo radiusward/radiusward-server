@@ -86,8 +86,7 @@ public final class ServerMain {
                         ServerMain::check);
         ServerConfig serverConfig = ServerConfig.from(config);
         NasRegistry registry = NasRegistry.from(config);
-        try (ConfigDatabase rows = database;
-                ShutdownSignalBarrier barrier = barriers.get();
+        try (ShutdownSignalBarrier barrier = barriers.get();
                 RadiusServer radiusServer = RadiusServer.fromConfig(config, registry, AuthPlugins.NONE);
                 ManagementServer management = ManagementServer.start(
                         config,
@@ -95,7 +94,8 @@ public final class ServerMain {
                         radiusServer::health,
                         radiusServer::ready,
                         radiusServer::stateJson,
-                        radiusServer::metrics)) {
+                        radiusServer::metrics);
+                ConfigDatabase rows = database) {
             java.util.function.Supplier<String> reload = rows == null
                     ? () -> radiusServer.reload(Config.load(files, System.getenv())) // ADR 0054
                     : () -> rows.reloadFile(Config.load(files, System.getenv()), radiusServer::reload);

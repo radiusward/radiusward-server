@@ -40,11 +40,13 @@ final class AccessWorker extends SlotWorker {
 
     /** The virtual servers (ADR 0074): their users' salts (V3) and names (V4), by index; before the worker starts. */
     void virtualServers(VirtualServers servers) {
-        this.userSalts = UserKeys.salts(servers);
-        String[] names = new String[servers.size()];
+        long[] salts = UserKeys.salts(userSalts, servers); // a removed one keeps its own: queued requests stay its
+        String[] names =
+                java.util.Arrays.copyOf(virtualServerNames, Math.max(virtualServerNames.length, servers.size()));
         for (VirtualServers.VirtualServer v : servers.all()) {
             names[v.index()] = v.name();
         }
+        this.userSalts = salts;
         this.virtualServerNames = names;
     }
 
@@ -76,6 +78,7 @@ final class AccessWorker extends SlotWorker {
         context.reset(slots.requests, AccessSlots.requestOffset(slot), slots.requestLength[slot], nas);
         int virtualServer = slots.virtualServer[slot]; // as its socket's slot says; other transports: default
         context.virtualServer(virtualServer);
+        context.virtualServerName(virtualServerNames[virtualServer]); // the array's own string: no allocation
         context.userSalt(userSalts[virtualServer]);
         Tracer t = tracer;
         Tracer.Trace trace = t == null ? null : t.start(context.request(), nas, virtualServerNames[virtualServer]);

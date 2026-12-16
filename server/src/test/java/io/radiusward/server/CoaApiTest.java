@@ -237,6 +237,10 @@ class CoaApiTest {
                         .status())
                 .as("default's NAS entry")
                 .isEqualTo(403);
+        assertThat(call(new Exchange("POST", "/coa/disconnect?nas=nowhere&session=s-1", harbour, ""))
+                        .status())
+                .as("an unknown name answers as another's: a scoped token cannot probe which names exist")
+                .isEqualTo(403);
         assertThat(call(new Exchange("POST", "/coa/disconnect?nas=hotel&session=s-1", harbour, ""))
                         .status())
                 .as(

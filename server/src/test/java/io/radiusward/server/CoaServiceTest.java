@@ -63,6 +63,11 @@ class CoaServiceTest {
 
     /** A fake NAS on {@code host} and a CoA service that sends from {@code host} to the NAS's port. */
     private CoaService service(String host, NasClient... clients) throws Exception {
+        return service(host, NasRegistry.of(List.of(clients)));
+    }
+
+    private CoaService service(String host, NasRegistry registry) throws Exception {
+        NasClient[] clients = registry.clients().toArray(NasClient[]::new);
         nas = DatagramChannel.open().bind(new InetSocketAddress(host, 0));
         nas.configureBlocking(false);
         open.add(nas);
@@ -76,7 +81,7 @@ class CoaServiceTest {
         sender.onStart();
         return new CoaService(
                 config,
-                NasRegistry.of(List.of(clients)),
+                registry,
                 new ClusterQueries(),
                 sender,
                 HandlerFixture.DICTIONARY,
@@ -324,6 +329,29 @@ class CoaServiceTest {
         assertThat(coa.relay(DynamicAuthorization.DISCONNECT_REQUEST, attrs(4, new byte[] {127, 0, 0})))
                 .as("not an IPv4 address")
                 .isNull();
+    }
+
+    @Test
+    void aRelayedRequestIsNeverGuessedBetweenVirtualServersOnDefaultsRealms() throws Exception {
+        io.radiusward.common.config.Config config = io.radiusward.common.config.Config.of(Map.of(
+                "virtual-server.harbour.accounting.port", "21813",
+                "nas.ap.address", "127.0.0.1",
+                "nas.ap.secret", "coa-secret",
+                "nas.hotel.address", "127.0.0.1",
+                "nas.hotel.secret", "coa-secret",
+                "nas.hotel.virtual-server", "harbour"));
+        CoaService coa = service("127.0.0.1", NasRegistry.from(config));
+        coa.virtualServers(VirtualServers.from(config, "127.0.0.1", 1813, -1));
+        byte[] request = attrs(4, new byte[] {127, 0, 0, 1});
+        coa.sharesDefaultProxy(index -> true); // harbour proxies with default's realms
+        assertThat(coa.relay(DynamicAuthorization.DISCONNECT_REQUEST, request))
+                .as("the address is a NAS of default and of harbour: which one is not guessed")
+                .isNull();
+        coa.sharesDefaultProxy(index -> index == 0); // harbour has realms of its own
+        CompletableFuture<DynamicAuthorization.Result> f = coa.relay(DynamicAuthorization.DISCONNECT_REQUEST, request);
+        assertThat(f).as("default's home server: default's entry").isNotNull();
+        answer(receive(), DynamicAuthorization.DISCONNECT_ACK);
+        assertThat(await(f).outcome()).isEqualTo(DynamicAuthorization.Outcome.ACK);
     }
 
     @Test

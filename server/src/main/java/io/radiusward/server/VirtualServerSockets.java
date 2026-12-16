@@ -66,7 +66,10 @@ final class VirtualServerSockets {
     private int[] open = {0};
 
     private int receiveBuffer;
-    private volatile VirtualServers pending;
+    /** The plan a reload handed over, taken whole by the agent: a second plan replaces the first, never lost. */
+    private final java.util.concurrent.atomic.AtomicReference<VirtualServers> pending =
+            new java.util.concurrent.atomic.AtomicReference<>();
+
     private final ConcurrentLinkedQueue<Close> closes = new ConcurrentLinkedQueue<>();
     private volatile List<Port> report = List.of();
 
@@ -159,7 +162,7 @@ final class VirtualServerSockets {
      * The virtual servers after a reload (V5a), applied by the agent when it next receives: called on another thread.
      */
     void plan(VirtualServers next) {
-        this.pending = next;
+        pending.set(next);
     }
 
     /** Closes a moved-away port of virtual server {@code virtualServer} (from the API); applied by the agent. */
@@ -169,7 +172,7 @@ final class VirtualServerSockets {
 
     /** Hands up to {@code batch} waiting datagrams of each socket to its handler; how many there were. */
     int receive(int batch) throws IOException {
-        if (pending != null || !closes.isEmpty()) {
+        if (pending.get() != null || !closes.isEmpty()) {
             change();
         }
         int work = 0;
@@ -183,8 +186,7 @@ final class VirtualServerSockets {
 
     /** Applies a plan and the closes asked for, on the agent's thread. */
     private void change() {
-        VirtualServers next = pending;
-        pending = null;
+        VirtualServers next = pending.getAndSet(null);
         if (next != null) {
             apply(next);
         }
@@ -213,17 +215,41 @@ final class VirtualServerSockets {
             }
             int wanted = port.applyAsInt(v);
             int current = -1;
+            int draining = -1;
+            int failed = -1;
             for (int slot = 1; slot < used; slot++) {
-                if (virtualServerOf[slot] == v.index() && states[slot] == State.LISTENING) {
+                if (virtualServerOf[slot] != v.index()) {
+                    continue;
+                }
+                if (states[slot] == State.LISTENING) {
                     current = slot;
+                } else if (states[slot] == State.DRAINING && matches(slot, v.host(), wanted)) {
+                    draining = slot;
+                } else if (states[slot] == State.FAILED) {
+                    failed = slot;
                 }
             }
             if (current >= 0
                     && hosts[current].equals(v.host())
                     && (wanted == 0 || wanted == configuredPorts[current])) {
-                continue; // as it was (0: any free port, kept)
+                retire(failed); // as it was (0: any free port, kept); an earlier failed attempt is over
+                continue;
             }
-            int slot = add(v, wanted);
+            if (draining >= 0) { // moved back to a port still draining: that socket listens again
+                states[draining] = State.LISTENING;
+                if (current >= 0) {
+                    states[current] = State.DRAINING;
+                }
+                retire(failed);
+                continue;
+            }
+            int slot;
+            if (failed >= 0 && matches(failed, v.host(), wanted)) {
+                slot = failed; // the same port tried again in its own slot: retries never use up slots
+            } else {
+                retire(failed);
+                slot = add(v, wanted);
+            }
             if (slot < 0) {
                 LOG.error(
                         "virtual server {}: no {} socket left for its new port; restart the RADIUS server",
@@ -244,6 +270,20 @@ final class VirtualServerSockets {
             } else {
                 LOG.error("virtual server {}: {}", v.name(), errors[slot]);
             }
+        }
+    }
+
+    /** Whether {@code slot} is on {@code host} and port {@code wanted}, as configured or as bound (0: any port). */
+    private boolean matches(int slot, String host, int wanted) {
+        return hosts[slot].equals(host)
+                && wanted != 0
+                && (wanted == configuredPorts[slot] || wanted == slots[slot].localPort());
+    }
+
+    /** A failed attempt no longer wanted: off the report, its slot not used again. */
+    private void retire(int slot) {
+        if (slot >= 0 && states[slot] == State.FAILED) {
+            states[slot] = null;
         }
     }
 

@@ -45,7 +45,8 @@ import org.agrona.concurrent.UnsafeBuffer;
  * acknowledged. A home server that is down makes the exporter keep the batch and try again: nothing is lost, and the
  * NAS was never kept waiting.
  *
- * <p>Settings: {@code realms} (the realms to forward, {@code *} for every one), {@code servers} ({@code host[:port]},
+ * <p>Settings: {@code realms} (the realms to forward, {@code *} for every one), {@code virtual-servers} (whose events,
+ * {@code default} unless set, {@code *} for all: ADR 0074), {@code servers} ({@code host[:port]},
  * tried in order), {@code secret}, {@code transport} ({@code udp} or {@code tls}: RadSec, with {@code tls.certificate},
  * {@code tls.key}, {@code tls.ca}, {@code tls.name}), {@code timeout}, {@code retries}, {@code strip}; {@code mode} must
  * be {@code sessions+events}. One exporter at a time forwards (the sink's lease); after a failover the last batch may
@@ -107,7 +108,11 @@ public final class RadiusSink implements AccountingSink {
         secret = secretText.getBytes(StandardCharsets.UTF_8);
         timeout = context.duration("timeout", "3s", java.time.temporal.ChronoUnit.SECONDS); // a bare number: seconds
         retries = context.integer("retries", 2, 0, 10);
-        forwarding = new ForwardedRequest(realms, context.bool("strip", false), System::currentTimeMillis);
+        forwarding = new ForwardedRequest(
+                realms,
+                Units.list(context.setting("virtual-servers", "default")),
+                context.bool("strip", false),
+                System::currentTimeMillis);
         if (tls) {
             tlsContext = Pem.clientContext(
                     "TLS",

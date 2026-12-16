@@ -286,6 +286,10 @@ final class ServerAssembly {
                     coaService = new CoaService(
                             coa, registry, queries, dynamic, dictionary, link, radsecIndex, dtlsIndex, radsecAgent);
                     coaService.virtualServers(virtualServers); // CoA by user names its virtual server (V3)
+                    if (authAgent != null) { // a relayed CoA's users: of every virtual server on default's realms
+                        AuthAgent agent = authAgent;
+                        coaService.sharesDefaultProxy(index -> agent.proxy(index) == agent.proxy(0));
+                    }
                     coaHolder.set(coaService);
                     if (coa.sweep().enabled() && handler instanceof StoreAccessHandler stores) {
                         sweep = new StoreSweep(coa.sweep(), coaService, stores);
@@ -339,6 +343,17 @@ final class ServerAssembly {
                         virtualServerStats,
                         byVirtualServer,
                         ownHandlers));
+                java.util.Map<String, Integer> streamEntries = new java.util.TreeMap<>(); // fixed at start (ADR 0074)
+                java.util.Set<String> streamNames = new java.util.TreeSet<>(radsecIndex.keySet());
+                streamNames.addAll(dtlsIndex.keySet());
+                streamNames.addAll(tcpIndex.keySet());
+                streamNames.addAll(tacacs.enabled() ? tacacs.deviceNames() : java.util.List.of());
+                for (NasClient c : registry.clients()) {
+                    if (streamNames.contains(c.name())) {
+                        streamEntries.put(c.name(), registry.virtualServerOf(c));
+                    }
+                }
+                radiusServer.streamEntries(streamEntries);
                 LOG.info(
                         "RADIUS server {} started: {} NAS, cluster {}, {} threads",
                         config.serverId(),
@@ -417,7 +432,10 @@ final class ServerAssembly {
                     .orElseThrow(() -> new io.radiusward.common.config.ConfigException(
                             "nas." + name + "." + key + ": no such NAS entry"));
             index.put(name, clients.size());
-            clients.add(n.withSecret(allowed.get(name).secret())); // an IPv6 entry keeps its network
+            byte[] secret = allowed.get(name).secret();
+            // plain TCP has the UDP secret: the entry itself, so a previous secret's overlap holds there too (V2c)
+            clients.add(
+                    java.util.Arrays.equals(n.secret(), secret) ? n : n.withSecret(secret)); // IPv6 keeps its network
         });
     }
 }

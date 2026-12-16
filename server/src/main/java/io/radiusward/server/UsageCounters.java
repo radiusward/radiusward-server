@@ -48,10 +48,10 @@ final class UsageCounters {
      */
     record Counter(String name, String check, Kind kind, Reset reset, String query, String reply) {}
 
-    /** How much a user used since the period began. */
+    /** How much a user of a virtual server used since the period began (ADR 0074: users are apart by virtual server). */
     @FunctionalInterface
     interface Source {
-        long usage(Counter counter, String user, Instant periodStart) throws Exception;
+        long usage(Counter counter, String user, String virtualServer, Instant periodStart) throws Exception;
     }
 
     /** Session time since {@code ?2}: the part of each session after it. Parameters: user, period start. */
@@ -59,20 +59,23 @@ final class UsageCounters {
             + " - GREATEST(CAST(EXTRACT(EPOCH FROM (p.since - s.started_at)) AS bigint), 0), 0)), 0)"
             + " FROM accounting_session s, (SELECT CAST(? AS text) AS name, CAST(? AS timestamptz) AS since) p"
             + " WHERE s.user_name = p.name"
-            + " AND s.started_at + COALESCE(s.session_seconds, 0) * interval '1 second' > p.since";
+            + " AND s.started_at + COALESCE(s.session_seconds, 0) * interval '1 second' > p.since"
+            + " AND COALESCE(s.virtual_server, 'default') = ?";
 
     /** Octets of the sessions seen since the period began (whole sessions). Parameters: user, period start. */
     static final String OCTETS_QUERY = "SELECT COALESCE(SUM(s.input_octets + s.output_octets), 0)"
-            + " FROM accounting_session s WHERE s.user_name = ? AND s.last_received_at >= ?";
+            + " FROM accounting_session s WHERE s.user_name = ? AND s.last_received_at >= ?"
+            + " AND COALESCE(s.virtual_server, 'default') = ?";
 
     /** When a user first logged in; {@code null} if never (ADR 0060). */
     @FunctionalInterface
     interface FirstLogin {
-        Instant first(String user) throws Exception;
+        Instant first(String user, String virtualServer) throws Exception;
     }
 
     /** The start of the user's first exported session. Parameter: user. */
-    static final String FIRST_QUERY = "SELECT MIN(started_at) FROM accounting_session WHERE user_name = ?";
+    static final String FIRST_QUERY = "SELECT MIN(started_at) FROM accounting_session WHERE user_name = ?"
+            + " AND COALESCE(virtual_server, 'default') = ?";
 
     private final List<Counter> counters;
     private final Source source;
@@ -80,7 +83,7 @@ final class UsageCounters {
     private final FirstLogin firstLogin;
 
     UsageCounters(List<Counter> counters, Source source, ZoneId zone) {
-        this(counters, source, zone, user -> null);
+        this(counters, source, zone, (user, virtualServer) -> null);
     }
 
     UsageCounters(List<Counter> counters, Source source, ZoneId zone, FirstLogin firstLogin) {
@@ -90,8 +93,8 @@ final class UsageCounters {
         this.firstLogin = firstLogin;
     }
 
-    Instant firstLogin(String user) throws Exception {
-        return firstLogin.first(user);
+    Instant firstLogin(String user, String virtualServer) throws Exception {
+        return firstLogin.first(user, virtualServer);
     }
 
     List<Counter> counters() {
@@ -102,8 +105,8 @@ final class UsageCounters {
         return zone;
     }
 
-    long usage(Counter counter, String user, Instant periodStart) throws Exception {
-        return source.usage(counter, user, periodStart);
+    long usage(Counter counter, String user, String virtualServer, Instant periodStart) throws Exception {
+        return source.usage(counter, user, virtualServer, periodStart);
     }
 
     /** {@code auth.counters} and {@code auth.counter.*}; {@code null} without counters and connection. */
@@ -135,11 +138,12 @@ final class UsageCounters {
     }
 
     static FirstLogin first(String url, Properties properties, String query) {
-        return user -> {
+        return (user, virtualServer) -> {
             try (Connection c = DriverManager.getConnection(url, properties);
                     PreparedStatement s = c.prepareStatement(query)) {
                 s.setQueryTimeout(5);
                 s.setString(1, user);
+                virtualServer(s, 2, virtualServer);
                 try (ResultSet r = s.executeQuery()) {
                     Timestamp t = r.next() ? r.getTimestamp(1) : null;
                     return t == null ? null : t.toInstant();
@@ -159,17 +163,29 @@ final class UsageCounters {
     }
 
     static Source sql(String url, Properties properties) {
-        return (counter, user, since) -> {
+        return (counter, user, virtualServer, since) -> {
             try (Connection c = DriverManager.getConnection(url, properties);
                     PreparedStatement s = c.prepareStatement(counter.query())) {
                 s.setQueryTimeout(5);
                 s.setString(1, user);
                 s.setTimestamp(2, Timestamp.from(since));
+                virtualServer(s, 3, virtualServer);
                 try (ResultSet r = s.executeQuery()) {
                     return r.next() ? r.getLong(1) : 0;
                 }
             }
         };
+    }
+
+    /**
+     * The virtual server's name as parameter {@code index} when the query has one: the built-in queries do; a query of
+     * one's own written before virtual servers keeps its parameters and counts every virtual server's sessions.
+     */
+    private static void virtualServer(PreparedStatement s, int index, String virtualServer)
+            throws java.sql.SQLException {
+        if (s.getParameterMetaData().getParameterCount() >= index) {
+            s.setString(index, virtualServer);
+        }
     }
 
     /** When the period that contains {@code now} began. */

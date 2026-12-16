@@ -230,6 +230,15 @@ class ConfigDatabaseIT {
                 try (java.net.http.HttpClient client = java.net.http.HttpClient.newHttpClient()) {
                     String base = "http://127.0.0.1:" + http.getAddress().getPort() + "/virtual-servers";
 
+                    assertThat(send(client, "POST", base, "{\"name\": \"x\",", null)
+                                    .statusCode())
+                            .as("malformed JSON")
+                            .isEqualTo(400);
+                    assertThat(send(client, "POST", base, "{\"name\": \"" + "x".repeat(70_000) + "\"}", null)
+                                    .statusCode())
+                            .as("over 64 KiB")
+                            .isEqualTo(413);
+
                     // V6b/V6c: created with a catch-all; its secret is returned once and stored sealed
                     var created = send(
                             client,

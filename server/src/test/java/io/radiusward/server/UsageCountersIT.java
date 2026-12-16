@@ -55,7 +55,7 @@ class UsageCountersIT {
                 Statement s = c.createStatement()) {
             s.execute("CREATE TABLE accounting_session (user_name text, session_seconds bigint,"
                     + " input_octets bigint NOT NULL, output_octets bigint NOT NULL, started_at timestamptz,"
-                    + " last_received_at timestamptz NOT NULL)");
+                    + " last_received_at timestamptz NOT NULL, virtual_server text)");
             s.execute("INSERT INTO accounting_session VALUES"
                     // yesterday 23:00 for 2 h: one hour today
                     + " ('alice', 7200, 100, 200, '2027-01-14 23:00:00+00', '2027-01-15 01:00:00+00'),"
@@ -66,6 +66,11 @@ class UsageCountersIT {
                     // started, no time reported yet
                     + " ('alice', NULL, 0, 0, '2027-01-15 07:59:00+00', '2027-01-15 07:59:00+00'),"
                     + " ('bob', 50, 1, 1, '2027-01-15 06:00:00+00', '2027-01-15 06:01:00+00')");
+            // ADR 0074: another virtual server's alice, today and long ago; default's rows above have no column value
+            s.execute("INSERT INTO accounting_session VALUES"
+                    + " ('alice', 900, 7, 7, '2027-01-15 04:00:00+00', '2027-01-15 04:15:00+00', 'harbour'),"
+                    + " ('alice', 60, 1, 1, '2026-12-01 09:00:00+00', '2026-12-01 09:01:00+00', 'harbour'),"
+                    + " ('alice', 99, 1, 1, '2027-01-15 03:00:00+00', '2027-01-15 03:01:00+00', 'default')");
         }
         UsageCounters counters = UsageCounters.from(Config.of(Map.of(
                 "auth.counters", "daily, data",
@@ -80,22 +85,42 @@ class UsageCountersIT {
         UsageCounters.Counter daily = counters.counters().get(0);
         UsageCounters.Counter data = counters.counters().get(1);
         Instant today = Instant.parse("2027-01-15T00:00:00Z");
-        assertThat(counters.usage(daily, "alice", today)).isEqualTo(3600 + 1800);
-        assertThat(counters.usage(daily, "bob", today)).isEqualTo(50);
-        assertThat(counters.usage(daily, "nobody", today)).isZero();
-        assertThat(counters.usage(data, "alice", Instant.parse("2027-01-01T00:00:00Z")))
-                .isEqualTo(100 + 200 + 1000 + 2000 + 10);
-        assertThat(counters.usage(data, "alice", today)).isEqualTo(100 + 200 + 1000 + 2000);
-        assertThat(counters.firstLogin("alice"))
+        assertThat(counters.usage(daily, "alice", "default", today)).isEqualTo(3600 + 1800 + 99);
+        assertThat(counters.usage(daily, "bob", "default", today)).isEqualTo(50);
+        assertThat(counters.usage(daily, "nobody", "default", today)).isZero();
+        assertThat(counters.usage(data, "alice", "default", Instant.parse("2027-01-01T00:00:00Z")))
+                .isEqualTo(100 + 200 + 1000 + 2000 + 10 + 2);
+        assertThat(counters.usage(data, "alice", "default", today)).isEqualTo(100 + 200 + 1000 + 2000 + 2);
+        assertThat(counters.firstLogin("alice", "default"))
                 .as("Expire-After (ADR 0060)")
                 .isEqualTo(Instant.parse("2027-01-08T10:00:00Z"));
-        assertThat(counters.firstLogin("nobody")).isNull();
+        assertThat(counters.firstLogin("nobody", "default")).isNull();
+        // ADR 0074: harbour's alice is another person, counted apart
+        assertThat(counters.usage(daily, "alice", "harbour", today)).isEqualTo(900);
+        assertThat(counters.usage(data, "alice", "harbour", today)).isEqualTo(14);
+        assertThat(counters.firstLogin("alice", "harbour")).isEqualTo(Instant.parse("2026-12-01T09:00:00Z"));
+        UsageCounters ownQuery = UsageCounters.from(Config.of(Map.of(
+                "auth.counters",
+                "mine",
+                "auth.counter.mine.check",
+                "Max-Daily-Session",
+                "auth.counter.mine.query",
+                "SELECT COUNT(*) FROM accounting_session WHERE user_name = ? AND started_at >= ?",
+                "auth.counter.sql.url",
+                postgres.getJdbcUrl(),
+                "auth.counter.sql.user",
+                postgres.getUsername(),
+                "auth.counter.sql.password",
+                postgres.getPassword())));
+        assertThat(ownQuery.usage(ownQuery.counters().get(0), "alice", "harbour", today))
+                .as("a query of one's own with two parameters still runs, over every virtual server")
+                .isEqualTo(4);
         UsageCounters connectionOnly = UsageCounters.from(Config.of(Map.of(
                 "auth.counter.sql.url", postgres.getJdbcUrl(),
                 "auth.counter.sql.user", postgres.getUsername(),
                 "auth.counter.sql.password", postgres.getPassword())));
         assertThat(connectionOnly.counters()).isEmpty();
-        assertThat(connectionOnly.firstLogin("bob")).isEqualTo(Instant.parse("2027-01-15T06:00:00Z"));
+        assertThat(connectionOnly.firstLogin("bob", "default")).isEqualTo(Instant.parse("2027-01-15T06:00:00Z"));
 
         // the authentication log in the same database (ADR 0058), its table as a server before ADR 0074 made it
         try (Connection c = DriverManager.getConnection(

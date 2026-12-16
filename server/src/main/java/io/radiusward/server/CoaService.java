@@ -34,6 +34,9 @@ import org.agrona.concurrent.UnsafeBuffer;
  */
 public final class CoaService {
 
+    private static final org.apache.logging.log4j.Logger LOG =
+            org.apache.logging.log4j.LogManager.getLogger(CoaService.class);
+
     static final int NAS_IPV6_ADDRESS = 95;
     static final Duration QUERY_TIMEOUT = Duration.ofSeconds(5);
 
@@ -224,14 +227,32 @@ public final class CoaService {
     CompletableFuture<DynamicAuthorization.Result> relay(int code, byte[] attributes) throws TimeoutException {
         byte[] user = raw(attributes, 1);
         byte[] sessionId = raw(attributes, 44);
+        // ADR 0074: the home server is default's (a virtual server's own never relays); its users may be those of any
+        // virtual server that proxies with default's realms. Looked up in each; found in two, it is not guessed.
+        List<VirtualServers.VirtualServer> candidates = relayCandidates();
         if (user != null) {
-            for (ClusterQueries.Session s :
-                    queries.userSessions(UserKeys.user(new UnsafeBuffer(user), 0, user.length), QUERY_TIMEOUT)) {
-                String id = s.attribute(ACCT_SESSION_ID);
-                if (sessionId == null || (id != null && id.equals(new String(sessionId, StandardCharsets.UTF_8)))) {
-                    NasClient nas = nasOf(s);
-                    return nas == null ? null : deliver(nas, s, code, attributes);
+            ClusterQueries.Session found = null;
+            String foundIn = null;
+            for (VirtualServers.VirtualServer v : candidates) {
+                long salt = v.index() == 0 ? 0 : UserKeys.salt(v.name());
+                for (ClusterQueries.Session s : queries.userSessions(
+                        UserKeys.user(salt, new UnsafeBuffer(user), 0, user.length), QUERY_TIMEOUT)) {
+                    String id = s.attribute(ACCT_SESSION_ID);
+                    if (sessionId == null || (id != null && id.equals(new String(sessionId, StandardCharsets.UTF_8)))) {
+                        if (foundIn != null && !foundIn.equals(v.name())) {
+                            LOG.warn("relayed CoA for a user of both {} and {}: not delivered", foundIn, v.name());
+                            return null;
+                        }
+                        if (found == null) {
+                            found = s;
+                            foundIn = v.name();
+                        }
+                    }
                 }
+            }
+            if (found != null) {
+                NasClient nas = nasOf(found);
+                return nas == null ? null : deliver(nas, found, code, attributes);
             }
         }
         byte[] nasIp = raw(attributes, NAS_IP_ADDRESS);
@@ -242,11 +263,36 @@ public final class CoaService {
             }
         }
         try {
-            NasClient nas = registry.lookup(InetAddress.getByAddress(nasIp));
+            InetAddress address = InetAddress.getByAddress(nasIp);
+            NasClient nas = null;
+            for (VirtualServers.VirtualServer v : candidates) {
+                NasClient here = registry.lookup(v.index(), address);
+                if (here != null && nas != null && here != nas) {
+                    LOG.warn("relayed CoA for {}: a NAS entry of more than one virtual server; not delivered", address);
+                    return null;
+                }
+                nas = here != null ? here : nas;
+            }
             return nas == null || !nas.singleAddress() ? null : deliver(nas, null, code, attributes);
         } catch (UnknownHostException e) {
             return null;
         }
+    }
+
+    /** Which virtual servers proxy with default's realms (V2b): {@code default} only until set. */
+    private volatile java.util.function.IntPredicate sharesDefaultProxy = index -> index == 0;
+
+    void sharesDefaultProxy(java.util.function.IntPredicate shares) {
+        this.sharesDefaultProxy = shares;
+    }
+
+    private List<VirtualServers.VirtualServer> relayCandidates() {
+        VirtualServers servers = virtualServers;
+        if (servers == null) {
+            return List.of(new VirtualServers.VirtualServer(VirtualServers.DEFAULT, 0, "", 0, -1));
+        }
+        java.util.function.IntPredicate shares = sharesDefaultProxy;
+        return servers.all().stream().filter(v -> shares.test(v.index())).toList();
     }
 
     /**

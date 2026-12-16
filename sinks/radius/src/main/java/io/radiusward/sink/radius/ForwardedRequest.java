@@ -25,18 +25,32 @@ import java.util.function.LongSupplier;
 final class ForwardedRequest {
 
     private final List<String> realms;
+    private final List<String> virtualServers;
     private final boolean strip;
     private final LongSupplier clockMillis;
 
     /** @param realms lower case; {@code *} for every realm */
     ForwardedRequest(List<String> realms, boolean strip, LongSupplier clockMillis) {
+        this(realms, List.of("default"), strip, clockMillis);
+    }
+
+    /**
+     * @param virtualServers whose events are forwarded (ADR 0074): {@code default} unless set, {@code *} for every one;
+     *     another virtual server's realm of the same name is its own tenant's, never sent to these home servers
+     */
+    ForwardedRequest(List<String> realms, List<String> virtualServers, boolean strip, LongSupplier clockMillis) {
         this.realms = List.copyOf(realms);
+        this.virtualServers = List.copyOf(virtualServers);
         this.strip = strip;
         this.clockMillis = clockMillis;
     }
 
     /** Whether the event's User-Name has one of the forwarded realms. */
     boolean forwarded(ExportEvent e) {
+        String vs = e.virtualServer() == null || e.virtualServer().isEmpty() ? "default" : e.virtualServer();
+        if (!virtualServers.contains("*") && !virtualServers.contains(vs)) {
+            return false;
+        }
         String user = AttributeValues.string(e.rawAttributes(), USER_NAME);
         String realm = user == null ? "" : realm(user);
         return !realm.isEmpty() && (realms.contains("*") || realms.contains(realm.toLowerCase(Locale.ROOT)));
