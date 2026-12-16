@@ -7,6 +7,7 @@ package io.radiusward.server;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import io.radiusward.common.config.ConfigException;
+import io.radiusward.common.management.JsonWriter;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -37,17 +38,20 @@ final class ReloadApi implements HttpHandler {
     public void handle(HttpExchange exchange) throws IOException {
         String auth = exchange.getRequestHeaders().getFirst("Authorization");
         if (auth == null || !MessageDigest.isEqual(auth.getBytes(StandardCharsets.UTF_8), token)) {
-            HttpJson.respond(exchange, 401, "{\"error\":\"missing or wrong bearer token\"}");
+            HttpJson.error(exchange, 401, "missing or wrong bearer token");
             return;
         }
         if (!exchange.getRequestMethod().equals("POST")) {
-            HttpJson.respond(exchange, 405, "{\"error\":\"POST expected\"}");
+            HttpJson.error(exchange, 405, "POST expected");
             return;
         }
         try {
-            HttpJson.respond(exchange, 200, "{\"reloaded\":" + HttpJson.quote(reload.get()) + "}");
+            HttpJson.respond(
+                    exchange,
+                    200,
+                    new JsonWriter().field("reloaded", reload.get()).finish());
         } catch (ConfigException e) {
-            HttpJson.respond(exchange, 400, "{\"error\":" + HttpJson.quote(e.getMessage()) + "}");
+            HttpJson.error(exchange, 400, e.getMessage());
         }
     }
 }

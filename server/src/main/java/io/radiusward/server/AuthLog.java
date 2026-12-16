@@ -6,6 +6,7 @@ package io.radiusward.server;
 
 import io.radiusward.common.config.Config;
 import io.radiusward.common.config.ConfigException;
+import io.radiusward.common.management.JsonWriter;
 import io.radiusward.common.management.PrometheusWriter;
 import java.io.IOException;
 import java.io.Writer;
@@ -213,14 +214,18 @@ final class AuthLog implements AutoCloseable {
     }
 
     static String json(Entry e) {
-        return "{\"time\":" + HttpJson.quote(e.time().toString())
-                + (VirtualServers.DEFAULT.equals(e.virtualServer()) // default's lines as before virtual servers
-                        ? ""
-                        : ",\"virtualServer\":" + HttpJson.quote(e.virtualServer()))
-                + ",\"nas\":" + HttpJson.quote(e.nas())
-                + ",\"user\":" + HttpJson.quote(e.user()) + ",\"station\":" + HttpJson.quote(e.station())
-                + ",\"result\":\"" + (e.accepted() ? "accept" : "reject") + "\""
-                + (e.reason() == null ? "" : ",\"reason\":" + HttpJson.quote(e.reason())) + "}";
+        JsonWriter json = new JsonWriter().field("time", e.time().toString());
+        if (!VirtualServers.DEFAULT.equals(e.virtualServer())) { // default's lines as before virtual servers
+            json.field("virtualServer", e.virtualServer());
+        }
+        json.field("nas", e.nas())
+                .field("user", e.user())
+                .field("station", e.station())
+                .field("result", e.accepted() ? "accept" : "reject");
+        if (e.reason() != null) {
+            json.field("reason", e.reason());
+        }
+        return json.finish();
     }
 
     long written() {

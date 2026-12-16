@@ -19,11 +19,4 @@ class HttpJsonTest {
                         java.util.Map.entry("empty", ""));
         assertThat(HttpJson.query(null)).isEmpty();
     }
-
-    @Test
-    void jsonStringsAreQuotedAndEscaped() {
-        assertThat(HttpJson.quote("say \"hi\" \\ now")).isEqualTo("\"say \\\"hi\\\" \\\\ now\"");
-        assertThat(HttpJson.quote("tab\tnew\n")).isEqualTo("\"tab\\u0009new\\u000a\"");
-        assertThat(HttpJson.quote(null)).isEqualTo("null");
-    }
 }

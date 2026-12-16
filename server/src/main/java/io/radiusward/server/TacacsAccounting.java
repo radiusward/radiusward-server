@@ -41,7 +41,7 @@ final class TacacsAccounting {
     /** Tells a TACACS+ record key from a RADIUS exact key in the cluster's exact-key window. */
     private static final long RECORD_KEY_TAG = 0x7AC0_5EED_0000_0001L;
 
-    private final TacacsAgent agent;
+    private final TacacsDispatcher agent;
     /** The packet the agent is handling, wrapped by it. */
     private final TacacsPacket header;
 
@@ -69,7 +69,7 @@ final class TacacsAccounting {
      * @param deviceIds the devices' NAS entry ids by index, in the commands
      */
     TacacsAccounting(
-            TacacsAgent agent,
+            TacacsDispatcher agent,
             TacacsPacket header,
             TacacsClusterLink cluster,
             int pendingCapacity,
@@ -221,7 +221,7 @@ final class TacacsAccounting {
                 });
         try {
             int seq = c.sessions.sequence(s) + 1;
-            encoder.header(c.sessions.minorVersion(s), seq, TacacsAgent.flags(c), c.sessions.id(s));
+            encoder.header(c.sessions.minorVersion(s), seq, TacacsDispatcher.flags(c), c.sessions.id(s));
             int written = encoder.acctReply(
                     replyView,
                     0,
