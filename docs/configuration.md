@@ -224,6 +224,48 @@ nas.harbour-aps.virtual-server = harbour-guests
   pods and the network policy, and `server.exposed.ports` from the same list
   ([kubernetes.md](operations/kubernetes.md)).
 
+## Virtual servers from the configuration database (server)
+
+[ADR 0074](adr/0074-virtual-servers.md), V6a: virtual servers kept in PostgreSQL, next to the file's. Each RADIUS
+server reads them at start and every `config.sql.poll`, and applies a change as a reload does: a new one opens its
+ports, a removed one closes them, a moved UDP port drains (as in [Virtual servers](#virtual-servers-server)).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `config.sql.url` | — | JDBC URL of the configuration database, e.g. `jdbc:postgresql://db:5432/radius`; unset, there is none |
+| `config.sql.user`, `config.sql.password` | — | its credentials; the password as `${env:...}` |
+| `config.sql.poll` | `5s` | how often the rows are read again |
+| `config.sql.start.timeout` | `30s` | how long a start waits for the database before it fails: the file's NAS entries may name its virtual servers |
+| `config.sql.schema.manage` | `auto` | `auto` creates the schema `radiusward_config` and applies its migrations; `validate` only checks them; `none` leaves them to a DBA (`radiusward admin export-schema --type config`) |
+
+The tables live in their own schema, `radiusward_config`, so the database may be the PostgreSQL sink's without
+mixing their migrations. A row of `radiusward_config.virtual_server` is one virtual server: its `name` (as the file's,
+never `default`) and its `settings`, a JSON object of the keys a file's `virtual-server.<name>.*` has, without the
+prefix, as strings, numbers or booleans; each change takes a new `version` from `virtual_server_version`.
+
+```sql
+INSERT INTO radiusward_config.virtual_server (name, settings, changed_by)
+VALUES ('harbour-guests', '{"accounting.port": 21813, "auth.port": 21812, "auth.stores": "guests"}', 'ops');
+UPDATE radiusward_config.virtual_server
+   SET settings = '{"accounting.port": 21813, "auth.port": 21822}',
+       version = nextval('radiusward_config.virtual_server_version'), changed_at = now()
+ WHERE name = 'harbour-guests';
+```
+
+- **The same validation** as the file's: a row is read by the same parser and applied by a reload, so what a reload
+  refuses (a new virtual server with proxy settings of its own, a RadSec or TACACS+ port change) is refused here too.
+- **A row that does not validate** keeps its virtual server as it was (absent if it never validated); the others are
+  applied. It is logged once per version and listed in `/state` (`configDatabase.refused`), as is a nested value and
+  a name the file defines too (the file's is used).
+- **NAS entries and secrets** stay in the file for now: a file entry joins a virtual server of the database with
+  `nas.<name>.virtual-server`. A catch-all secret kept sealed in the database is V6b; writing rows through the API
+  with checks and versions is V6c.
+- **An unreachable database** keeps every virtual server as it is and is reported (`configDatabase.error`); a start
+  waits `config.sql.start.timeout` for it, then fails.
+- **Reload** (SIGHUP, `POST /reload`) reads the file again with the rows in use.
+- **Seen in** `/state` (`configDatabase`: rows, applied, last check, error, refused; a virtual server's `source` is
+  `database`) and `GET /virtual-servers` (`source`).
+
 ## NAS entries from a database (server)
 
 [ADR 0046](adr/0046-dynamic-clients.md): a packet from an address no `nas.<name>` entry covers, inside the dynamic

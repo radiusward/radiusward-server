@@ -75,11 +75,19 @@ public final class ServerMain {
         TlsCredentials.statefulSessions(); // before anything loads the JDK's TLS classes
         java.util.List<java.nio.file.Path> files =
                 ConfigArgs.files(args, "server --config <file.properties> [--config ...]");
-        Config config = Config.load(files, System.getenv());
-        Logging.configure(config.enumValue("profile", Profile.class, Profile.SMALL));
+        Config fileConfig = Config.load(files, System.getenv());
+        Logging.configure(fileConfig.enumValue("profile", Profile.class, Profile.SMALL));
+        ConfigDatabase database = ConfigDatabase.from(fileConfig); // ADR 0074, V6a; null without config.sql.url
+        Config config = database == null
+                ? fileConfig
+                : database.atStart(
+                        fileConfig,
+                        fileConfig.positive("config.sql.start.timeout", java.time.Duration.ofSeconds(30)),
+                        ServerMain::check);
         ServerConfig serverConfig = ServerConfig.from(config);
         NasRegistry registry = NasRegistry.from(config);
-        try (ShutdownSignalBarrier barrier = barriers.get();
+        try (ConfigDatabase rows = database;
+                ShutdownSignalBarrier barrier = barriers.get();
                 RadiusServer radiusServer = RadiusServer.fromConfig(config, registry, AuthPlugins.NONE);
                 ManagementServer management = ManagementServer.start(
                         config,
@@ -88,8 +96,13 @@ public final class ServerMain {
                         radiusServer::ready,
                         radiusServer::stateJson,
                         radiusServer::metrics)) {
-            java.util.function.Supplier<String> reload =
-                    () -> radiusServer.reload(Config.load(files, System.getenv())); // ADR 0054
+            java.util.function.Supplier<String> reload = rows == null
+                    ? () -> radiusServer.reload(Config.load(files, System.getenv())) // ADR 0054
+                    : () -> rows.reloadFile(Config.load(files, System.getenv()), radiusServer::reload);
+            if (rows != null) {
+                radiusServer.configDatabase(rows);
+                rows.start(radiusServer::reload); // polls config.sql.poll
+            }
             onHangUp(reload);
             String reloadToken = config.string("reload.api.token", "").trim();
             if (management != null && !reloadToken.isEmpty()) {
@@ -113,6 +126,19 @@ public final class ServerMain {
         } finally {
             atExit.run();
         }
+    }
+
+    /**
+     * What a start reads of the virtual servers, without opening anything: a row of the configuration database that
+     * fails here is left out (ADR 0074, V6a).
+     */
+    static void check(Config config) {
+        ServerConfig serverConfig = ServerConfig.from(config);
+        AuthConfig auth = AuthConfig.from(config);
+        VirtualServers servers = VirtualServers.from(
+                config, serverConfig.listenHost(), serverConfig.listenPort(), auth.enabled() ? auth.port() : -1);
+        NasRegistry.from(config);
+        VirtualServerProxy.from(config, servers);
     }
 
     /** Not ready, still answering, for {@code drain} before the RADIUS server closes (ADR 0062); nothing when zero. */

@@ -99,6 +99,11 @@
             <artifactId>radiusward-common</artifactId>
         </dependency>
         <dependency>
+            <!-- SqlMigrations for the configuration database (ADR 0074, V6a); no dependencies of its own beyond ours -->
+            <groupId>io.radiusward</groupId>
+            <artifactId>radiusward-export-api</artifactId>
+        </dependency>
+        <dependency>
             <groupId>io.radiusward</groupId>
             <artifactId>radiusward-codec</artifactId>
         </dependency>

@@ -669,6 +669,19 @@ public final class RadiusServer implements AutoCloseable {
         return v == null || v.index() == 0 ? NO_PEER_PORTS : v.peerPorts();
     }
 
+    private volatile ConfigDatabase configDatabase;
+
+    /** The configuration database whose rows this server applies (ADR 0074, V6a); for {@code /state} and sources. */
+    void configDatabase(ConfigDatabase database) {
+        this.configDatabase = database;
+    }
+
+    /** Where virtual server {@code name} is defined: {@code file} ({@code default} too) or {@code database}. */
+    public String source(String name) {
+        ConfigDatabase database = configDatabase;
+        return database != null && database.names().contains(name) ? "database" : "file";
+    }
+
     /** Closes the handlers a failed reload built for new virtual servers. */
     private void closeNew(AccessHandler[] built) {
         for (int i = 0; i < built.length; i++) {
@@ -757,7 +770,7 @@ public final class RadiusServer implements AutoCloseable {
         json.object("virtualServers");
         for (VirtualServers.VirtualServer v : virtualServers.all()) {
             json.object(v.name())
-                    .field("source", "file")
+                    .field("source", source(v.name()))
                     .field("host", v.host())
                     .object("accounting")
                     .field("port", udpAgent.localPort(v.index()))
@@ -812,6 +825,10 @@ public final class RadiusServer implements AutoCloseable {
                     .end();
         }
         json.end();
+        ConfigDatabase database = configDatabase;
+        if (database != null) {
+            database.writeState(json); // ADR 0074, V6a
+        }
         json.object("rotations"); // NAS entries accepting their previous secret (ADR 0074, V2c)
         long nowMillis = System.currentTimeMillis();
         for (NasClient c : registry.clients()) {

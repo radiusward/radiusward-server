@@ -29,6 +29,11 @@ class MonitoringConfigTest {
 
     private static final Pattern METRIC = Pattern.compile("radiusward_[a-z0-9_]+");
     private static final Pattern EXPORTED = Pattern.compile("\"(radiusward_[a-z0-9_]+)\"");
+
+    /** Quoted names in the code that look like metrics but are not. */
+    private static final Set<String> NOT_METRICS =
+            Set.of("radiusward_config"); // the configuration database's PostgreSQL schema (ADR 0074, V6a)
+
     private static final Pattern EXPR = Pattern.compile("\"expr\": \"((?:[^\"\\\\]|\\\\.)*)\"");
 
     private static final Path ROOT = root();
@@ -59,7 +64,9 @@ class MonitoringConfigTest {
                     .forEach(p -> {
                         Matcher m = EXPORTED.matcher(read(p));
                         while (m.find()) {
-                            names.add(m.group(1));
+                            if (!NOT_METRICS.contains(m.group(1))) {
+                                names.add(m.group(1));
+                            }
                         }
                     });
         }

@@ -32,7 +32,7 @@ put the plug-in and its driver into `export.plugins.dir` (`/opt/radiusward/plugi
 ## PostgreSQL
 
 - **Schema:** created and migrated by the exporter (`schema.manage=auto`). Where the application may not run DDL:
-  `radiusward admin export-schema > schema.sql`, apply it, set `schema.manage=validate` (checks the version and
+  `radiusward admin export-schema > schema.sql` (`--type config` for the RADIUS servers' configuration database), apply it, set `schema.manage=validate` (checks the version and
   checksums) or `none`.
 - **Sessions:** `accounting_session` holds open and closed sessions; `close_cause` 1 Stop, 2 NAS restart, 3 idle
   timeout (lost Stop; `stopped_at` is then the last event). Closed sessions are kept forever unless

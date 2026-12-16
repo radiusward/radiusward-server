@@ -1,0 +1,2 @@
+# The configuration database's migrations (ADR 0074, V6), applied in order into the schema radiusward_config.
+V1__virtual_server.sql

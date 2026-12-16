@@ -1,6 +1,6 @@
 # ADR 0074: Virtual RADIUS servers, split by ports
 
-Status: Accepted (2026-12-15); V1 to V5 done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
+Status: Accepted (2026-12-15); V1 to V5 and V6a done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
 ADR 0023 (Simultaneous-Use), ADR 0058 (authentication log) and ADR 0005 (state versions). Plan: V1–V6 below.
 
 ## Context
@@ -159,4 +159,11 @@ must also live somewhere other than the properties file, written through an API 
   missing from it are reported (`notExposed`) and logged at start. The chart's `server.virtualServers[]` writes the
   keys and puts every port in the Services, the pods, the network policy and `server.exposed.ports` from one list.
 - **V6** — the configuration database: tables and migrations, sealed secrets, the write API, polling, port state
-  rows.
+  rows. **V6a**: `config.sql.*`; the schema `radiusward_config` (its own `schema_version`, so it may share the sink's
+  database) with `virtual_server` (name, settings JSON, `version` from a sequence, changed at and by); every server
+  reads the rows at start (waiting `config.sql.start.timeout`) and every `config.sql.poll`, flattened by PostgreSQL
+  (`jsonb_each`, so the server parses no JSON), and applies them with the file's settings through a reload, the file
+  winning a name; a change that is refused is retried one virtual server at a time, so a bad row keeps only its own
+  virtual server as it was. Read-only: rows are written with SQL; NAS entries and secrets stay in the file. The
+  `number` column of the decision is not needed: indexes are each server's own (V5a) and the cluster keys users by
+  name (V3).

@@ -135,6 +135,17 @@ class AckVerifierTest {
                 .contains("CREATE TABLE accounting_session")
                 .contains("PARTITION BY RANGE (commit_day)")
                 .contains("INSERT INTO schema_version (version, name, checksum, applied_at) VALUES (1, 'V1__init.sql'");
+        java.io.ByteArrayOutputStream config = new java.io.ByteArrayOutputStream();
+        assertThat(AdminMain.run(
+                        new String[] {"export-schema", "--type", "config"},
+                        new PrintStream(config, true, StandardCharsets.UTF_8),
+                        e))
+                .isEqualTo(AdminMain.EXIT_OK);
+        assertThat(config.toString(StandardCharsets.UTF_8))
+                .as("the configuration database: its own schema, apart from the sink's schema_version")
+                .startsWith("CREATE SCHEMA IF NOT EXISTS radiusward_config;\nSET search_path TO radiusward_config;")
+                .contains("CREATE TABLE virtual_server")
+                .contains("VALUES (1, 'V1__virtual_server.sql'");
         assertThat(AdminMain.run(new String[] {"export-schema", "--type", "oracle"}, o, e))
                 .isEqualTo(AdminMain.EXIT_USAGE);
         assertThat(AdminMain.run(new String[] {"resync", "--members", "x"}, o, e))
