@@ -10,10 +10,10 @@ import io.radiusward.common.config.ConfigException;
 import java.io.IOException;
 
 /**
- * {@code GET /virtual-servers} and {@code GET /virtual-servers/{name}} on the management port (ADR 0074), with
- * {@code Authorization: Bearer <config.api.token>}: every virtual server of this RADIUS server with its ports, their
- * state and its NAS entries (names and addresses, never a secret). Read-only in V1; virtual servers come from the
- * configuration file.
+ * {@code /virtual-servers} on the management port (ADR 0074), with {@code Authorization: Bearer <config.api.token>}:
+ * every virtual server of this RADIUS server with its ports, their state and its NAS entries (names and addresses,
+ * never a secret). With the configuration database (V6c) also the writes: create, replace with {@code If-Match},
+ * delete, the catch-all secret's rotation, and what a deletion would stop; a virtual server's own token reads only.
  */
 final class VirtualServersApi implements HttpHandler {
 
@@ -58,11 +58,9 @@ final class VirtualServersApi implements HttpHandler {
             HttpJson.respond(exchange, 202, "{\"closing\":" + Integer.parseInt(close.group(2)) + "}");
             return;
         }
-        if (!exchange.getRequestMethod().equals("GET")) {
-            HttpJson.respond(
-                    exchange,
-                    405,
-                    "{\"error\":\"GET expected; virtual servers come from the configuration" + " file for now\"}");
+        if (!exchange.getRequestMethod().equals("GET")
+                || path.endsWith("/impact")) { // V6c: writes, and what a deletion would stop
+            writes(exchange, scope, path);
             return;
         }
         if (path.equals(PATH) || path.equals(PATH + "/")) {
@@ -87,6 +85,260 @@ final class VirtualServersApi implements HttpHandler {
         }
         StringBuilder json = new StringBuilder();
         write(json, v);
+        ConfigDatabase database = server.configDatabase();
+        ConfigDatabase.Row row =
+                database == null || !server.source(name).equals("database") ? null : database.row(name);
+        if (row != null) { // V6c/V6d: what the API changes, and every server's ports
+            json.setLength(json.length() - 1);
+            json.append(",\"version\":")
+                    .append(row.version())
+                    .append(",\"settings\":")
+                    .append(ConfigDatabase.Jdbc.json(row.settings()));
+            if (row.secret() != null) {
+                json.append(",\"catchAll\":{\"entry\":")
+                        .append(HttpJson.quote(ConfigDatabase.catchAllEntry(name)))
+                        .append(",\"previousUntil\":")
+                        .append(HttpJson.quote(
+                                row.previousUntil() == null
+                                        ? null
+                                        : row.previousUntil().toString()))
+                        .append('}');
+            }
+            servers(json, database, name);
+            json.append('}');
+            exchange.getResponseHeaders().set("ETag", "\"" + row.version() + "\"");
+        }
+        HttpJson.respond(exchange, 200, json.toString());
+    }
+
+    /** Every server's ports of {@code name} from {@code server_port_state} (V6d); {@code stale}: not reported lately. */
+    private static void servers(StringBuilder json, ConfigDatabase database, String name) {
+        java.util.List<ConfigDatabase.PortRow> rows;
+        try {
+            rows = database.ports(name);
+        } catch (java.sql.SQLException e) {
+            json.append(",\"servers\":null,\"serversError\":").append(HttpJson.quote(e.getMessage()));
+            return;
+        }
+        java.time.Instant staleBefore = java.time.Instant.now().minus(database.stale());
+        json.append(",\"servers\":[");
+        for (int i = 0; i < rows.size(); i++) {
+            ConfigDatabase.PortRow p = rows.get(i);
+            json.append(i == 0 ? "" : ",")
+                    .append("{\"server\":")
+                    .append(p.serverId())
+                    .append(",\"transport\":")
+                    .append(HttpJson.quote(p.transport()))
+                    .append(",\"address\":")
+                    .append(HttpJson.quote(p.address()))
+                    .append(",\"port\":")
+                    .append(p.port())
+                    .append(",\"state\":")
+                    .append(HttpJson.quote(p.state()));
+            if (p.error() != null) {
+                json.append(",\"error\":").append(HttpJson.quote(p.error()));
+            }
+            if (p.requestsPerMinute() != null) {
+                json.append(",\"requestsPerMinute\":").append(p.requestsPerMinute());
+            }
+            if (p.exposed() != null) {
+                json.append(",\"exposed\":").append(p.exposed());
+            }
+            json.append(",\"updatedAt\":")
+                    .append(HttpJson.quote(p.updatedAt().toString()))
+                    .append(",\"stale\":")
+                    .append(p.updatedAt().isBefore(staleBefore))
+                    .append('}');
+        }
+        json.append(']');
+    }
+
+    private static final java.util.regex.Pattern ONE = java.util.regex.Pattern.compile(PATH + "/([a-z0-9-]+)");
+    private static final java.util.regex.Pattern SECRET =
+            java.util.regex.Pattern.compile(PATH + "/([a-z0-9-]+)/secret/(rotate|end-overlap)");
+    private static final java.util.regex.Pattern IMPACT =
+            java.util.regex.Pattern.compile(PATH + "/([a-z0-9-]+)/impact");
+
+    /** The writes of V6c; a virtual server's own token reads only. */
+    private void writes(HttpExchange exchange, ApiTokens.Scope scope, String path) throws IOException {
+        String method = exchange.getRequestMethod();
+        java.util.regex.Matcher impact = IMPACT.matcher(path);
+        if (method.equals("GET") && impact.matches()) {
+            impact(exchange, scope, impact.group(1));
+            return;
+        }
+        if (!scope.unrestricted()) {
+            HttpJson.respond(exchange, 403, "{\"error\":\"a virtual server's own token reads only\"}");
+            return;
+        }
+        ConfigDatabase database = server.configDatabase();
+        if (database == null) {
+            HttpJson.respond(
+                    exchange,
+                    409,
+                    "{\"error\":\"no configuration database (config.sql.url): virtual servers"
+                            + " come from the configuration file\"}");
+            return;
+        }
+        String by = "config.api.token";
+        java.util.regex.Matcher one = ONE.matcher(path);
+        java.util.regex.Matcher secret = SECRET.matcher(path);
+        try {
+            if (method.equals("POST") && (path.equals(PATH) || path.equals(PATH + "/"))) {
+                java.util.Map<String, Object> body = body(exchange);
+                Object name = body.get("name");
+                if (!(name instanceof String n)) {
+                    throw new ConfigDatabase.Refused(
+                            422, java.util.List.of(new ConfigDatabase.Problem("name", "a string, required")));
+                }
+                ConfigDatabase.Written w = database.create(n, settings(body), by);
+                written(exchange, 201, n, w);
+            } else if (method.equals("PUT") && one.matches()) {
+                String match = exchange.getRequestHeaders().getFirst("If-Match");
+                if (match == null || !match.replace("\"", "").trim().matches("\\d{1,18}")) {
+                    HttpJson.respond(exchange, 428, "{\"error\":\"If-Match: <version> required, as GET returned it\"}");
+                    return;
+                }
+                long expected = Long.parseLong(match.replace("\"", "").trim());
+                ConfigDatabase.Written w = database.replace(one.group(1), settings(body(exchange)), expected, by);
+                written(exchange, 200, one.group(1), w);
+            } else if (method.equals("DELETE") && one.matches()) {
+                database.delete(one.group(1), by);
+                exchange.sendResponseHeaders(204, -1);
+                exchange.close();
+            } else if (method.equals("POST")
+                    && secret.matches()
+                    && secret.group(2).equals("rotate")) {
+                java.util.Map<String, Object> body = body(exchange);
+                java.time.Duration overlap;
+                try {
+                    overlap = io.radiusward.common.config.Config.of(
+                                    java.util.Map.of("overlap", String.valueOf(body.getOrDefault("overlap", "24h"))))
+                            .duration("overlap", java.time.Duration.ofHours(24));
+                } catch (ConfigException e) {
+                    throw new ConfigDatabase.Refused(
+                            422, java.util.List.of(new ConfigDatabase.Problem("overlap", "a duration, e.g. 24h")));
+                }
+                ConfigDatabase.Written w = database.rotate(secret.group(1), overlap, by);
+                written(exchange, 200, secret.group(1), w);
+            } else if (method.equals("POST") && secret.matches()) {
+                database.endOverlap(secret.group(1), by);
+                HttpJson.respond(exchange, 200, "{\"name\":" + HttpJson.quote(secret.group(1)) + ",\"previous\":null}");
+            } else {
+                HttpJson.respond(exchange, 405, "{\"error\":\"not a request of /virtual-servers\"}");
+            }
+        } catch (ConfigDatabase.Refused e) {
+            refused(exchange, e);
+        }
+    }
+
+    private static void written(HttpExchange exchange, int status, String name, ConfigDatabase.Written w)
+            throws IOException {
+        StringBuilder json = new StringBuilder("{\"name\":")
+                .append(HttpJson.quote(name))
+                .append(",\"version\":")
+                .append(w.version());
+        if (w.secret() != null) { // shown this once: the database has it sealed, nothing logs it
+            json.append(",\"secret\":").append(HttpJson.quote(w.secret()));
+        }
+        if (w.previousUntil() != null) {
+            json.append(",\"previousUntil\":")
+                    .append(HttpJson.quote(w.previousUntil().toString()));
+        }
+        json.append(",\"applied\":").append(w.refusal() == null); // stored either way; this server's verdict
+        if (w.refusal() != null) {
+            json.append(",\"refused\":").append(HttpJson.quote(w.refusal()));
+        }
+        exchange.getResponseHeaders().set("ETag", "\"" + w.version() + "\"");
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        HttpJson.respond(exchange, status, json.append('}').toString());
+    }
+
+    private static void refused(HttpExchange exchange, ConfigDatabase.Refused e) throws IOException {
+        if (e.status != 422) {
+            HttpJson.respond(exchange, e.status, "{\"error\":" + HttpJson.quote(e.getMessage()) + "}");
+            return;
+        }
+        StringBuilder json = new StringBuilder("[");
+        for (int i = 0; i < e.problems.size(); i++) {
+            ConfigDatabase.Problem p = e.problems.get(i);
+            json.append(i == 0 ? "" : ",")
+                    .append("{\"field\":")
+                    .append(HttpJson.quote(p.field()))
+                    .append(",\"message\":")
+                    .append(HttpJson.quote(p.message()))
+                    .append('}');
+        }
+        HttpJson.respond(exchange, 422, json.append(']').toString());
+    }
+
+    /** The request's JSON object, at most 64 KiB. */
+    private static java.util.Map<String, Object> body(HttpExchange exchange)
+            throws ConfigDatabase.Refused, IOException {
+        byte[] bytes;
+        try (java.io.InputStream in = exchange.getRequestBody()) {
+            bytes = in.readNBytes(64 * 1024 + 1);
+        }
+        if (bytes.length > 64 * 1024) {
+            throw new ConfigDatabase.Refused(413, "at most 64 KiB");
+        }
+        try {
+            return JsonBody.parse(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
+        } catch (IllegalArgumentException e) {
+            throw new ConfigDatabase.Refused(400, e.getMessage());
+        }
+    }
+
+    /** {@code settings}: an object of strings, numbers and booleans, the keys a file's virtual server has. */
+    private static java.util.Map<String, String> settings(java.util.Map<String, Object> body)
+            throws ConfigDatabase.Refused {
+        Object settings = body.getOrDefault("settings", java.util.Map.of());
+        if (!(settings instanceof java.util.Map<?, ?> map)) {
+            throw new ConfigDatabase.Refused(
+                    422, java.util.List.of(new ConfigDatabase.Problem("settings", "an object expected")));
+        }
+        java.util.Map<String, String> out = new java.util.TreeMap<>();
+        for (java.util.Map.Entry<?, ?> e : map.entrySet()) {
+            if (!(e.getValue() instanceof String v)) {
+                throw new ConfigDatabase.Refused(
+                        422,
+                        java.util.List.of(new ConfigDatabase.Problem(
+                                String.valueOf(e.getKey()), "a string, number or boolean expected")));
+            }
+            out.put(String.valueOf(e.getKey()), v);
+        }
+        return out;
+    }
+
+    /** What deleting virtual server {@code name} stops: its NAS entries and the ports it listens on. */
+    private void impact(HttpExchange exchange, ApiTokens.Scope scope, String name) throws IOException {
+        VirtualServers.VirtualServer v = server.virtualServers().named(name);
+        if (v == null || !scope.reaches(name)) {
+            HttpJson.respond(exchange, 404, "{\"error\":\"no such virtual server\"}");
+            return;
+        }
+        StringBuilder json = new StringBuilder("{\"name\":")
+                .append(HttpJson.quote(name))
+                .append(",\"source\":")
+                .append(HttpJson.quote(server.source(name)))
+                .append(",\"nasEntries\":[");
+        boolean first = true;
+        for (NasClient c : server.registry().clients()) {
+            if (server.registry().virtualServerOf(c) == v.index()) {
+                json.append(first ? "" : ",").append(HttpJson.quote(c.name()));
+                first = false;
+            }
+        }
+        json.append("],\"ports\":[");
+        first = true;
+        for (String port : server.listening(v).keySet()) {
+            json.append(first ? "" : ",").append(HttpJson.quote(port));
+            first = false;
+        }
+        json.append("],\"requests\":")
+                .append(server.virtualServerStats().accounting(v.index())
+                        + server.virtualServerStats().access(v.index()))
+                .append('}');
         HttpJson.respond(exchange, 200, json.toString());
     }
 

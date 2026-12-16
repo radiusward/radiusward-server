@@ -182,6 +182,201 @@ class ConfigDatabaseIT {
         }
     }
 
+    private static final String TOKEN = "a-config-token-of-16";
+
+    /** V6b–V6d through the API: a catch-all's sealed secret, versions, rotation, port state, deletion. */
+    @Test
+    void theApiWritesVirtualServersWithSealedCatchAllSecrets() throws Exception {
+        DockerRequirement.check(
+                DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
+        postgres = new PostgreSQLContainer("postgres:17-alpine");
+        postgres.start();
+        Await.database(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        Path users = Files.writeString(dir.resolve("users"), "nemo    Cleartext-Password := \"arctangent\"\n");
+        Path key = Files.writeString(
+                dir.resolve("key"), java.util.Base64.getEncoder().encodeToString(new byte[32]));
+        Map<String, String> settings = new HashMap<>(Map.ofEntries(
+                Map.entry("server.id", "1"),
+                Map.entry("server.listen.host", "127.0.0.1"),
+                Map.entry("server.listen.port", "0"),
+                Map.entry("server.aeron.dir", dir.resolve("aeron").toString()),
+                Map.entry("cluster.members", "localhost"),
+                Map.entry("cluster.base.port", Integer.toString(io.radiusward.testing.Ports.freePortBase(1))),
+                Map.entry("server.auth.enabled", "true"),
+                Map.entry("server.auth.port", "0"),
+                Map.entry("auth.stores", "local"),
+                Map.entry("auth.store.local.type", "file"),
+                Map.entry("auth.store.local.path", users.toString()),
+                Map.entry("auth.plugins.dir", dir.resolve("no-plugins").toString()),
+                Map.entry("auth.reject.delay", "0s"),
+                Map.entry("nas.local.address", "127.0.0.1"),
+                Map.entry("nas.local.secret", new String(AuthAgentTest.SECRET, StandardCharsets.US_ASCII)),
+                Map.entry("config.sql.url", postgres.getJdbcUrl()),
+                Map.entry("config.sql.user", postgres.getUsername()),
+                Map.entry("config.sql.password", postgres.getPassword()),
+                Map.entry("config.sql.poll", "200ms"),
+                Map.entry("config.secrets.key-file", key.toString())));
+        Config file = Config.of(settings);
+        try (ConfigDatabase db = ConfigDatabase.from(file)) {
+            Config start = db.atStart(file, Duration.ofSeconds(10), ServerMain::check);
+            try (RadiusServer radius = RadiusServer.fromConfig(start, NasRegistry.from(start), AuthPlugins.NONE)) {
+                radius.configDatabase(db);
+                db.reloadCheck(radius::checkReload);
+                db.start(radius::reload, 1, radius::portRows);
+                com.sun.net.httpserver.HttpServer http =
+                        com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+                http.createContext("/virtual-servers", new VirtualServersApi(TOKEN, radius));
+                http.start();
+                try (java.net.http.HttpClient client = java.net.http.HttpClient.newHttpClient()) {
+                    String base = "http://127.0.0.1:" + http.getAddress().getPort() + "/virtual-servers";
+
+                    // V6b/V6c: created with a catch-all; its secret is returned once and stored sealed
+                    var created = send(
+                            client,
+                            "POST",
+                            base,
+                            "{\"name\": \"harbour\", \"settings\":"
+                                    + " {\"accounting.port\": 0, \"auth.port\": 0, \"catch-all.address\": \"127.0.0.1/32\"}}",
+                            null);
+                    assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+                    String secret = field(created.body(), "secret");
+                    assertThat(secret).hasSize(32);
+                    try (Connection c = connect();
+                            var rs = c.createStatement()
+                                    .executeQuery("SELECT secret FROM radiusward_config.virtual_server_secret")) {
+                        assertThat(rs.next()).isTrue();
+                        assertThat(new String(rs.getBytes(1), StandardCharsets.ISO_8859_1))
+                                .doesNotContain(secret);
+                    }
+                    int harbour = radius.authPort("harbour");
+                    byte[] first = secret.getBytes(StandardCharsets.US_ASCII);
+                    assertThat(decide(harbour, first))
+                            .as("the catch-all, with the returned secret")
+                            .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+
+                    // V6d: this server's ports in server_port_state, returned with the virtual server
+                    Await.until(
+                            Duration.ofSeconds(10),
+                            "port state written",
+                            () -> quietly(client, base + "/harbour").contains("\"servers\":[{\"server\":1"));
+                    var read = get(client, base + "/harbour");
+                    assertThat(read.body())
+                            .contains("\"source\":\"database\"")
+                            .contains("\"settings\":{")
+                            .contains("\"catchAll\":{\"entry\":\"harbour-catch-all\"")
+                            .contains("\"transport\":\"auth\",\"address\":\"127.0.0.1\",\"port\":" + harbour)
+                            .contains("\"stale\":false")
+                            .doesNotContain(secret);
+                    String version =
+                            read.headers().firstValue("ETag").orElseThrow().replace("\"", "");
+
+                    // V6c: If-Match
+                    var ownAuth = send(
+                            client,
+                            "PUT",
+                            base + "/harbour",
+                            "{\"settings\": {\"accounting.port\": 0, \"auth.port\": 0, \"catch-all.address\":"
+                                    + " \"127.0.0.1/32\", \"auth.reject.delay\": \"0s\"}}",
+                            version);
+                    assertThat(ownAuth.statusCode())
+                            .as("authentication settings of its own need a restart: refused before stored")
+                            .isEqualTo(422);
+                    assertThat(ownAuth.body()).contains("\"field\":\"auth\"").contains("with a restart only");
+                    String change = "{\"settings\": {\"accounting.port\": 0, \"auth.port\": 0,"
+                            + " \"catch-all.address\": \"127.0.0.1/32\", \"listen.host\": \"127.0.0.1\"}}";
+                    assertThat(send(client, "PUT", base + "/harbour", change, null)
+                                    .statusCode())
+                            .isEqualTo(428);
+                    assertThat(send(client, "PUT", base + "/harbour", change, "999")
+                                    .statusCode())
+                            .isEqualTo(412);
+                    var replaced = send(client, "PUT", base + "/harbour", change, version);
+                    assertThat(replaced.statusCode()).as(replaced.body()).isEqualTo(200);
+                    assertThat(replaced.body())
+                            .as("the catch-all keeps its secret")
+                            .doesNotContain("secret")
+                            .contains("\"applied\":true");
+                    var invalid = send(
+                            client,
+                            "PUT",
+                            base + "/harbour",
+                            "{\"settings\": {\"accounting.port\": \"x\"}}",
+                            replaced.headers().firstValue("ETag").orElseThrow());
+                    assertThat(invalid.statusCode()).isEqualTo(422);
+                    assertThat(invalid.body()).contains("{\"field\":\"accounting.port\",\"message\":");
+
+                    // V6b: rotation, both secrets accepted until the overlap ends
+                    var rotated = send(client, "POST", base + "/harbour/secret/rotate", "{\"overlap\": \"1h\"}", null);
+                    assertThat(rotated.statusCode()).as(rotated.body()).isEqualTo(200);
+                    byte[] second = field(rotated.body(), "secret").getBytes(StandardCharsets.US_ASCII);
+                    assertThat(rotated.body()).contains("\"previousUntil\":");
+                    assertThat(decide(harbour, second)).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+                    assertThat(decide(harbour, first))
+                            .as("the previous one, during the overlap")
+                            .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+                    assertThat(send(client, "POST", base + "/harbour/secret/end-overlap", "{}", null)
+                                    .statusCode())
+                            .isEqualTo(200);
+                    assertThat(decide(harbour, first)).as("no more").isEqualTo(-1);
+                    assertThat(decide(harbour, second)).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+
+                    var impact = get(client, base + "/harbour/impact");
+                    assertThat(impact.body())
+                            .contains("\"nasEntries\":[\"harbour-catch-all\"]")
+                            .contains(harbour + "/udp");
+
+                    // V6c: deleted; the file's are not the API's
+                    assertThat(send(client, "DELETE", base + "/default", null, null)
+                                    .statusCode())
+                            .isEqualTo(409);
+                    assertThat(send(client, "DELETE", base + "/harbour", null, null)
+                                    .statusCode())
+                            .isEqualTo(204);
+                    assertThat(get(client, base + "/harbour").statusCode()).isEqualTo(404);
+                    assertThat(decide(harbour, second)).isEqualTo(-1);
+                } finally {
+                    http.stop(0);
+                }
+            }
+        }
+    }
+
+    /** The body of a GET, empty when it fails: for a wait that asks again. */
+    private static String quietly(java.net.http.HttpClient client, String url) {
+        try {
+            return get(client, url).body();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static java.net.http.HttpResponse<String> get(java.net.http.HttpClient client, String url)
+            throws Exception {
+        return send(client, "GET", url, null, null);
+    }
+
+    private static java.net.http.HttpResponse<String> send(
+            java.net.http.HttpClient client, String method, String url, String body, String ifMatch) throws Exception {
+        java.net.http.HttpRequest.Builder b = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
+                .header("Authorization", "Bearer " + TOKEN)
+                .method(
+                        method,
+                        body == null
+                                ? java.net.http.HttpRequest.BodyPublishers.noBody()
+                                : java.net.http.HttpRequest.BodyPublishers.ofString(body));
+        if (ifMatch != null) {
+            b.header("If-Match", ifMatch);
+        }
+        return client.send(b.build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static String field(String json, String name) {
+        java.util.regex.Matcher m =
+                java.util.regex.Pattern.compile("\"" + name + "\":\"([^\"]*)\"").matcher(json);
+        assertThat(m.find()).as(name + " in " + json).isTrue();
+        return m.group(1);
+    }
+
     private static ConfigDatabase.Source jdbc(Config file) {
         return new ConfigDatabase.Jdbc(
                 file.string("config.sql.url"),

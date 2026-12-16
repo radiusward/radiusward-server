@@ -186,7 +186,10 @@ class VirtualServersIT {
                                 .POST(HttpRequest.BodyPublishers.noBody())
                                 .build(),
                         HttpResponse.BodyHandlers.ofString());
-                assertThat(post.statusCode()).as("read-only in V1").isEqualTo(405);
+                assertThat(post.statusCode())
+                        .as("writes need the configuration database (V6c)")
+                        .isEqualTo(409);
+                assertThat(post.body()).contains("no configuration database (config.sql.url)");
             } finally {
                 http.stop(0);
             }
