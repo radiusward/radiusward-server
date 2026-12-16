@@ -200,8 +200,15 @@ final class ServerAssembly {
             RadsecAgent radsecAgent = null;
             if (link != null) {
                 radsecAgent = new RadsecAgent(
-                        radsec, registry, link, radsecIndex, dtlsIndex, tcpIndex, auth.enabled(), System::nanoTime);
-                radsecAgent.virtualServers(virtualServers); // their RadSec and TCP listeners (V5b)
+                        radsec,
+                        registry,
+                        link,
+                        radsecIndex,
+                        dtlsIndex,
+                        tcpIndex,
+                        auth.enabled(),
+                        System::nanoTime,
+                        virtualServers); // their RadSec, TCP and DTLS listeners and pools (V5b, V5c)
                 socketAgents.add(radsecAgent);
             }
             TacacsAgent tacacsAgent = null;
@@ -249,8 +256,8 @@ final class ServerAssembly {
                         tacacsLink,
                         authorizations,
                         tacacsCluster,
-                        config.serverId());
-                tacacsAgent.virtualServers(virtualServers); // their TACACS+ listeners (V5d)
+                        config.serverId(),
+                        virtualServers); // their TACACS+ listeners and pools (V5d)
                 socketAgents.add(tacacsAgent);
             }
             ClusterQueries queries = null;

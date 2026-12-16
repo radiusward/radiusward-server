@@ -495,13 +495,14 @@ public final class RadiusServer implements AutoCloseable {
             VirtualServers.VirtualServer was = current.named(name);
             VirtualServers.VirtualServer now = next.named(name);
             if (!peerPorts(was).equals(peerPorts(now))
+                    || !pools(was).equals(pools(now))
                     || (was != null
                             && now != null
                             && was.streams()
                             && !was.host().equals(now.host()))) {
                 throw new io.radiusward.common.config.ConfigException("virtual-server." + name + ": RadSec, TCP,"
-                        + " DTLS and TACACS+ ports change with a restart, as the NAS entries using them do; nothing was"
-                        + " reloaded");
+                        + " DTLS and TACACS+ ports and their connection pools change with a restart, as the NAS"
+                        + " entries using them do; nothing was reloaded");
             }
         }
         if (!streamEntries.isEmpty()) { // their open connections would be decided by another virtual server
@@ -711,6 +712,30 @@ public final class RadiusServer implements AutoCloseable {
     /** A virtual server's RadSec, TCP and DTLS ports, the same for one without them and one that is not there. */
     private static java.util.Map<PortKind, Integer> peerPorts(VirtualServers.VirtualServer v) {
         return v == null || v.index() == 0 ? java.util.Map.of() : v.peerPorts(); // default's are the transports' own
+    }
+
+    /**
+     * A virtual server's connection pool (ADR 0074): its slots, the connections open in it and those refused since start
+     * because it was full.
+     */
+    record Pool(int size, int open, long refused) {}
+
+    /** Virtual server {@code v}'s pool {@code pool}; {@code null} when it has none (no such listener). */
+    Pool pool(VirtualServers.VirtualServer v, ConnectionPool pool) {
+        PeerSlots<?> slots = switch (pool) {
+            case STREAMS -> radsecAgent == null ? null : radsecAgent.connections();
+            case DTLS -> radsecAgent == null ? null : radsecAgent.associations();
+            case TACACS -> tacacsAgent == null ? null : tacacsAgent.connections();
+        };
+        if (v == null || slots == null || slots.size(v.index()) == 0) {
+            return null;
+        }
+        return new Pool(slots.size(v.index()), slots.open(v.index()), slots.refused(v.index()));
+    }
+
+    /** A virtual server's connection pool sizes, the same for one without them and one that is not there. */
+    private static java.util.Map<ConnectionPool, Integer> pools(VirtualServers.VirtualServer v) {
+        return v == null || v.index() == 0 ? java.util.Map.of() : v.pools(); // default's are the transports' own
     }
 
     private volatile ConfigDatabase configDatabase;
@@ -970,6 +995,24 @@ public final class RadiusServer implements AutoCloseable {
                         .field("state", port(v, PortKind.TCP_AUTH) > 0 ? "listening" : "failed")
                         .end();
             }
+            boolean pools = false;
+            for (ConnectionPool p : ConnectionPool.values()) { // each its own (ADR 0074), default's too
+                Pool pool = pool(v, p);
+                if (pool != null) {
+                    if (!pools) {
+                        json.object("pools");
+                        pools = true;
+                    }
+                    json.object(p.wireName)
+                            .field("size", pool.size())
+                            .field("open", pool.open())
+                            .field("refused", pool.refused())
+                            .end();
+                }
+            }
+            if (pools) {
+                json.end();
+            }
             java.util.List<String> notExposed = notExposed(v);
             if (!notExposed.isEmpty()) { // V5e: listening, but not in server.exposed.ports
                 json.field("notExposed", String.join(",", notExposed));
@@ -1050,11 +1093,34 @@ public final class RadiusServer implements AutoCloseable {
                         "auth");
             }
         }
+        w.gauge(
+                "radiusward_server_virtual_server_connection_slots",
+                "Slots of each virtual server's own RadSec and TCP, DTLS and TACACS+ connection pools");
+        poolSamples(w, id, Pool::size);
+        w.gauge(
+                "radiusward_server_virtual_server_connections",
+                "Connections and DTLS associations open in each virtual server's own pools");
+        poolSamples(w, id, Pool::open);
+        w.counter(
+                "radiusward_server_virtual_server_connections_refused_total",
+                "Connections and DTLS associations refused because their virtual server's pool was full");
+        poolSamples(w, id, Pool::refused);
         w.counter(
                 "radiusward_server_virtual_server_unknown_nas_total",
                 "Packets from addresses that are no NAS entry of the virtual server they reached");
         for (VirtualServers.VirtualServer v : virtualServers.all()) {
             w.sample(virtualServerStats.unknownNas(v.index()), "server", id, "virtual_server", v.name());
+        }
+    }
+
+    private void poolSamples(PrometheusWriter w, String id, java.util.function.ToDoubleFunction<Pool> value) {
+        for (VirtualServers.VirtualServer v : virtualServers.all()) {
+            for (ConnectionPool p : ConnectionPool.values()) {
+                Pool pool = pool(v, p);
+                if (pool != null) {
+                    w.sample(value.applyAsDouble(pool), "server", id, "virtual_server", v.name(), "pool", p.wireName);
+                }
+            }
         }
     }
 

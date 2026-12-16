@@ -112,6 +112,19 @@ servers' devices; the previous secret lost over plain TCP; and in the API: secre
 next start, overlapping rotations, tokens in rows, scoped closes, internals in errors, the API blocking `/health`, port
 state staleness by each server's clock and a key without the address (migration V4).
 
+## Connection pools (2026-12-16)
+The review found that every listener of a transport took slots of one pool: a flood of handshakes on one virtual
+server's RadSec, DTLS or TACACS+ port, often one exposed to guests, could hold every slot for the handshake timeout
+and lock `default`'s NAS devices out. Each virtual server with such listeners now has pools of its own
+(`virtual-server.<name>.radsec.connections`, `.dtls.associations`, `.tacacs.connections`, 256 each by default, as
+`default`'s): one array of slots per transport split into a range per virtual server, so routes, replies and CoA are
+unchanged. A connection takes a slot of its listener's virtual server only. Pools are sized at start, as the
+listeners they serve; a reload that resizes one is refused.
+
+Considered: caps on one shared pool, which protect `default` only while the caps add up to less than the pool, and
+reserved slots, which sit idle. Pools of their own isolate every virtual server from every other however many there
+are, at the price of a server's connections, and open files, being the sum of all pools.
+
 ## Consequences
 - Each virtual server needs its ports opened: a firewall rule and, on Kubernetes, the Service's ports (the chart's
   values list them). More sockets per server; a few per virtual server.

@@ -22,7 +22,7 @@ data source, namespace (Kubernetes), member and server:
 | **radiusward · overview** | one screen: leader, members reporting, RADIUS servers connected, Accounting-Responses and Access-Accepts per second, reject ratio, export lag, lowest disk, first certificate expiry, top reject causes, firing alerts |
 | **accounting and cluster** | events, RADIUS server packets, pending commits, problems, sessions, leader and elections, snapshots, state version, log on disk and purge floor, export lag, rows, batches, errors and the exporting member |
 | **authentication** | Access-Requests by result, drops, reject causes, workers in flight, EAP outcomes and success ratio by method, TLS resumptions, certificate expiry, identity store look-ups and latency (p50/p95/p99), verifiers, Simultaneous-Use, SIM sequence numbers, CoA, authentication log |
-| **transports and proxying** | RadSec, DTLS and TCP, dynamic NAS entries, proxied requests and home servers alive, inner-tunnel proxying, CoA relay |
+| **transports and proxying** | RadSec, DTLS and TCP, each virtual server's connection pools (used %, refused, open against slots), dynamic NAS entries, proxied requests and home servers alive, inner-tunnel proxying, CoA relay |
 | **TACACS+** | device administration ([ADR 0070](../adr/0070-tacacs-plus.md)): connections by transport, refused connections, broken packets (a wrong key, a wrong minor version), logins and those not decided, authorizations and the denied share, accounting records committed, duplicates and refused, the TACACS+ certificate's expiry and reloads |
 | **resources** | heap, direct memory, GC, threads, uptime, dropped log messages; on Kubernetes container memory against the limit and CPU throttling (cAdvisor, kube-state-metrics) |
 
@@ -80,6 +80,9 @@ Names carry the unit (`_bytes`, `_seconds`); counters end in `_total`. Members a
 | `radiusward_server_access_in_flight` / `radiusward_server_access_reply_cache_entries` | gauge | Access-Requests with the workers; replies kept for retransmissions |
 | `radiusward_server_virtual_server_requests_total{virtual_server,socket}` | counter | RADIUS packets per [virtual server](../configuration.md#virtual-servers-server) and socket (`accounting`, `auth`), before they are checked; `default` is today's ports |
 | `radiusward_server_rotation_requests_total{nas,secret}` | counter | requests of NAS entries that accept a previous secret, by the secret they came with (`previous`, `current`); only while such an entry is configured ([rotating a shared secret](../configuration.md#rotating-a-shared-secret)) |
+| `radiusward_server_virtual_server_connection_slots{virtual_server,pool}` | gauge | slots of each virtual server's own [connection pools](../configuration.md#virtual-servers-server), `default`'s too: `radsec` (RadSec and plain TCP), `dtls`, `tacacs`; only for the pools it has |
+| `radiusward_server_virtual_server_connections{virtual_server,pool}` | gauge | connections and DTLS associations open in each of those pools; near its slots, the virtual server's next connection is refused |
+| `radiusward_server_virtual_server_connections_refused_total{virtual_server,pool}` | counter | connections closed right after accepting and DTLS ClientHellos dropped because their virtual server's pool was full; a flood on one virtual server's port shows up here, under its name only |
 | `radiusward_server_virtual_server_unknown_nas_total{virtual_server}` | counter | packets from addresses that are no NAS entry of the virtual server whose port they reached: a NAS pointed at the wrong port shows up here |
 | `radiusward_server_access_rejects_total{cause}` | counter | Access-Rejects by the cause the handler recorded (`user not in any store`, `outside Login-Time`, `Simultaneous-Use not granted`, …; `credentials or method rejected` when none was recorded); a fixed set of causes |
 | `radiusward_server_eap_total{method,outcome}` | counter | EAP conversations by the outer method (`tls`, `peap`, `ttls`, `teap`, `pwd`, `sim`, `aka`, `aka-prime`, `md5`) and how the method ended: `succeeded` (authorization follows), `failed`, `too_many_rounds`, `store_unavailable` |
@@ -175,6 +178,8 @@ Every decision, not only traced ones, can also be kept: `auth.log.dir` and/or `a
 | `RadiuswardTacacsTimeouts` | TACACS+ logins, authorizations or accounting records not answered within `tacacs.auth.timeout` for 5 min | warning |
 | `RadiuswardTacacsBrokenPackets` | a TACACS+ device's packets cannot be used for 10 min: a wrong key, obfuscation over the wrong transport, or the wrong minor version | warning |
 | `RadiuswardTacacsConnectionsRefused` | TACACS+ connections refused for 5 min: `tacacs.connections`, the per-device limit or the handshake threads | warning |
+| `RadiuswardConnectionPoolNearlyFull` | a virtual server's RadSec and TCP, DTLS or TACACS+ pool over 90 % used for 10 min: its next connections will be refused, the other virtual servers' are not affected; raise its pool (and restart) or find what holds the slots | warning |
+| `RadiuswardConnectionPoolRefusing` | connections of a virtual server refused for 5 min because its pool is full | warning |
 | `RadiuswardBackupNotBackingUp` | the [backup](backup.md) has not recorded the live log for 15 min | warning |
 | `RadiuswardBackupBehind` | the backup more than 64 MiB of log behind the members for 10 min | warning |
 | `RadiuswardBackupSnapshotOld` | the backup's newest snapshot older than 3 h | warning |

@@ -87,6 +87,18 @@ radiusward_server_sim_sqn_requests_total{server="1",outcome="unavailable"}
 # TYPE radiusward_server_virtual_server_requests_total counter
 radiusward_server_virtual_server_requests_total{server="1",virtual_server="default",socket="accounting"}
 radiusward_server_virtual_server_requests_total{server="1",virtual_server="default",socket="auth"}
+# HELP radiusward_server_virtual_server_connection_slots Slots of each virtual server's own RadSec and TCP, DTLS and TACACS+ connection pools
+# TYPE radiusward_server_virtual_server_connection_slots gauge
+radiusward_server_virtual_server_connection_slots{server="1",virtual_server="default",pool="radsec"}
+radiusward_server_virtual_server_connection_slots{server="1",virtual_server="default",pool="dtls"}
+# HELP radiusward_server_virtual_server_connections Connections and DTLS associations open in each virtual server's own pools
+# TYPE radiusward_server_virtual_server_connections gauge
+radiusward_server_virtual_server_connections{server="1",virtual_server="default",pool="radsec"}
+radiusward_server_virtual_server_connections{server="1",virtual_server="default",pool="dtls"}
+# HELP radiusward_server_virtual_server_connections_refused_total Connections and DTLS associations refused because their virtual server's pool was full
+# TYPE radiusward_server_virtual_server_connections_refused_total counter
+radiusward_server_virtual_server_connections_refused_total{server="1",virtual_server="default",pool="radsec"}
+radiusward_server_virtual_server_connections_refused_total{server="1",virtual_server="default",pool="dtls"}
 # HELP radiusward_server_virtual_server_unknown_nas_total Packets from addresses that are no NAS entry of the virtual server they reached
 # TYPE radiusward_server_virtual_server_unknown_nas_total counter
 radiusward_server_virtual_server_unknown_nas_total{server="1",virtual_server="default"}

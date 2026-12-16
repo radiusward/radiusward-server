@@ -46,8 +46,15 @@ public final class VirtualServers {
      * @param ports what it listens on by {@link PortKind} (0: any free one, for tests); a kind it does not have is
      *     absent. Always {@link PortKind#ACCOUNTING}; {@link PortKind#AUTH} with authentication on. {@code default}'s
      *     other ports are the transports' own keys ({@code radsec.port}, ...), not here.
+     * @param pools the size of its connection pools, one for each pool its ports take slots of (ADR 0074);
+     *     {@code default}'s are the transports' own keys ({@code radsec.connections}, ...), not here
      */
-    public record VirtualServer(String name, int index, String host, java.util.Map<PortKind, Integer> ports) {
+    public record VirtualServer(
+            String name,
+            int index,
+            String host,
+            java.util.Map<PortKind, Integer> ports,
+            java.util.Map<ConnectionPool, Integer> pools) {
 
         public VirtualServer {
             java.util.EnumMap<PortKind, Integer> copy = new java.util.EnumMap<>(PortKind.class);
@@ -57,6 +64,19 @@ public final class VirtualServers {
                 }
             });
             ports = java.util.Collections.unmodifiableMap(copy); // in kind order, compared by content
+            java.util.EnumMap<ConnectionPool, Integer> sized = new java.util.EnumMap<>(ConnectionPool.class);
+            for (PortKind k : copy.keySet()) {
+                ConnectionPool pool = ConnectionPool.of(k);
+                if (pool != null && index > 0) {
+                    sized.put(pool, pools.getOrDefault(pool, ConnectionPool.DEFAULT_SIZE));
+                }
+            }
+            pools = java.util.Collections.unmodifiableMap(sized); // exactly the pools its ports use
+        }
+
+        /** With pools of the default size. */
+        public VirtualServer(String name, int index, String host, java.util.Map<PortKind, Integer> ports) {
+            this(name, index, host, ports, java.util.Map.of());
         }
 
         /** One on UDP ports only; {@code authPort} -1 when authentication is off. */
@@ -111,6 +131,11 @@ public final class VirtualServers {
                 }
             });
             return out;
+        }
+
+        /** The slots of its pool {@code pool}; 0 when it has no listener taking slots of that pool. */
+        public int pool(ConnectionPool pool) {
+            return pools.getOrDefault(pool, 0);
         }
 
         /** Whether it has RadSec, plain TCP, DTLS or TACACS+ listeners of its own. */
@@ -277,7 +302,7 @@ public final class VirtualServers {
             ports.put(PortKind.DTLS, dtlsPort);
             ports.put(PortKind.TACACS_TLS, tacacsTls);
             ports.put(PortKind.TACACS_PLAIN, tacacsPlain);
-            list.add(new VirtualServer(name, indexes.get(name), ownHost, ports));
+            list.add(new VirtualServer(name, indexes.get(name), ownHost, ports, pools(config, prefix, ports)));
         }
         java.util.Map<String, String> tokens = new java.util.LinkedHashMap<>();
         java.util.Map<String, String> holders = new java.util.HashMap<>();
@@ -297,12 +322,53 @@ public final class VirtualServers {
             }
             tokens.put(names.get(i), token);
         }
+        tacacsRoutes(config, tacacs, list);
         int capacity = Math.max(
                 previous == null ? 0 : previous.capacity,
                 indexes.values().stream().mapToInt(Integer::intValue).max().orElse(0) + 1);
         VirtualServers servers = new VirtualServers(list, tokens, capacity);
         servers.exposed = exposedPorts(config);
         return servers;
+    }
+
+    /**
+     * The sizes of a virtual server's own connection pools (ADR 0074): {@code <prefix><pool key>}, 256 when not set,
+     * for each pool its ports take slots of; a size for a pool it has no listener of is refused.
+     */
+    private static java.util.Map<ConnectionPool, Integer> pools(
+            Config config, String prefix, java.util.Map<PortKind, Integer> ports) {
+        java.util.EnumMap<ConnectionPool, Integer> pools = new java.util.EnumMap<>(ConnectionPool.class);
+        for (ConnectionPool pool : ConnectionPool.values()) {
+            boolean used = ports.entrySet().stream()
+                    .anyMatch(e -> e.getValue() != null && e.getValue() >= 0 && ConnectionPool.of(e.getKey()) == pool);
+            if (used) {
+                pools.put(pool, config.integer(prefix + pool.key, ConnectionPool.DEFAULT_SIZE, 1, pool.max));
+            } else if (config.has(prefix + pool.key)) {
+                throw new ConfigException(prefix + pool.key + ": no listener of its own uses this pool ("
+                        + switch (pool) {
+                            case STREAMS -> "radsec.port, tcp.auth.port, tcp.accounting.port";
+                            case DTLS -> "dtls.port";
+                            case TACACS -> "tacacs.tls.port, tacacs.plain.port";
+                        }
+                        + ")");
+            }
+        }
+        return pools;
+    }
+
+    /** TACACS+ pools together number at most {@link TacacsLink#MAX_CONNECTIONS}: a route numbers its connection. */
+    private static void tacacsRoutes(Config config, boolean tacacs, List<VirtualServer> list) {
+        if (!tacacs) {
+            return;
+        }
+        long total = config.integer("tacacs.connections", ConnectionPool.DEFAULT_SIZE, 1, TacacsLink.MAX_CONNECTIONS);
+        for (VirtualServer v : list) {
+            total += v.pool(ConnectionPool.TACACS);
+        }
+        if (total > TacacsLink.MAX_CONNECTIONS) {
+            throw new ConfigException("tacacs.connections: with every virtual-server.<name>.tacacs.connections " + total
+                    + " TACACS+ connections, more than " + TacacsLink.MAX_CONNECTIONS + " at once");
+        }
     }
 
     /**

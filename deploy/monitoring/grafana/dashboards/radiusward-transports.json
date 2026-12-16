@@ -395,13 +395,181 @@
       }
     },
     {
+      "id": 16,
+      "type": "row",
+      "title": "Connection pools by virtual server",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Pool used (%)",
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.9
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "radiusward_server_virtual_server_connections{namespace=~\"$namespace\",server=~\"$server\"} / radiusward_server_virtual_server_connection_slots{namespace=~\"$namespace\",server=~\"$server\"}",
+          "legendFormat": "{{virtual_server}} {{pool}} (server {{server}})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Refused, pool full / s",
+      "gridPos": {
+        "x": 12,
+        "y": 26,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (virtual_server, pool) (rate(radiusward_server_virtual_server_connections_refused_total{namespace=~\"$namespace\",server=~\"$server\"}[$__rate_interval]))",
+          "legendFormat": "{{virtual_server}} {{pool}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "Open connections / slots",
+      "gridPos": {
+        "x": 0,
+        "y": 34,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "radiusward_server_virtual_server_connections{namespace=~\"$namespace\",server=~\"$server\"}",
+          "legendFormat": "{{virtual_server}} {{pool}} open (server {{server}})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "radiusward_server_virtual_server_connection_slots{namespace=~\"$namespace\",server=~\"$server\"}",
+          "legendFormat": "{{virtual_server}} {{pool}} slots (server {{server}})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
       "id": 8,
       "type": "row",
       "title": "NAS entries",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 25,
+        "y": 42,
         "w": 24,
         "h": 1
       },
@@ -413,7 +581,7 @@
       "title": "Dynamic NAS look-ups / s",
       "gridPos": {
         "x": 0,
-        "y": 26,
+        "y": 43,
         "w": 12,
         "h": 8
       },
@@ -455,7 +623,7 @@
       "title": "Dynamic NAS entries",
       "gridPos": {
         "x": 12,
-        "y": 26,
+        "y": 43,
         "w": 12,
         "h": 8
       },
@@ -498,7 +666,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 34,
+        "y": 51,
         "w": 24,
         "h": 1
       },
@@ -510,7 +678,7 @@
       "title": "Proxied requests / s by home server",
       "gridPos": {
         "x": 0,
-        "y": 35,
+        "y": 52,
         "w": 12,
         "h": 8
       },
@@ -552,7 +720,7 @@
       "title": "Home servers alive",
       "gridPos": {
         "x": 12,
-        "y": 35,
+        "y": 52,
         "w": 12,
         "h": 8
       },
@@ -595,7 +763,7 @@
       "title": "Inner-tunnel proxying / s",
       "gridPos": {
         "x": 0,
-        "y": 43,
+        "y": 60,
         "w": 12,
         "h": 8
       },
@@ -637,7 +805,7 @@
       "title": "CoA relay / s",
       "gridPos": {
         "x": 12,
-        "y": 43,
+        "y": 60,
         "w": 12,
         "h": 8
       },
