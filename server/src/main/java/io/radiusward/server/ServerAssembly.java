@@ -125,7 +125,9 @@ final class ServerAssembly {
                     System::nanoTime,
                     link);
             VirtualServerStats virtualServerStats = new VirtualServerStats(VirtualServers.MAX); // grows with reloads
-            udp.virtualServers(virtualServers, virtualServerStats);
+            // who each virtual server is, for the agent, the workers and CoA alike: one table, one write per reload
+            VirtualServerDirectory directory = new VirtualServerDirectory(virtualServers);
+            udp.virtualServers(virtualServers, virtualServerStats, directory);
             AeronCluster.Context clusterContext = new AeronCluster.Context()
                     .aeronDirectoryName(driver.aeronDirectoryName())
                     .ingressChannel("aeron:udp?" + config.profile().termLengthParam())
@@ -186,7 +188,7 @@ final class ServerAssembly {
                                     ? new DisconnectOldest(
                                             reservations.forWorker(w), coaHolder::get, coa.simultaneousUseWait())
                                     : reservations.forWorker(w));
-                    worker.virtualServers(virtualServers); // ADR 0074: its users' keys (V3), its name logged (V4)
+                    worker.virtualServers(directory); // ADR 0074: its users' keys (V3), its name logged (V4)
                     workers.add(worker);
                     runnerList.add(new AgentRunner(
                             new org.agrona.concurrent.BackoffIdleStrategy(10, 20, 1_000, 1_000_000),
@@ -285,7 +287,7 @@ final class ServerAssembly {
                 if (dynamic != null) {
                     coaService = new CoaService(
                             coa, registry, queries, dynamic, dictionary, link, radsecIndex, dtlsIndex, radsecAgent);
-                    coaService.virtualServers(virtualServers); // CoA by user names its virtual server (V3)
+                    coaService.directory(directory); // CoA by user names its virtual server (V3)
                     if (authAgent != null) { // a relayed CoA's users: of every virtual server on default's realms
                         AuthAgent agent = authAgent;
                         coaService.sharesDefaultProxy(index -> agent.proxy(index) == agent.proxy(0));
@@ -342,7 +344,8 @@ final class ServerAssembly {
                         virtualServers,
                         virtualServerStats,
                         byVirtualServer,
-                        ownHandlers));
+                        ownHandlers,
+                        directory));
                 java.util.Map<String, Integer> streamEntries = new java.util.TreeMap<>(); // fixed at start (ADR 0074)
                 java.util.Set<String> streamNames = new java.util.TreeSet<>(radsecIndex.keySet());
                 streamNames.addAll(dtlsIndex.keySet());

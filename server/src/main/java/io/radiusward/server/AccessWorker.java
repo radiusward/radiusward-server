@@ -23,31 +23,18 @@ final class AccessWorker extends SlotWorker {
     private static final Logger LOG = LogManager.getLogger(AccessWorker.class);
 
     private final AccessSlots slots;
-    /** By virtual server: what its users' keys mix in (ADR 0074, V3); {@code default}'s only without any. */
-    private volatile long[] userSalts = {0};
-    /** By virtual server: its name, for the authentication log and traces (V4). */
-    private volatile String[] virtualServerNames = {VirtualServers.DEFAULT};
+    /** Who each virtual server is (ADR 0074): its users' salt (V3), its name in logs and traces (V4); shared. */
+    private volatile VirtualServerDirectory directory =
+            new VirtualServerDirectory(VirtualServers.only("0.0.0.0", 0, -1));
 
     private final AccessHandler handler;
     private final AuthStats stats;
     private final AccessContext context = new AccessContext();
     private final AccessResponses responses = new AccessResponses(new RadiusAuthenticator());
 
-    /** The virtual servers' salts by index, before the worker starts. */
-    void userSalts(long[] salts) {
-        this.userSalts = salts.clone();
-    }
-
-    /** The virtual servers (ADR 0074): their users' salts (V3) and names (V4), by index; before the worker starts. */
-    void virtualServers(VirtualServers servers) {
-        long[] salts = UserKeys.salts(userSalts, servers); // a removed one keeps its own: queued requests stay its
-        String[] names =
-                java.util.Arrays.copyOf(virtualServerNames, Math.max(virtualServerNames.length, servers.size()));
-        for (VirtualServers.VirtualServer v : servers.all()) {
-            names[v.index()] = v.name();
-        }
-        this.userSalts = salts;
-        this.virtualServerNames = names;
+    /** The directory of the virtual servers, shared with the agents and CoA; before the worker starts. */
+    void virtualServers(VirtualServerDirectory directory) {
+        this.directory = directory;
     }
 
     AccessWorker(int index, AccessSlots slots, AccessHandler handler, AuthStats stats) {
@@ -78,12 +65,13 @@ final class AccessWorker extends SlotWorker {
         context.reset(slots.requests, AccessSlots.requestOffset(slot), slots.requestLength[slot], nas);
         int virtualServer = slots.virtualServer[slot]; // as its socket's slot says; other transports: default
         context.virtualServer(virtualServer);
-        context.virtualServerName(virtualServerNames[virtualServer]); // the array's own string: no allocation
-        context.userSalt(userSalts[virtualServer]);
+        VirtualServerDirectory.Entry who = directory.table().entry(virtualServer); // one read for the request
+        context.virtualServerName(who.name()); // the entry's own string: no allocation
+        context.userSalt(who.salt());
         Tracer t = tracer;
-        Tracer.Trace trace = t == null ? null : t.start(context.request(), nas, virtualServerNames[virtualServer]);
+        Tracer.Trace trace = t == null ? null : t.start(context.request(), nas, who.name());
         if (trace != null) {
-            trace.virtualServer = virtualServerNames[virtualServer];
+            trace.virtualServer = who.name();
         }
         context.trace(trace);
         int code = handler.handle(context);
@@ -94,7 +82,7 @@ final class AccessWorker extends SlotWorker {
         if (log != null && (code == AccessHandler.ACCEPT || code == AccessHandler.REJECT)) {
             log.record(new AuthLog.Entry(
                     java.time.Instant.now(),
-                    virtualServerNames[virtualServer],
+                    who.name(),
                     nas.name(),
                     context.request().string(USER_NAME),
                     context.request().string(CALLING_STATION_ID),

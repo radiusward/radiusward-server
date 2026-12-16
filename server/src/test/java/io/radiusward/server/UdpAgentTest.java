@@ -775,7 +775,8 @@ class UdpAgentTest {
                 fromCluster,
                 stats,
                 () -> clock[0]);
-        agent.virtualServers(VirtualServers.from(settings, "127.0.0.1", 0, -1), counters);
+        VirtualServers servers = VirtualServers.from(settings, "127.0.0.1", 0, -1);
+        agent.virtualServers(servers, counters, new VirtualServerDirectory(servers));
         agent.onStart();
         assertThat(agent.localPort(1)).isPositive().isNotEqualTo(agent.localPort(0));
         client = DatagramChannel.open().bind(new InetSocketAddress("127.0.0.1", 0));

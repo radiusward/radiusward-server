@@ -60,6 +60,8 @@ public final class RadiusServer implements AutoCloseable {
     private final VirtualServerHandlers virtualServerHandlers; // null without authentication
     /** Builds the handler of a virtual server with authentication settings of its own; {@code null}: none. */
     private final java.util.function.BiFunction<Dictionary, VirtualServers.VirtualServer, AccessHandler> ownHandlers;
+    /** Who each virtual server index is, shared by the agent, the workers and CoA: one write per reload. */
+    private final VirtualServerDirectory directory;
 
     /** What {@link ServerAssembly} built and started; {@code null} for what is not configured. */
     record Parts(
@@ -86,7 +88,8 @@ public final class RadiusServer implements AutoCloseable {
             VirtualServers virtualServers,
             VirtualServerStats virtualServerStats,
             VirtualServerHandlers virtualServerHandlers,
-            java.util.function.BiFunction<Dictionary, VirtualServers.VirtualServer, AccessHandler> ownHandlers) {}
+            java.util.function.BiFunction<Dictionary, VirtualServers.VirtualServer, AccessHandler> ownHandlers,
+            VirtualServerDirectory directory) {}
 
     RadiusServer(Parts p) {
         this.config = p.config();
@@ -113,6 +116,7 @@ public final class RadiusServer implements AutoCloseable {
         this.virtualServerStats = p.virtualServerStats();
         this.virtualServerHandlers = p.virtualServerHandlers();
         this.ownHandlers = p.ownHandlers();
+        this.directory = p.directory();
     }
 
     /** An accounting-only RADIUS server. */
@@ -641,16 +645,10 @@ public final class RadiusServer implements AutoCloseable {
         }
         int before = registry.clients().size();
         // every table by index grown before the registry can name a new index, sockets only after it
-        if (coaService != null) {
-            coaService.virtualServers(next);
-        }
+        directory.publish(next); // the agent, the workers and CoA see the new virtual servers at once
         if (nextHandlers != null) {
             virtualServerHandlers.replace(nextHandlers);
         }
-        for (AccessWorker worker : workers) {
-            worker.virtualServers(next);
-        }
-        udpAgent.names(next);
         registry.replace(fresh);
         rejectDelay(delay);
         for (int i = 1; i < delays.length; i++) {

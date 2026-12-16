@@ -91,7 +91,10 @@ class ServerAllocationIT {
                 stats,
                 () -> clock[0]);
         if (virtualServers != null) {
-            agent.virtualServers(virtualServers, new VirtualServerStats(virtualServers.size()));
+            agent.virtualServers(
+                    virtualServers,
+                    new VirtualServerStats(virtualServers.size()),
+                    new VirtualServerDirectory(virtualServers));
         }
         agent.onStart();
         try (DatagramChannel client = DatagramChannel.open().bind(new InetSocketAddress("127.0.0.1", 0))) {

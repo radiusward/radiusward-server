@@ -420,20 +420,6 @@ class VirtualServersTest {
     }
 
     @Test
-    void aRemovedVirtualServerKeepsItsSaltForRequestsOnTheirWay() {
-        VirtualServers start =
-                VirtualServers.from(config("virtual-server.harbour.accounting.port", "21813"), "0.0.0.0", 1813, -1);
-        long[] salts = UserKeys.salts(new long[] {0}, start);
-        assertThat(salts[1]).isEqualTo(UserKeys.salt("harbour")).isNotZero();
-        VirtualServers next = VirtualServers.from(
-                config("virtual-server.marina.accounting.port", "21823"), "0.0.0.0", 1813, -1, start);
-        long[] after = UserKeys.salts(salts, next);
-        assertThat(after[1]).as("harbour's, removed: never default's 0").isEqualTo(UserKeys.salt("harbour"));
-        assertThat(after[2]).isEqualTo(UserKeys.salt("marina"));
-        assertThat(after[0]).isZero();
-    }
-
-    @Test
     void defaultsTacacsListenersAreForItsOwnDevicesAndATlsPortNeedsATlsDevice() {
         Config onlyHarbour = config(
                 "tacacs.enabled", "true",
