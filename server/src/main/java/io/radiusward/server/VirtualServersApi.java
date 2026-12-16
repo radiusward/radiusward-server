@@ -429,21 +429,8 @@ final class VirtualServersApi implements HttpHandler {
             port(json, "auth", server.authPort(v.name()), stats.access(v.index()));
             others(json, "auth", server.ports("auth"), v.index());
         }
-        if (v.radsecPort() >= 0) { // V5b: RadSec carries both kinds
-            stream(json, "radsec", "tls", server.streamPort(v.name(), "radsec"));
-        }
-        if (v.dtlsPort() >= 0) { // V5c: DTLS carries both kinds
-            stream(json, "dtls", "dtls", server.streamPort(v.name(), "dtls"));
-        }
-        if (v.tacacsTlsPort() >= 0) { // V5d
-            stream(json, "tacacs", "tls", server.streamPort(v.name(), "tacacs-tls"));
-        }
-        if (v.tacacsPlainPort() >= 0) {
-            stream(json, "tacacs", "tcp", server.streamPort(v.name(), "tacacs-plain"));
-        }
-        if (v.tcpAuthPort() >= 0) {
-            stream(json, "auth", "tcp", server.streamPort(v.name(), "tcp-auth"));
-            stream(json, "accounting", "tcp", server.streamPort(v.name(), "tcp-accounting"));
+        for (PortKind kind : v.peerPorts().keySet()) { // RadSec, DTLS, TACACS+, TCP (V5b–V5d), in kind order
+            stream(json, kind.apiSocket, kind.apiTransport, server.port(v, kind));
         }
         RadiusServer.Authentication auth = server.authentication(v.index());
         json.append(']');
