@@ -29,11 +29,11 @@ class ConfigDatabaseTest {
             "nas.hotel.virtual-server", "harbour")); // a virtual server of the database
 
     /** Rows a test sets; {@code null}: the database cannot be read. */
-    private List<ConfigDatabase.Row> rows = new ArrayList<>();
+    private List<ConfigRow> rows = new ArrayList<>();
 
     private final List<Config> reloads = new ArrayList<>();
 
-    private final ConfigDatabase.Source source = () -> {
+    private final ConfigSource source = () -> {
         if (rows == null) {
             throw new SQLException("connection refused");
         }
@@ -47,12 +47,12 @@ class ConfigDatabaseTest {
         return "ok";
     }
 
-    private static ConfigDatabase.Row row(String name, long version, String... kv) {
+    private static ConfigRow row(String name, long version, String... kv) {
         Map<String, String> settings = new java.util.TreeMap<>();
         for (int i = 0; i < kv.length; i += 2) {
             settings.put(kv[i], kv[i + 1]);
         }
-        return new ConfigDatabase.Row(name, settings, version);
+        return new ConfigRow(name, settings, version);
     }
 
     private static String state(ConfigDatabase db) {
@@ -166,12 +166,12 @@ class ConfigDatabaseTest {
 
     @Test
     void aRowIsAboutTheVirtualServerItsMessageNames() {
-        assertThat(ConfigDatabase.rowOf("virtual-server.harbour.auth.port: required", java.util.Set.of("harbour")))
+        assertThat(ConfigRowProperties.rowOf("virtual-server.harbour.auth.port: required", java.util.Set.of("harbour")))
                 .isEqualTo("harbour");
-        assertThat(ConfigDatabase.rowOf("virtual-server.harbour-2: no", java.util.Set.of("harbour")))
+        assertThat(ConfigRowProperties.rowOf("virtual-server.harbour-2: no", java.util.Set.of("harbour")))
                 .isNull();
-        assertThat(ConfigDatabase.rowOf("nas.x.secret: required", java.util.Set.of("harbour")))
+        assertThat(ConfigRowProperties.rowOf("nas.x.secret: required", java.util.Set.of("harbour")))
                 .isNull();
-        assertThat(ConfigDatabase.rowOf(null, java.util.Set.of("harbour"))).isNull();
+        assertThat(ConfigRowProperties.rowOf(null, java.util.Set.of("harbour"))).isNull();
     }
 }

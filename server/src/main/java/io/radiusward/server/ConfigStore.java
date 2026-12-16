@@ -1,0 +1,45 @@
+/*
+ * Copyright 2026 The radiusward Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package io.radiusward.server;
+
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+
+/** What the API writes (V6c) and the port state (V6d): the database's tables, or a test's maps. */
+interface ConfigStore extends ConfigSource {
+    /** A new row with its version; {@code -1} when the name is taken. */
+    long create(String name, Map<String, String> settings, String by, byte[] sealed) throws SQLException;
+
+    /**
+     * ConfigRow {@code name} replaced if its version is {@code expected}: the new version, {@code -1} when another one
+     * changed it since, {@code -2} when it is gone. {@code sealed}: a new secret; {@code dropSecret}: none any more.
+     */
+    long replace(String name, Map<String, String> settings, long expected, String by, byte[] sealed, boolean dropSecret)
+            throws SQLException;
+
+    /**
+     * ConfigRow {@code name} deleted if its version is {@code expected} (its secret goes with it): {@code 0}, {@code -1}
+     * when another one changed it since, {@code -2} when it is gone.
+     */
+    long delete(String name, long expected) throws SQLException;
+
+    /** The secret replaced by {@code sealed}, the old one accepted until {@code until}; false without one. */
+    boolean rotate(String name, byte[] sealed, Instant until) throws SQLException;
+
+    /** Only the current secret from now on; false without a secret. */
+    boolean endOverlap(String name) throws SQLException;
+
+    /** This RADIUS server's ports, replacing what it wrote before. */
+    void ports(int serverId, List<PortStateRow> rows) throws SQLException;
+
+    /**
+     * Every server's ports of {@code virtualServer}, {@code stale} when not reported for {@code stale}: by the
+     * database's clock, the one that stamped them, so the servers' clocks need not agree.
+     */
+    List<PortStateRow> ports(String virtualServer, Duration stale) throws SQLException;
+}
