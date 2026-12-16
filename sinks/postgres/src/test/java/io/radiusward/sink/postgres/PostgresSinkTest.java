@@ -16,7 +16,7 @@ import io.radiusward.export.FencedException;
 import io.radiusward.export.SessionSnapshot;
 import io.radiusward.export.SinkContext;
 import io.radiusward.radius.dictionary.DictionaryLoader;
-import io.radiusward.testing.Await;
+import io.radiusward.testing.Postgres;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -32,8 +32,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.testcontainers.DockerClientFactory;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * Against a real PostgreSQL 17 (Testcontainers). Skipped without Docker, unless
@@ -43,23 +41,19 @@ class PostgresSinkTest extends AccountingSinkContract {
 
     private static final Attributes ATTRIBUTES = new Attributes(DictionaryLoader.loadBundled());
     private static final AtomicInteger SCHEMAS = new AtomicInteger();
-    private static PostgreSQLContainer postgres;
+    private static Postgres postgres;
 
     private String schema;
 
     @BeforeAll
     static void startPostgres() {
-        DockerRequirement.check(
-                DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
-        postgres = new PostgreSQLContainer("postgres:17-alpine");
-        postgres.start();
-        Await.database(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        postgres = Postgres.start();
     }
 
     @AfterAll
     static void stopPostgres() {
         if (postgres != null) {
-            postgres.stop();
+            postgres.close();
         }
     }
 
@@ -73,13 +67,12 @@ class PostgresSinkTest extends AccountingSinkContract {
     }
 
     private Connection connect(String inSchema) throws SQLException {
-        String url = postgres.getJdbcUrl() + (inSchema == null ? "" : "&currentSchema=" + inSchema);
-        return DriverManager.getConnection(
-                url.replaceFirst("\\?&", "?"), postgres.getUsername(), postgres.getPassword());
+        String url = postgres.url() + (inSchema == null ? "" : "&currentSchema=" + inSchema);
+        return DriverManager.getConnection(url.replaceFirst("\\?&", "?"), postgres.user(), postgres.password());
     }
 
     private String url() {
-        String url = postgres.getJdbcUrl();
+        String url = postgres.url();
         return url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema;
     }
 
@@ -90,14 +83,7 @@ class PostgresSinkTest extends AccountingSinkContract {
 
     private PostgresSink open(Map<String, String> extra) throws Exception {
         Map<String, String> settings = new HashMap<>(Map.of(
-                "url",
-                url(),
-                "user",
-                postgres.getUsername(),
-                "password",
-                postgres.getPassword(),
-                "mode",
-                "sessions+events"));
+                "url", url(), "user", postgres.user(), "password", postgres.password(), "mode", "sessions+events"));
         settings.putAll(extra);
         PostgresSink sink = new PostgresSink();
         sink.open(new SinkContext("pg", 0, settings, ATTRIBUTES));

@@ -12,6 +12,7 @@ import io.qameta.allure.Link;
 import io.radiusward.common.config.Config;
 import io.radiusward.radius.codec.RadiusCode;
 import io.radiusward.radius.codec.RadiusPacket;
+import io.radiusward.testing.DockerRequirement;
 import io.radiusward.testing.TestPki;
 import io.radiusward.testing.images.TestImages;
 import java.io.File;
@@ -24,7 +25,6 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.MountableFile;
@@ -68,8 +68,7 @@ class ProxyRadsecproxyIT {
 
     @Test
     void radsecproxyRelaysTheHomeServersAnswer() throws Exception {
-        DockerRequirement.check(
-                DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
+        DockerRequirement.check();
         home = new FakeHomeServer("home-secret", "0.0.0.0");
         TestPki pki = new TestPki(dir, "relay");
         TestPki.Issued client = pki.client("server.corp.test");

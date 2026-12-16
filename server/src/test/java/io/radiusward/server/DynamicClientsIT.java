@@ -11,7 +11,7 @@ import io.qameta.allure.Feature;
 import io.qameta.allure.Link;
 import io.radiusward.common.config.Config;
 import io.radiusward.radius.codec.RadiusCode;
-import io.radiusward.testing.Await;
+import io.radiusward.testing.Postgres;
 import java.io.File;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -21,7 +21,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.Arrays;
@@ -29,8 +28,6 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.testcontainers.DockerClientFactory;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * NAS entries from a database (ADR 0046) through the real RADIUS server: no NAS is configured, {@code nas.dynamic.*} points
@@ -50,7 +47,7 @@ class DynamicClientsIT {
     @TempDir
     Path dir;
 
-    private PostgreSQLContainer postgres;
+    private Postgres postgres;
     private RadiusServer radiusServer;
 
     @AfterEach
@@ -59,19 +56,14 @@ class DynamicClientsIT {
             radiusServer.close();
         }
         if (postgres != null) {
-            postgres.stop();
+            postgres.close();
         }
     }
 
     @Test
     void aNasFromTheTableIsAnsweredFromItsSecondRequestOn() throws Exception {
-        DockerRequirement.check(
-                DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
-        postgres = new PostgreSQLContainer("postgres:17-alpine");
-        postgres.start();
-        Await.database(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
-        try (Connection c = DriverManager.getConnection(
-                        postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        postgres = Postgres.start();
+        try (Connection c = postgres.connect();
                 Statement s = c.createStatement()) {
             s.execute("CREATE TABLE nas (id serial PRIMARY KEY, nasname text NOT NULL, shortname text,"
                     + " type text DEFAULT 'other', secret text NOT NULL)");
@@ -86,9 +78,9 @@ class DynamicClientsIT {
                 Map.entry("auth.plugins.dir", dir.resolve("no-plugins").toString()),
                 Map.entry("nas.dynamic.enabled", "true"),
                 Map.entry("nas.dynamic.networks", "127.0.0.0/8"),
-                Map.entry("nas.dynamic.sql.url", postgres.getJdbcUrl()),
-                Map.entry("nas.dynamic.sql.user", postgres.getUsername()),
-                Map.entry("nas.dynamic.sql.password", postgres.getPassword())));
+                Map.entry("nas.dynamic.sql.url", postgres.url()),
+                Map.entry("nas.dynamic.sql.user", postgres.user()),
+                Map.entry("nas.dynamic.sql.password", postgres.password())));
         NasRegistry registry = NasRegistry.from(config);
         assertThat(registry.clients()).isEmpty();
         AuthConfig auth = new AuthConfig(true, 0, 2, 256, 4096, Duration.ofSeconds(10));
@@ -145,18 +137,16 @@ class DynamicClientsIT {
                 .contains("radiusward_server_nas_dynamic_entries{server=\"1\"} 1");
 
         java.util.Properties login = new java.util.Properties();
-        login.setProperty("user", postgres.getUsername());
-        login.setProperty("password", postgres.getPassword());
+        login.setProperty("user", postgres.user());
+        login.setProperty("password", postgres.password());
         DynamicClients.Source table = DynamicClients.sql(
-                postgres.getJdbcUrl(), login, "SELECT nasname, shortname, secret, type FROM nas WHERE nasname = ?");
+                postgres.url(), login, "SELECT nasname, shortname, secret, type FROM nas WHERE nasname = ?");
         assertThat(table.lookup(InetAddress.getByName("10.9.9.9"))).as("no row").isNull();
         DynamicClients.Row row = table.lookup(InetAddress.getLoopbackAddress());
         assertThat(row.shortname()).isEqualTo("lab-ap");
         assertThat(row.secret()).isEqualTo(SECRET);
         DynamicClients.Row noSecret = DynamicClients.sql(
-                        postgres.getJdbcUrl(),
-                        login,
-                        "SELECT nasname, shortname, NULL::text, type FROM nas WHERE nasname = ?")
+                        postgres.url(), login, "SELECT nasname, shortname, NULL::text, type FROM nas WHERE nasname = ?")
                 .lookup(InetAddress.getLoopbackAddress());
         assertThat(noSecret.secret()).as("a query may return no secret").isNull();
     }

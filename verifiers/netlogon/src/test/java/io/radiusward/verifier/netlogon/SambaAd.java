@@ -4,6 +4,7 @@
  */
 package io.radiusward.verifier.netlogon;
 
+import io.radiusward.testing.DockerRequirement;
 import io.radiusward.testing.images.TestImages;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -29,8 +30,7 @@ public final class SambaAd {
     private SambaAd() {}
 
     public static synchronized GenericContainer<?> start() {
-        DockerRequirement.check(
-                DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
+        DockerRequirement.check();
         if (container == null) {
             GenericContainer<?> c = new GenericContainer<>(TestImages.image("samba-ad"))
                     .withEnv("SAMBA_DEBUG", System.getProperty("samba.debug", "1"))

@@ -101,8 +101,8 @@ PacketBuilder.reply(RadiusCode.ACCOUNTING_RESPONSE, request).secret(SECRET).buil
 Attributes and the Message-Authenticator go on the wire in the order they are added. Accounting-, CoA- and
 Disconnect-Requests get their Request Authenticator from the secret, Access-Requests and Status-Server a random one,
 replies are signed against their request. `AccountingRequest` (`testing/test-harness`) builds on it with the usual
-accounting attributes as an `AccountingEvent`, `RadiusClient` sends requests over UDP as a NAS does (retransmission,
-verified answers), and `CoaListener` plays the NAS that receives CoA and Disconnect. Only
+accounting attributes as an `AccountingEvent`, `RadiusClient` sends requests over UDP, plain TCP or RadSec as a NAS does
+(retransmission, over a stream on a new connection; verified answers), and `CoaListener` plays the NAS that receives CoA and Disconnect. Only
 tests of the codec itself, of an encoder, or of allocation write packets with
 `RadiusPacketEncoder` directly.
 
@@ -119,6 +119,19 @@ fixed sleep:
 
 `what` is what the failure says, so name what was awaited (the condition itself will do). Reading a socket until a
 deadline is I/O, not waiting, and stays where it is.
+
+## Docker and PostgreSQL in tests
+
+A test that needs Docker calls `DockerRequirement.check()` from `testing/test-support` first: it is skipped where
+Docker is missing and fails where it is required (`-Dradiusward.require.docker=true`, set by CI), so it never
+silently does not run there. A test that needs PostgreSQL takes `Postgres.start()` from the same module: Docker
+checked, the project's image (`postgres:17-alpine`) started and accepting connections, with `url()`, `user()`,
+`password()` and `connect()`; close it when done. Start it once per class (`@BeforeAll`) and give each test a clean
+schema rather than a container of its own. The module keeps Testcontainers optional: a module whose tests use Docker
+declares it as well.
+
+A test that only needs the answer to a login sends it with `client`'s `RadiusClient` (see Packets in tests); in the
+server's tests `Logins.pap(port, secret, user, password)` does that in one call.
 
 ## Certificates and fake peers
 

@@ -17,6 +17,12 @@
 
     <dependencies>
         <dependency>
+            <!-- StreamResponder and TestPki: a TCP and RadSec server for RadiusClient's stream tests -->
+            <groupId>io.radiusward</groupId>
+            <artifactId>radiusward-test-peers</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>io.radiusward</groupId>
             <artifactId>radiusward-codec</artifactId>
         </dependency>

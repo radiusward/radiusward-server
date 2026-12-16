@@ -12,8 +12,6 @@ import io.qameta.allure.Feature;
 import io.radiusward.auth.IdentityStore;
 import io.radiusward.auth.IdentityStoreProvider;
 import io.radiusward.auth.UserRecord;
-import io.radiusward.client.RadiusClient;
-import io.radiusward.client.Response;
 import io.radiusward.common.config.Config;
 import io.radiusward.radius.codec.RadiusCode;
 import io.radiusward.testing.Await;
@@ -91,11 +89,7 @@ class VirtualServerReloadIT {
     }
 
     private static int pap(int port, String secret) {
-        try (RadiusClient client = RadiusClient.udp("127.0.0.1", port, secret)
-                .timeout(Duration.ofMillis(800))
-                .retries(0)) {
-            return client.pap("nemo", "arctangent").map(Response::code).orElse(-1);
-        }
+        return Logins.pap(port, secret.getBytes(StandardCharsets.US_ASCII));
     }
 
     @Test

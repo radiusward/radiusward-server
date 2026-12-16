@@ -14,6 +14,7 @@ import io.radiusward.export.SinkContext;
 import io.radiusward.export.SinkProvider;
 import io.radiusward.exporter.Exporter;
 import io.radiusward.radius.dictionary.DictionaryLoader;
+import io.radiusward.testing.DockerRequirement;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -25,7 +26,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.testcontainers.DockerClientFactory;
 import org.testcontainers.kafka.KafkaContainer;
 
 /**
@@ -42,8 +42,7 @@ class KafkaExportVerifierTest {
 
     @BeforeAll
     static void start() {
-        DockerRequirement.check(
-                DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
+        DockerRequirement.check();
         kafka = new KafkaContainer("apache/kafka:4.4.0");
         kafka.start();
     }

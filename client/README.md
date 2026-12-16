@@ -33,13 +33,20 @@ try (RadiusClient client = RadiusClient.udp("127.0.0.1", 1812, "testing123")) {
     Response acct = client.send(client.accountingRequest().uint32(40, 1).attribute(44, "s-1")).orElseThrow();
     assert acct.isAcknowledgement();
 }
+
+// the same over plain TCP (RFC 6613), or RadSec with a client certificate (RFC 6614, the secret "radsec")
+try (RadiusClient tcp = RadiusClient.tcp("127.0.0.1", 1812, "testing123");
+        RadiusClient radsec = RadiusClient.radsec(new InetSocketAddress("127.0.0.1", 2083), sslContext)) {
+    tcp.pap("alice", "secret");
+    radsec.pap("alice", "secret");
+}
 ```
 
 ## What's inside
 
 | Class | Role |
 |---|---|
-| `RadiusClient` | UDP from one socket; sends again after the timeout (the identical datagram, as a NAS does) and accepts only an answer with the request's identifier whose Response Authenticator and Message-Authenticator verify; empty when none comes |
+| `RadiusClient` | UDP from one socket, plain TCP or RadSec over one connection; sends again after the timeout (over UDP the identical datagram, over a stream on a new connection, never twice on one: RFC 6613 §2.6.1, as a NAS does) and accepts only an answer with the request's identifier whose Response Authenticator and Message-Authenticator verify; empty when none comes or the server closes the connection; a connection or TLS handshake the server refuses throws |
 | `Response` | the answer's code, attributes (also vendor ones and repeated ones), the attempt that was answered and the time it took |
 | `PacketBuilder` | signed requests and replies: attributes in the order added, User-Password hidden, CHAP and MS-CHAPv2, Message-Authenticator, Request and Response Authenticators |
 | `Credentials` | PAP, CHAP and MS-CHAPv2 attributes as a NAS writes them; also used by radclient |

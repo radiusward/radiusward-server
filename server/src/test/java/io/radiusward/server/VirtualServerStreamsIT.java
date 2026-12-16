@@ -475,22 +475,12 @@ class VirtualServerStreamsIT {
     }
 
     /** The answer's code to one Access-Request over plain TCP; -1 for none. */
-    private static int tcp(int port, String user, String password, byte[] secret) throws IOException {
-        try (RadiusTcpIT.TcpClient client = new RadiusTcpIT.TcpClient(port)) {
-            client.send(AuthAgentTest.accessRequest(1, user, password, secret));
-            byte[] answer = client.receive();
-            return answer == null ? -1 : answer[0] & 0xFF;
-        }
+    private static int tcp(int port, String user, String password, byte[] secret) {
+        return Logins.tcp(port, secret, user, password);
     }
 
     /** The answer's code to one Access-Request over RadSec with a client certificate for {@code cn}; -1 for none. */
     private static int radsec(int port, String cn, String user, String password) throws Exception {
-        try (RadsecClient client = new RadsecClient(port, TestPki.clientContext(pki.client(cn), pki.ca), "TLSv1.3")) {
-            client.send(AuthAgentTest.accessRequest(1, user, password, RadsecIT.RADSEC));
-            byte[] answer = client.receive();
-            return answer == null ? -1 : answer[0] & 0xFF;
-        } catch (IOException e) {
-            return -1; // refused: the connection closed after the handshake
-        }
+        return Logins.radsec(port, TestPki.clientContext(pki.client(cn), pki.ca, "TLSv1.3"), user, password);
     }
 }

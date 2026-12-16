@@ -11,8 +11,8 @@ import io.qameta.allure.Feature;
 import io.qameta.allure.Link;
 import io.radiusward.common.config.Config;
 import io.radiusward.testing.Await;
+import io.radiusward.testing.Postgres;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.HashSet;
@@ -25,8 +25,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.testcontainers.DockerClientFactory;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * Pools on PostgreSQL (ADR 0050): the table filled from the ranges, an address per device that the device gets again,
@@ -38,26 +36,22 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Link(name = "ADR 0050", url = "https://github.com/radiusward/radiusward-server/blob/main/docs/adr/0050-ip-pools.md")
 class IpPoolsIT {
 
-    private PostgreSQLContainer postgres;
+    private Postgres postgres;
 
     @AfterEach
     void stop() {
         if (postgres != null) {
-            postgres.stop();
+            postgres.close();
         }
     }
 
     private Connection connect() throws Exception {
-        return DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        return postgres.connect();
     }
 
     @Test
     void allocateKeepReleaseAndExhaust() throws Exception {
-        DockerRequirement.check(
-                DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
-        postgres = new PostgreSQLContainer("postgres:17-alpine");
-        postgres.start();
-        Await.database(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        postgres = Postgres.start();
         try (Connection c = connect();
                 Statement s = c.createStatement()) {
             s.execute("CREATE TABLE accounting_session (calling_station_id text, framed_ip inet,"
@@ -68,9 +62,9 @@ class IpPoolsIT {
                 "auth.pool.small.range", "10.0.0.1-10.0.0.3",
                 "auth.pool.small.lease", "2s",
                 "auth.pool.many.range", "10.1.0.0/24",
-                "auth.pool.sql.url", postgres.getJdbcUrl(),
-                "auth.pool.sql.user", postgres.getUsername(),
-                "auth.pool.sql.password", postgres.getPassword());
+                "auth.pool.sql.url", postgres.url(),
+                "auth.pool.sql.user", postgres.user(),
+                "auth.pool.sql.password", postgres.password());
         IpPools pools = IpPools.from(Config.of(values));
         IpPools.from(Config.of(values)); // a second RADIUS server: the rows stay
         IpPools.Pool small = pools.pool("small");
@@ -140,7 +134,7 @@ class IpPoolsIT {
                 .isEqualTo(second);
         assertThat(prefixes.allocate(pd, "ann", "a6")).as("ann keeps hers").isEqualTo(first);
 
-        IpPools leaseOnly = new IpPools(Map.of("small", small), IpPools.sql(postgres.getJdbcUrl(), props(), false));
+        IpPools leaseOnly = new IpPools(Map.of("small", small), IpPools.sql(postgres.url(), props(), false));
         assertThat(Await.value(
                         Duration.ofSeconds(10), "a lease ran out", () -> allocated(leaseOnly, small, "erin", "ee-ee")))
                 .as("without accounting_session")
@@ -158,8 +152,8 @@ class IpPoolsIT {
 
     private java.util.Properties props() {
         java.util.Properties p = new java.util.Properties();
-        p.setProperty("user", postgres.getUsername());
-        p.setProperty("password", postgres.getPassword());
+        p.setProperty("user", postgres.user());
+        p.setProperty("password", postgres.password());
         return p;
     }
 }

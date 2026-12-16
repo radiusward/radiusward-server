@@ -11,24 +11,20 @@ import io.qameta.allure.Feature;
 import io.radiusward.common.config.Config;
 import io.radiusward.radius.codec.RadiusCode;
 import io.radiusward.testing.Await;
-import java.net.DatagramPacket;
-import java.net.DatagramSocket;
-import java.net.InetAddress;
-import java.net.SocketTimeoutException;
+import io.radiusward.testing.Postgres;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.testcontainers.DockerClientFactory;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * ADR 0074, V6a against a real PostgreSQL: a virtual server defined in the configuration database starts with the
@@ -45,17 +41,31 @@ class ConfigDatabaseIT {
     @TempDir
     Path dir;
 
-    private PostgreSQLContainer postgres;
+    /** One PostgreSQL for the class; each test starts from an empty configuration schema. */
+    private static Postgres postgres;
+
+    @BeforeAll
+    static void database() {
+        postgres = Postgres.start();
+    }
 
     @AfterEach
-    void stop() {
-        if (postgres != null) {
-            postgres.stop();
+    void emptied() throws Exception {
+        try (Connection c = connect();
+                java.sql.Statement st = c.createStatement()) {
+            st.execute("DROP SCHEMA IF EXISTS radiusward_config CASCADE");
         }
     }
 
-    private Connection connect() throws Exception {
-        return DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+    @AfterAll
+    static void stop() {
+        if (postgres != null) {
+            postgres.close();
+        }
+    }
+
+    private static Connection connect() throws Exception {
+        return postgres.connect();
     }
 
     /** Inserts or replaces row {@code name} with {@code settings} (a JSON object), with a new version. */
@@ -82,11 +92,6 @@ class ConfigDatabaseIT {
 
     @Test
     void aVirtualServerFromTheDatabaseStartsMovesStaysWhenBrokenAndGoes() throws Exception {
-        DockerRequirement.check(
-                DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
-        postgres = new PostgreSQLContainer("postgres:17-alpine");
-        postgres.start();
-        Await.database(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
 
         Path users = Files.writeString(dir.resolve("users"), "nemo    Cleartext-Password := \"arctangent\"\n");
         Map<String, String> settings = new HashMap<>(Map.ofEntries(
@@ -108,9 +113,9 @@ class ConfigDatabaseIT {
                 Map.entry("nas.hotel.address", "127.0.0.1"),
                 Map.entry("nas.hotel.secret", "hotel-secret"),
                 Map.entry("nas.hotel.virtual-server", "harbour"), // defined in the database
-                Map.entry("config.sql.url", postgres.getJdbcUrl()),
-                Map.entry("config.sql.user", postgres.getUsername()),
-                Map.entry("config.sql.password", postgres.getPassword()),
+                Map.entry("config.sql.url", postgres.url()),
+                Map.entry("config.sql.user", postgres.user()),
+                Map.entry("config.sql.password", postgres.password()),
                 Map.entry("config.sql.poll", "200ms")));
         Config file = Config.of(settings);
 
@@ -187,11 +192,6 @@ class ConfigDatabaseIT {
     /** V6b–V6d through the API: a catch-all's sealed secret, versions, rotation, port state, deletion. */
     @Test
     void theApiWritesVirtualServersWithSealedCatchAllSecrets() throws Exception {
-        DockerRequirement.check(
-                DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
-        postgres = new PostgreSQLContainer("postgres:17-alpine");
-        postgres.start();
-        Await.database(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
         Path users = Files.writeString(dir.resolve("users"), "nemo    Cleartext-Password := \"arctangent\"\n");
         Path key = Files.writeString(
                 dir.resolve("key"), java.util.Base64.getEncoder().encodeToString(new byte[32]));
@@ -211,9 +211,9 @@ class ConfigDatabaseIT {
                 Map.entry("auth.reject.delay", "0s"),
                 Map.entry("nas.local.address", "127.0.0.1"),
                 Map.entry("nas.local.secret", new String(AuthAgentTest.SECRET, StandardCharsets.US_ASCII)),
-                Map.entry("config.sql.url", postgres.getJdbcUrl()),
-                Map.entry("config.sql.user", postgres.getUsername()),
-                Map.entry("config.sql.password", postgres.getPassword()),
+                Map.entry("config.sql.url", postgres.url()),
+                Map.entry("config.sql.user", postgres.user()),
+                Map.entry("config.sql.password", postgres.password()),
                 Map.entry("config.sql.poll", "200ms"),
                 Map.entry("config.secrets.key-file", key.toString())));
         Config file = Config.of(settings);
@@ -406,19 +406,7 @@ class ConfigDatabaseIT {
     }
 
     /** The code of the answer to one Access-Request for nemo signed with {@code secret}; -1 for none. */
-    private static int decide(int port, byte[] secret) throws Exception {
-        byte[] request = AuthAgentTest.accessRequest(1, "nemo", "arctangent", secret);
-        try (DatagramSocket socket = new DatagramSocket()) {
-            socket.setSoTimeout(3_000);
-            socket.send(new DatagramPacket(request, request.length, InetAddress.getLoopbackAddress(), port));
-            byte[] answer = new byte[4096];
-            DatagramPacket p = new DatagramPacket(answer, answer.length);
-            try {
-                socket.receive(p);
-            } catch (SocketTimeoutException e) {
-                return -1;
-            }
-            return answer[0] & 0xFF;
-        }
+    private static int decide(int port, byte[] secret) {
+        return Logins.pap(port, secret);
     }
 }

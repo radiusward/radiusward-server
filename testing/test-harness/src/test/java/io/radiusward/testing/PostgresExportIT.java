@@ -21,7 +21,6 @@ import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -35,8 +34,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.testcontainers.DockerClientFactory;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * Three members exporting to one PostgreSQL, sessions and history: the exporting member is stopped under load,
@@ -48,29 +45,25 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Link(name = "ADR 0017", url = "https://github.com/radiusward/radiusward-server/blob/main/docs/adr/0017-exporter.md")
 class PostgresExportIT {
 
-    private static PostgreSQLContainer postgres;
+    private static Postgres postgres;
 
     @TempDir
     Path dir;
 
     @BeforeAll
     static void startPostgres() throws Exception {
-        DockerRequirement.check(
-                DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
-        postgres = new PostgreSQLContainer("postgres:17-alpine");
-        postgres.start();
-        Await.database(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        postgres = Postgres.start();
     }
 
     @AfterAll
     static void stopPostgres() {
         if (postgres != null) {
-            postgres.stop();
+            postgres.close();
         }
     }
 
     private static Connection connect() throws SQLException {
-        return DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        return postgres.connect();
     }
 
     @Test
@@ -90,9 +83,9 @@ class PostgresExportIT {
                                 200,
                                 2000,
                                 Map.of(
-                                        "url", postgres.getJdbcUrl(),
-                                        "user", postgres.getUsername(),
-                                        "password", postgres.getPassword(),
+                                        "url", postgres.url(),
+                                        "user", postgres.user(),
+                                        "password", postgres.password(),
                                         "mode", "sessions+events",
                                         "radacct.view", "true"))),
                         null,
@@ -197,11 +190,11 @@ class PostgresExportIT {
                 assertThat(admin(
                                 "verify-export",
                                 "--jdbc-url",
-                                postgres.getJdbcUrl(),
+                                postgres.url(),
                                 "--jdbc-user",
-                                postgres.getUsername(),
+                                postgres.user(),
                                 "--jdbc-password",
-                                postgres.getPassword(),
+                                postgres.password(),
                                 "--ack-log",
                                 ackLog.toString(),
                                 "--nas-id",
@@ -210,11 +203,11 @@ class PostgresExportIT {
                 assertThat(admin(
                                 "verify-export",
                                 "--jdbc-url",
-                                postgres.getJdbcUrl(),
+                                postgres.url(),
                                 "--jdbc-user",
-                                postgres.getUsername(),
+                                postgres.user(),
                                 "--jdbc-password",
-                                postgres.getPassword(),
+                                postgres.password(),
                                 "--ack-log",
                                 ackLog.toString(),
                                 "--nas-id",

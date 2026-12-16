@@ -10,6 +10,7 @@ import io.qameta.allure.Epic;
 import io.qameta.allure.Feature;
 import io.qameta.allure.Link;
 import io.radiusward.common.config.Config;
+import io.radiusward.testing.DockerRequirement;
 import io.radiusward.testing.TestPki;
 import io.radiusward.testing.images.TestImages;
 import java.io.File;
@@ -23,7 +24,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.utility.MountableFile;
@@ -61,8 +61,7 @@ class EapolTestIT {
 
     @BeforeAll
     static void start() throws Exception {
-        DockerRequirement.check(
-                DockerClientFactory.instance().isDockerAvailable(), Boolean.getBoolean("radiusward.require.docker"));
+        DockerRequirement.check();
         peer = new GenericContainer<>(TestImages.image("eapol-test"))
                 .withExtraHost("host.docker.internal", "host-gateway");
         peer.start();
