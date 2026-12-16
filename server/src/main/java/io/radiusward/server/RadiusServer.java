@@ -463,16 +463,14 @@ public final class RadiusServer implements AutoCloseable {
     }
 
     /**
-     * Applies a reloaded configuration (ADR 0054): NAS entries, identity stores and their per-NAS settings, usage
-     * counters, IP pools, TOTP, rules, the TACACS+ rules file (read again from where it is) and trace conditions. Everything is built first; a configuration that does not
-     * load changes nothing. Listeners, RadSec/DTLS/TCP clients, the cluster, proxying and CoA keep their settings
-     * until a restart.
-     *
-     * @return what was applied
-     * @throws io.radiusward.common.config.ConfigException if the configuration does not load
+     * What a reload of {@code raw} refuses before it changes anything: virtual servers and ports that change with a
+     * restart only (ADR 0074). Nothing is opened or kept; the write API checks a change with it first (V6c).
      */
-    public synchronized String reload(io.radiusward.common.config.Config raw) {
-        VirtualServers current = virtualServers;
+    public synchronized void checkReload(io.radiusward.common.config.Config raw) {
+        checkedReload(raw, virtualServers);
+    }
+
+    private VirtualServers checkedReload(io.radiusward.common.config.Config raw, VirtualServers current) {
         VirtualServers.VirtualServer first = current.get(0);
         // ADR 0074, V5a: virtual servers come and go and move their ports with a reload; default's ports do not
         VirtualServers next = VirtualServers.from(raw, first.host(), first.accountingPort(), first.authPort(), current);
@@ -506,6 +504,21 @@ public final class RadiusServer implements AutoCloseable {
                         + " nothing was reloaded");
             }
         }
+        return next;
+    }
+
+    /**
+     * Applies a reloaded configuration (ADR 0054): NAS entries, identity stores and their per-NAS settings, usage
+     * counters, IP pools, TOTP, rules, the TACACS+ rules file (read again from where it is) and trace conditions. Everything is built first; a configuration that does not
+     * load changes nothing. Listeners, RadSec/DTLS/TCP clients, the cluster, proxying and CoA keep their settings
+     * until a restart.
+     *
+     * @return what was applied
+     * @throws io.radiusward.common.config.ConfigException if the configuration does not load
+     */
+    public synchronized String reload(io.radiusward.common.config.Config raw) {
+        VirtualServers current = virtualServers;
+        VirtualServers next = checkedReload(raw, current);
         NasRegistry fresh = NasRegistry.configured(raw, current);
         java.time.Duration delay = rejectDelay(raw);
         java.time.Duration[] delays = new java.time.Duration[next.size()];
@@ -680,6 +693,84 @@ public final class RadiusServer implements AutoCloseable {
     public String source(String name) {
         ConfigDatabase database = configDatabase;
         return database != null && database.names().contains(name) ? "database" : "file";
+    }
+
+    /** The configuration database this server applies, {@code null} without one (for the write API, V6c). */
+    ConfigDatabase configDatabase() {
+        return configDatabase;
+    }
+
+    /** Request counts and when they were taken, by virtual server and socket: for requests per minute (V6d). */
+    private final java.util.Map<String, long[]> lastRequests = new java.util.HashMap<>();
+
+    /**
+     * Every port of every virtual server as this server has it now (V6d): listening ones with their requests per
+     * minute since the last call (UDP sockets) and whether {@code server.exposed.ports} has them, draining ones, and
+     * new ones that failed to bind with why. For the configuration database's {@code server_port_state}.
+     */
+    synchronized java.util.List<ConfigDatabase.PortRow> portRows() {
+        long now = System.nanoTime();
+        VirtualServers servers = virtualServers;
+        java.util.List<ConfigDatabase.PortRow> rows = new java.util.ArrayList<>();
+        for (VirtualServers.VirtualServer v : servers.all()) {
+            listening(v).forEach((port, what) -> {
+                String[] p = port.split("/");
+                int number = Integer.parseInt(p[0]);
+                Long perMinute = switch (what) {
+                    case "accounting" ->
+                        perMinute(v.name() + "/accounting", virtualServerStats.accounting(v.index()), now);
+                    case "auth" -> perMinute(v.name() + "/auth", virtualServerStats.access(v.index()), now);
+                    default -> null; // counted with the UDP socket of their kind
+                };
+                rows.add(new ConfigDatabase.PortRow(
+                        0,
+                        v.name(),
+                        what,
+                        v.host(),
+                        number,
+                        "listening",
+                        null,
+                        perMinute,
+                        servers.exposed(number, p[1].equals("tcp")),
+                        null));
+            });
+            others(rows, v, "accounting", udpAgent.ports());
+            if (authAgent != null) {
+                others(rows, v, "auth", authAgent.ports());
+            }
+        }
+        return rows;
+    }
+
+    private static void others(
+            java.util.List<ConfigDatabase.PortRow> rows,
+            VirtualServers.VirtualServer v,
+            String transport,
+            java.util.List<VirtualServerSockets.Port> ports) {
+        for (VirtualServerSockets.Port p : ports) {
+            if (p.virtualServer() == v.index() && p.state() != VirtualServerSockets.State.LISTENING) {
+                rows.add(new ConfigDatabase.PortRow(
+                        0,
+                        v.name(),
+                        transport,
+                        p.host(),
+                        p.port(),
+                        p.state().name().toLowerCase(java.util.Locale.ROOT),
+                        p.error(),
+                        null,
+                        null,
+                        null));
+            }
+        }
+    }
+
+    /** Requests per minute since the last sample of {@code key}; {@code null} for the first one. */
+    private Long perMinute(String key, long count, long now) {
+        long[] last = lastRequests.put(key, new long[] {count, now});
+        if (last == null || now <= last[1]) {
+            return null;
+        }
+        return (count - last[0]) * 60_000_000_000L / (now - last[1]);
     }
 
     /** Closes the handlers a failed reload built for new virtual servers. */

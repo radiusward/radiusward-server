@@ -101,7 +101,8 @@ public final class ServerMain {
                     : () -> rows.reloadFile(Config.load(files, System.getenv()), radiusServer::reload);
             if (rows != null) {
                 radiusServer.configDatabase(rows);
-                rows.start(radiusServer::reload); // polls config.sql.poll
+                rows.reloadCheck(radiusServer::checkReload); // a write a reload would refuse is refused (V6c)
+                rows.start(radiusServer::reload, serverConfig.serverId(), radiusServer::portRows); // config.sql.poll
             }
             onHangUp(reload);
             String reloadToken = config.string("reload.api.token", "").trim();

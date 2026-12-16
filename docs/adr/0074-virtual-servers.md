@@ -1,6 +1,6 @@
 # ADR 0074: Virtual RADIUS servers, split by ports
 
-Status: Accepted (2026-12-15); V1 to V5 and V6a done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
+Status: Accepted (2026-12-15); V1 to V6 done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
 ADR 0023 (Simultaneous-Use), ADR 0058 (authentication log) and ADR 0005 (state versions). Plan: V1–V6 below.
 
 ## Context
@@ -166,4 +166,13 @@ must also live somewhere other than the properties file, written through an API 
   winning a name; a change that is refused is retried one virtual server at a time, so a bad row keeps only its own
   virtual server as it was. Read-only: rows are written with SQL; NAS entries and secrets stay in the file. The
   `number` column of the decision is not needed: indexes are each server's own (V5a) and the cluster keys users by
-  name (V3).
+  name (V3). **V6b**: a catch-all (`catch-all.address`, never `/0`; `.identity`, `.vendor`) becomes the NAS entry
+  `<name>-catch-all` with Message-Authenticator required; its secret lives in `virtual_server_secret`, sealed with
+  AES-256-GCM (version byte, random nonce, the name as associated data) under `config.secrets.key-file`, with the
+  previous one and its end during a rotation. **V6c**: the write API above with `config.api.token` (a virtual
+  server's own token reads only); bodies read by a small strict JSON reader, no dependency; a write is checked by the
+  start's checks and the reload's restart-only checks before it is stored, applied at once on the server that took
+  it, and says `"applied": false` when that server still refuses it; `impact` lists NAS entries, ports and requests
+  (sessions would need a cluster query per virtual server, left out). **V6d**: `server_port_state` written by every
+  server on each check (delete and insert in one transaction), returned per virtual server with `stale` after three
+  checks.
