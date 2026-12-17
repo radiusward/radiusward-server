@@ -83,8 +83,6 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
     private final boolean retryOtherServer;
     /** How requests are encoded, as {@link #send} was given it: a request moved to another server is signed again. */
     private Encoder<R> encoder;
-    /** Requests of a broken stream sent again through another server's link ({@link #retryOtherServer}). */
-    private long movedToOtherServer;
 
     private final IntPredicate answerCode;
     private final Random random;
@@ -523,18 +521,12 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
         r.deadlineNanos = now + timeoutNanos;
         target.inFlight[moved] = r;
         retransmissions++;
-        movedToOtherServer++;
         try {
             target.write(r.bytes);
         } catch (IOException e) {
             dropped(target, now); // it broke too: the request waits there, or moves on next time
         }
         return true;
-    }
-
-    /** Requests of broken streams sent again through another server. */
-    long movedToOtherServer() {
-        return movedToOtherServer;
     }
 
     /**
