@@ -180,12 +180,40 @@ class VirtualServerPoolsIT {
                     .as("hotel's entry on harbour's port, which decides with default's stores")
                     .isEqualTo(RadiusCode.ACCESS_ACCEPT);
 
-            // a pool is sized at start (until resizing comes with a later step)
-            Map<String, String> resized = new HashMap<>(settings);
-            resized.put("virtual-server.harbour.radsec.connections", "8");
-            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(resized))))
-                    .hasMessageContaining("connection pools of its RadSec, TCP, DTLS and TACACS+ listeners and their"
-                            + " certificates change with a restart");
+            // S2: a reload resizes the pool; the table stays
+            Map<String, String> grown = new HashMap<>(settings);
+            grown.put("virtual-server.harbour.radsec.connections", "3");
+            radius.reload(Config.of(grown));
+            assertThat(radius.pool(harbour, ConnectionPool.STREAMS).size()).isEqualTo(3);
+            try (Socket fourth = new Socket();
+                    Socket fifth = new Socket();
+                    Socket sixth = new Socket()) {
+                fourth.connect(new InetSocketAddress("127.0.0.1", harbourTcp));
+                fifth.connect(new InetSocketAddress("127.0.0.1", harbourTcp));
+                Await.until(
+                        Duration.ofSeconds(10),
+                        "three in harbour's grown pool, where two were the most",
+                        () -> radius.pool(harbour, ConnectionPool.STREAMS).open() == 3);
+
+                Map<String, String> shrunk = new HashMap<>(settings);
+                shrunk.put("virtual-server.harbour.radsec.connections", "1");
+                radius.reload(Config.of(shrunk));
+                assertThat(radius.pool(harbour, ConnectionPool.STREAMS))
+                        .as("shrunk below its open connections: they stay")
+                        .extracting(RadiusServer.Pool::size, RadiusServer.Pool::open)
+                        .containsExactly(1, 3);
+                long refused = radius.pool(harbour, ConnectionPool.STREAMS).refused();
+                sixth.connect(new InetSocketAddress("127.0.0.1", harbourTcp));
+                sixth.setSoTimeout(5_000);
+                assertThat(sixth.getInputStream().read())
+                        .as("no new one until they fall below it")
+                        .isEqualTo(-1);
+                assertThat(radius.pool(harbour, ConnectionPool.STREAMS).refused())
+                        .isEqualTo(refused + 1);
+                assertThat(radius.metrics())
+                        .contains("radiusward_server_virtual_server_connection_slots{server=\"1\",virtual_server="
+                                + "\"harbour\",pool=\"radsec\"} 1");
+            }
         }
     }
 
@@ -265,6 +293,36 @@ class VirtualServerPoolsIT {
             } finally {
                 open.forEach(DtlsClient::close);
             }
+
+            // S2: a reload adds a virtual server with a DTLS socket, and its pool with it, in the same table
+            Map<String, String> added = new HashMap<>(settings);
+            added.put("virtual-server.marina.accounting.port", "0");
+            added.put("virtual-server.marina.auth.port", "0");
+            added.put("virtual-server.marina.dtls.port", "0");
+            added.put("virtual-server.marina.dtls.associations", "2");
+            radius.reload(Config.of(added));
+            VirtualServers.VirtualServer marina = radius.virtualServers().named("marina");
+            assertThat(radius.pool(marina, ConnectionPool.DTLS).size()).isEqualTo(2);
+            Await.until(
+                    Duration.ofSeconds(10), "marina's DTLS socket open", () -> radius.streamPort("marina", "dtls") > 0);
+            RadsecAgent agent = radius.radsecAgent();
+            long accepted = agent.getDtls(RadsecAgent.Counter.CONNECTIONS_ACCEPTED);
+            long refused = agent.getDtls(RadsecAgent.Counter.NAS_REFUSED);
+            try (DtlsClient venue = new DtlsClient(
+                    radius.streamPort("marina", "dtls"),
+                    TestPki.clientContext(pki.client("venue-1"), pki.ca, "DTLS"))) {
+                venue.send(AuthAgentTest.accessRequest(4, "nemo", "arctangent", DtlsIT.DTLS));
+            } catch (Exception e) {
+                // no answer: venue is harbour's entry
+            }
+            Await.until(
+                    Duration.ofSeconds(10),
+                    "venue's ClientHello on marina's new socket, refused before a slot: no entry of marina's yet",
+                    () -> agent.getDtls(RadsecAgent.Counter.NAS_REFUSED) > refused); // once per retransmission
+            assertThat(agent.getDtls(RadsecAgent.Counter.CONNECTIONS_ACCEPTED)).isEqualTo(accepted);
+            assertThat(radius.pool(marina, ConnectionPool.DTLS))
+                    .as("its pool, empty")
+                    .isEqualTo(new RadiusServer.Pool(2, 0, 0));
         }
     }
 

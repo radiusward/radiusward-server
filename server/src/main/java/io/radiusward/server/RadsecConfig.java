@@ -138,7 +138,7 @@ public record RadsecConfig(
                 tls ? config.port("radsec.port", 2083) : 2083,
                 tls ? credentials(config) : null,
                 tls ? TlsCredentials.versions(config, "radsec.versions") : List.of(),
-                config.atLeast("radsec.connections", 256, 1),
+                config.integer("radsec.connections", 256, 1, ConnectionPool.TABLE),
                 config.duration("radsec.handshake.timeout", Duration.ofSeconds(10)),
                 config.atLeast("radsec.handshake.threads", 2, 1),
                 config.duration("radsec.idle.timeout", Duration.ZERO),
@@ -173,7 +173,7 @@ public record RadsecConfig(
         return new Dtls(
                 true,
                 config.port("radsec.dtls.port", 2083),
-                config.atLeast("radsec.dtls.associations", 256, 1),
+                config.integer("radsec.dtls.associations", 256, 1, ConnectionPool.TABLE),
                 config.duration("radsec.dtls.idle.timeout", Duration.ofMinutes(15)),
                 config.positive("radsec.dtls.retransmit", Duration.ofSeconds(1)),
                 clients,

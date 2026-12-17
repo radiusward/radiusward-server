@@ -161,14 +161,12 @@ final class RadsecAgent implements Agent {
         this.clock = clock;
         this.certificateOnly = PeerSlots.certificateOnly(registry, config.clients());
         var connectedNas = new java.util.concurrent.atomic.AtomicIntegerArray(Math.max(1, link.clients.length));
-        this.connections =
-                new PeerSlots<>(PeerSlots.sizes(config.connections(), servers, ConnectionPool.STREAMS), connectedNas);
+        this.connections = new PeerSlots<>( // one table for every pool, which a reload resizes (ADR 0074, S2)
+                ConnectionPool.TABLE,
+                PeerSlots.sizes(config.connections(), servers, ConnectionPool.STREAMS),
+                connectedNas);
         this.peers = new RadsecPeers(registry, link, auth);
-        int associations = config.dtls().enabled()
-                ? PeerSlots.sizes(config.dtls().associations(), servers, ConnectionPool.DTLS).values().stream()
-                        .mapToInt(Integer::intValue)
-                        .sum()
-                : 0;
+        int associations = config.dtls().enabled() ? ConnectionPool.TABLE : 0;
         this.tasks = new HandshakeTasks(config.handshakeThreads(), connections.capacity() + associations);
         this.dtls = config.dtls().enabled()
                 ? new DtlsServer(
@@ -296,6 +294,10 @@ final class RadsecAgent implements Agent {
      * after the directory and the NAS registry, so a connection on a new port finds every table grown.
      */
     void virtualServersChanged(VirtualServers servers) {
+        connections.resize(servers, ConnectionPool.STREAMS); // before the listeners: a new port finds its pool
+        if (dtls != null) {
+            dtls.associations().resize(servers, ConnectionPool.DTLS);
+        }
         listeners.plan(servers);
     }
 

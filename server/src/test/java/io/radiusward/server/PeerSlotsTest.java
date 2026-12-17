@@ -68,24 +68,22 @@ class PeerSlotsTest {
     }
 
     @Test
-    void eachVirtualServerTakesSlotsOfItsOwnRangeOnly() {
+    void eachVirtualServerHoldsNoMoreThanItsOwnPool() {
         PeerSlots<String> slots = new PeerSlots<>(Map.of(0, 2, 3, 1), new AtomicIntegerArray(1));
         assertThat(slots.capacity()).isEqualTo(3);
         assertThat(slots.size(3)).isEqualTo(1);
-        assertThat(slots.size(1)).as("no range").isZero();
+        assertThat(slots.size(1)).as("no pool").isZero();
         assertThat(slots.size(9)).as("unknown").isZero();
 
         int harbour = slots.free(3);
-        assertThat(harbour).as("after default's").isEqualTo(2);
-        assertThat(slots.virtualServerOf(harbour)).isEqualTo(3);
         slots.open(harbour, "venue");
-        assertThat(slots.free(3)).as("harbour's range is full").isEqualTo(-1);
+        assertThat(slots.virtualServerOf(harbour)).isEqualTo(3);
+        assertThat(slots.free(3)).as("harbour's pool is full").isEqualTo(-1);
         assertThat(slots.refused(3)).isEqualTo(1);
-        assertThat(slots.free(0)).as("default's slots stay free").isZero();
+        int first = slots.free(0);
+        assertThat(first).as("default's slots stay free").isNotNegative();
         assertThat(slots.refused(0)).isZero();
-        assertThat(slots.free(1))
-                .as("no range: nothing, and no refusal counted")
-                .isEqualTo(-1);
+        assertThat(slots.free(1)).as("no pool: nothing, and no refusal counted").isEqualTo(-1);
         assertThat(slots.free(-1)).isEqualTo(-1);
         assertThat(slots.refused(1)).isZero();
         assertThat(slots.open(3)).isEqualTo(1);
@@ -95,7 +93,62 @@ class PeerSlotsTest {
 
         assertThat(slots.close(harbour, "venue", slots.generation(harbour), -1)).isTrue();
         assertThat(slots.open(3)).isZero();
-        assertThat(slots.free(3)).isEqualTo(2);
+        assertThat(slots.free(3)).as("its pool has room again").isNotNegative();
+    }
+
+    @Test
+    void onlyTheSlotJustOfferedIsTaken() {
+        PeerSlots<String> slots = new PeerSlots<>(2, new AtomicIntegerArray(1));
+        int offered = slots.free();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> slots.open(1 - offered, "stray"))
+                .isInstanceOf(IllegalStateException.class);
+        slots.open(offered, "first");
+        assertThat(slots.get(offered)).isEqualTo("first");
+    }
+
+    /** S2: a reload resizes, adds and removes pools in the one table, which never grows. */
+    @Test
+    void aReloadResizesAddsAndRemovesPoolsInTheSameTable() {
+        PeerSlots<String> slots = new PeerSlots<>(8, Map.of(0, 2, 1, 1), new AtomicIntegerArray(1));
+        int a = slots.free(1);
+        slots.open(a, "a");
+        assertThat(slots.free(1)).isEqualTo(-1);
+
+        slots.resize(
+                servers(
+                        "virtual-server.harbour.radsec.connections", "3",
+                        "virtual-server.marina.radsec.port", "0",
+                        "virtual-server.marina.radsec.connections", "2"),
+                ConnectionPool.STREAMS);
+        assertThat(slots.size(0)).as("default's stays").isEqualTo(2);
+        assertThat(slots.size(1)).as("harbour's grown").isEqualTo(3);
+        assertThat(slots.size(2)).as("marina's new").isEqualTo(2);
+        slots.open(slots.free(1), "b");
+        slots.open(slots.free(2), "m");
+        assertThat(slots.capacity()).as("the same table").isEqualTo(8);
+
+        slots.resize(servers("virtual-server.harbour.radsec.connections", "1"), ConnectionPool.STREAMS);
+        assertThat(slots.open(1)).as("shrunk below its open peers: they stay").isEqualTo(2);
+        assertThat(slots.free(1)).as("no new ones until they fall below it").isEqualTo(-1);
+        assertThat(slots.size(2)).as("marina removed").isZero();
+        assertThat(slots.free(2)).isEqualTo(-1);
+        slots.close(a, "a", slots.generation(a), -1);
+        assertThat(slots.free(1)).as("still at its pool").isEqualTo(-1);
+    }
+
+    /** harbour (1), and marina (2) when it has keys, both with RadSec ports. */
+    private static VirtualServers servers(String... keys) {
+        Map<String, String> settings = new java.util.HashMap<>(Map.of(
+                "radsec.enabled", "true",
+                "virtual-server.harbour.accounting.port", "0",
+                "virtual-server.harbour.radsec.port", "0"));
+        for (int i = 0; i < keys.length; i += 2) {
+            settings.put(keys[i], keys[i + 1]);
+        }
+        if (settings.keySet().stream().anyMatch(k -> k.startsWith("virtual-server.marina."))) {
+            settings.put("virtual-server.marina.accounting.port", "0");
+        }
+        return VirtualServers.from(io.radiusward.common.config.Config.of(settings), "127.0.0.1", 0, -1);
     }
 
     @Test

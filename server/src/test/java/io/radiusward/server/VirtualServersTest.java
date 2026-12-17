@@ -703,6 +703,16 @@ class VirtualServersTest {
                         "virtual-server.harbour.tacacs.connections", "1000"),
                 -1,
                 "66000 TACACS+ connections, more than 65535");
+        refused(
+                config(
+                        "radsec.enabled", "true",
+                        "radsec.connections", "65000",
+                        "virtual-server.harbour.accounting.port", "21813",
+                        "virtual-server.harbour.radsec.port", "22083",
+                        "virtual-server.harbour.radsec.connections", "1000"),
+                -1,
+                "radsec.connections: with every virtual-server.<name>.radsec.connections 66000 RadSec and TCP"
+                        + " connections, more than 65535 at once");
     }
 
     /** ADR 0074: a virtual server's own certificate comes with its key and CA, and nothing of default's mixes in. */

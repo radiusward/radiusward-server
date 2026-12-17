@@ -150,8 +150,7 @@ are, at the price of a server's connections, and open files, being the sum of al
 RadSec, TCP, DTLS and TACACS+ listeners were set at start (V5b–V5d), so moving one meant a restart. They now follow
 a reload in four steps, each on its own: **S1** ports, **S2** connection pools, **S3** certificates, **S4** the NAS
 entries reached over them (their table is fixed at start; until S4 a new virtual server's stream listeners have no
-entries to bind). Without S4, S1 alone serves moves; a new kind or a new virtual server with stream listeners waits
-for S2, since it brings a pool.
+entries to bind).
 
 - **S1, ports**: a reload moves, adds and removes a virtual server's stream listeners as UDP sockets (V5a): each
   agent applies the new set on its own thread; a moved port keeps **accepting** (`draining`) until
@@ -162,8 +161,12 @@ for S2, since it brings a pool.
   `GET /virtual-servers` report draining and failed stream ports as UDP ones. `default`'s listeners stay restart-only.
   Considered: stopping the old port accepting at once (devices not moved yet could not reconnect) and leaving its
   connections open after the close (the move would end whenever they happened to reconnect).
-- **S2, pools** (next): one slot table per transport, sized at start to what routes address, each pool a count limit
-  in it with a free list, so pools resize and new ones come with a reload; one that would oversubscribe it is refused.
+- **S2, pools**: one slot table per transport of 65,535 slots (what a TACACS+ route numbers; about a megabyte each),
+  each pool a count limit in it with free slots on a stack, so taking one never searches; pools resize and new ones
+  come with a reload, the limits set before the listeners change so a new port finds its pool. The pools of a kind
+  together fit the table, checked at start and on every reload, so each stays guaranteed; RadSec's and DTLS's, unbounded
+  before, are now held to it too. A pool made smaller than its open peers keeps them and refuses new ones until they
+  fall below it. `default`'s pools stay restart-only, as its ports.
 - **S3, certificates**: built in the reload's plan, a reload that cannot load them failing whole; open connections
   keep their session.
 - **S4, stream NAS entries**: an append-only table with an index per entry name kept for its life; a changed entry

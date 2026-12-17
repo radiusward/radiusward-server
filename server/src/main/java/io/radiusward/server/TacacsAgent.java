@@ -198,6 +198,7 @@ final class TacacsAgent implements Agent {
         }
         this.certificateOnly = PeerSlots.certificateOnly(registry, tlsIndex);
         this.connections = new PeerSlots<>(
+                ConnectionPool.TABLE,
                 PeerSlots.sizes(config.connections(), servers, ConnectionPool.TACACS),
                 new AtomicIntegerArray(Math.max(1, names.length)));
         this.tasks = new HandshakeTasks(config.handshakeThreads(), connections.capacity());
@@ -569,6 +570,7 @@ final class TacacsAgent implements Agent {
 
     /** The virtual servers after a reload (V5): their listeners changed when the agent next works. */
     void virtualServersChanged(VirtualServers servers) {
+        connections.resize(servers, ConnectionPool.TACACS); // before the listeners: a new port finds its pool
         listeners.plan(servers);
     }
 

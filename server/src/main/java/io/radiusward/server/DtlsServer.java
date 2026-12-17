@@ -115,7 +115,9 @@ final class DtlsServer {
         this.routeOffset = routeOffset;
         this.certificateOnly = PeerSlots.certificateOnly(registry, config.dtls().clients());
         this.associations = new PeerSlots<>(
-                PeerSlots.sizes(config.dtls().associations(), servers, ConnectionPool.DTLS), connectedNas);
+                ConnectionPool.TABLE,
+                PeerSlots.sizes(config.dtls().associations(), servers, ConnectionPool.DTLS),
+                connectedNas);
     }
 
     /** One DTLS association: a NAS address and port, its engine, and the plaintext of the record being read. */

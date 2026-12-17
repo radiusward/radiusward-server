@@ -140,7 +140,8 @@ class VirtualServerCertificatesIT {
             Map<String, String> renamed = new HashMap<>(settings);
             renamed.put("virtual-server.harbour.radsec.ca", operator.caPem.toString());
             assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(renamed))))
-                    .hasMessageContaining("and their certificates change with a restart");
+                    .hasMessageContaining(
+                            "the certificates of its RadSec, TCP, DTLS and TACACS+ listeners change with a restart");
         }
     }
 
