@@ -38,6 +38,21 @@ class PortsTest {
         }
     }
 
+    /**
+     * A port is never handed out twice in a JVM before its whole share has been: a test draws several and binds them
+     * later, so a repeat is bound twice and the second process fails ("Address already in use").
+     */
+    @Test
+    void portsAreNotHandedOutTwice() {
+        java.util.Set<Integer> seen = new java.util.HashSet<>();
+        for (int i = 0; i < 500; i++) {
+            int port = Ports.freePort();
+            assertThat(seen.add(port))
+                    .as("port %d handed out again, draw %d", port, i)
+                    .isTrue();
+        }
+    }
+
     @Test
     void awaitReturnsOnceTrueAndFailsWithTheReasonOtherwise() {
         long[] calls = {0};

@@ -50,10 +50,23 @@ public final class Ports {
         throw new IllegalStateException("no free port range");
     }
 
-    /** A single port free for TCP and UDP, 10000–19999: below the ephemeral ranges and the cluster ports. */
-    public static int freePort() {
-        for (int attempt = 0; attempt < 200; attempt++) {
-            int port = 10_000 + draw(10_000, 1);
+    /** Where each share's next port is looked for; -1 before its first, which starts at a random place. */
+    private static final int[] next = {-1, -1, -1, -1};
+
+    /**
+     * A single port free for TCP and UDP, 10000–19999: below the ephemeral ranges and the cluster ports. Handed out in
+     * turn through this JVM's share from a random start, so none is handed out twice before the whole share has been:
+     * a test draws several and binds them later, and a repeat would be bound twice.
+     */
+    public static synchronized int freePort() {
+        int perShare = 10_000 / FORK_SLOTS;
+        int share = share();
+        if (next[share] < 0) {
+            next[share] = (int) (Math.random() * perShare);
+        }
+        for (int attempt = 0; attempt < perShare; attempt++) {
+            int port = 10_000 + share * perShare + next[share];
+            next[share] = (next[share] + 1) % perShare;
             try (ServerSocket tcp = new ServerSocket(port);
                     DatagramSocket udp = new DatagramSocket(port)) {
                 if (tcp.getLocalPort() == port && udp.getLocalPort() == port) {
