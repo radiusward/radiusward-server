@@ -103,6 +103,11 @@ Done: `TacacsAgent` with `TacacsConnection` and `TacacsConfig` in the RADIUS ser
   slot table, and `TacacsConnection` and `StreamConnection` share `StreamPeer.read`. `TacacsAccountingTest` drives the
   agent with the test as the cluster for the refusals a device gets (no cluster, every pending slot taken, a record too
   long, every session slot taken) and the records sent again to a new leader.
+- Later (virtual server review, step 8) the packet side moved to `TacacsDispatcher`, behaviour unchanged:
+  `TacacsAgent` keeps the listeners, accepting, the TLS handshake and binding a device, the connection slots,
+  housekeeping and closing; `TacacsDispatcher` checks each packet (header, obfuscation, single-connection mode,
+  sequence), routes it to its session or service, hands authorization requests to the workers and their decisions back,
+  answers ERROR, ends sessions and their timeouts. `TacacsLogins` and `TacacsAccounting` call the dispatcher.
 
 ## T4 Authentication
 

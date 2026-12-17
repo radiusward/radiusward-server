@@ -134,13 +134,9 @@ final class ConfigJdbc implements ConfigStore {
 
     /** Settings as the JSON object the column holds: every value a string, as the file has them. */
     static String json(Map<String, String> settings) {
-        StringBuilder out = new StringBuilder("{");
-        new TreeMap<>(settings)
-                .forEach((k, v) -> out.append(out.length() == 1 ? "" : ",")
-                        .append(HttpJson.quote(k))
-                        .append(':')
-                        .append(HttpJson.quote(v)));
-        return out.append('}').toString();
+        io.radiusward.common.management.JsonWriter json = new io.radiusward.common.management.JsonWriter();
+        new TreeMap<>(settings).forEach(json::field);
+        return json.finish();
     }
 
     /** Runs {@code work} in one transaction, connecting again next time if it fails. */

@@ -60,7 +60,7 @@ final class TacacsLogins {
     private static final byte[] MINOR_VERSION_DEFAULT_NEEDED =
             "ASCII logins need TACACS+ minor version 0 (RFC 8907 section 5.4.2)".getBytes(StandardCharsets.US_ASCII);
 
-    private final TacacsAgent agent;
+    private final TacacsDispatcher agent;
     /** The packet the agent is handling, wrapped by it. */
     private final TacacsPacket header;
 
@@ -83,7 +83,7 @@ final class TacacsLogins {
      * @param link to the auth agent, whose workers decide logins; {@code null} without authentication
      * @param names the devices' NAS entry names by index, for the log
      */
-    TacacsLogins(TacacsAgent agent, TacacsPacket header, TacacsLink link, String[] names) {
+    TacacsLogins(TacacsDispatcher agent, TacacsPacket header, TacacsLink link, String[] names) {
         this.agent = agent;
         this.header = header;
         this.link = link;
@@ -189,7 +189,7 @@ final class TacacsLogins {
                 || (enable && enableUser == null)) {
             c.counters.increment(TacacsAgent.Counter.NOT_SUPPORTED); // RFC 8907 §5.4.2: not implemented is a FAIL
             authen(c, sessionId, minor, 2, Tacacs.AUTHEN_STATUS_FAIL, 0, NOT_SUPPORTED);
-            TacacsAgent.closeUnlessSingle(c);
+            TacacsDispatcher.closeUnlessSingle(c);
             return;
         }
         int s = c.sessions.start(
@@ -350,7 +350,7 @@ final class TacacsLogins {
         TacacsSessions table = c.sessions;
         try {
             int seq = table.sequence(s) + 1;
-            encoder.header(table.minorVersion(s), seq, TacacsAgent.flags(c), table.id(s));
+            encoder.header(table.minorVersion(s), seq, TacacsDispatcher.flags(c), table.id(s));
             if (stateAt >= 0 && table.loginType[s] == Tacacs.AUTHEN_TYPE_ASCII) {
                 int stateLength = answer.valueLength(stateAt);
                 buffer.getBytes(answer.valueOffset(stateAt), table.radiusState[s], 0, stateLength);
@@ -402,7 +402,7 @@ final class TacacsLogins {
 
     private void authen(TacacsConnection c, int sessionId, int minor, int seq, int status, int replyFlags, byte[] text)
             throws IOException {
-        encoder.header(minor, seq, TacacsAgent.flags(c), sessionId);
+        encoder.header(minor, seq, TacacsDispatcher.flags(c), sessionId);
         agent.send(c, replyView, reply, encoder.authenReply(replyView, 0, status, replyFlags, text, null));
     }
 }

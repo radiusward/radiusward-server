@@ -10,6 +10,7 @@ import static io.radiusward.radius.codec.attributes.Ietf.USER_NAME;
 import com.sun.net.httpserver.HttpHandler;
 import io.radiusward.common.config.Config;
 import io.radiusward.common.config.ConfigException;
+import io.radiusward.common.management.JsonWriter;
 import io.radiusward.radius.codec.AttributeCursor;
 import io.radiusward.radius.codec.AttributeText;
 import io.radiusward.radius.codec.RadiusCode;
@@ -312,7 +313,7 @@ final class Tracer {
         return exchange -> {
             ApiTokens.Scope scope = tokens.scope(exchange);
             if (scope == null) {
-                HttpJson.respond(exchange, 401, "{\"error\":\"missing or wrong bearer token\"}");
+                HttpJson.error(exchange, 401, "missing or wrong bearer token");
                 return;
             }
             switch (exchange.getRequestMethod()) {
@@ -334,44 +335,40 @@ final class Tracer {
                                 ? Config.of(Map.of("for", q.get("for"))).duration("for")
                                 : Duration.ofMinutes(15);
                     } catch (RuntimeException e) {
-                        HttpJson.respond(exchange, 400, "{\"error\":\"for: a duration such as 10m\"}");
+                        HttpJson.error(exchange, 400, "for: a duration such as 10m");
                         return;
                     }
                     if (duration.isNegative() || duration.isZero() || duration.compareTo(MAX_FOR) > 0) {
-                        HttpJson.respond(exchange, 400, "{\"error\":\"for: up to 24h\"}");
+                        HttpJson.error(exchange, 400, "for: up to 24h");
                         return;
                     }
                     Kind kind = q.containsKey("user")
                             ? Kind.USER
                             : q.containsKey("nas") ? Kind.NAS : q.containsKey("station") ? Kind.STATION : null;
                     if (kind == null) {
-                        HttpJson.respond(exchange, 400, "{\"error\":\"user=, nas= or station=\"}");
+                        HttpJson.error(exchange, 400, "user=, nas= or station=");
                         return;
                     }
                     add(kind, q.get(kind.name().toLowerCase(Locale.ROOT)), duration, scope.virtualServer());
                     HttpJson.respond(exchange, 200, json(conditions(scope)));
                 }
-                default -> HttpJson.respond(exchange, 405, "{\"error\":\"GET, POST or DELETE\"}");
+                default -> HttpJson.error(exchange, 405, "GET, POST or DELETE");
             }
         };
     }
 
     private String json(List<Condition> list) {
-        StringBuilder b = new StringBuilder("{\"conditions\":[");
-        for (int i = 0; i < list.size(); i++) {
-            Condition c = list.get(i);
-            b.append(i == 0 ? "" : ",")
-                    .append("{\"")
-                    .append(c.kind().name().toLowerCase(Locale.ROOT))
-                    .append("\":")
-                    .append(HttpJson.quote(c.value()))
-                    .append(",\"until\":")
-                    .append(HttpJson.quote(
+        JsonWriter json = new JsonWriter().array("conditions");
+        for (Condition c : list) {
+            json.object()
+                    .field(c.kind().name().toLowerCase(Locale.ROOT), c.value())
+                    .field(
+                            "until",
                             c.until() == Long.MAX_VALUE
                                     ? "configured"
-                                    : Instant.ofEpochMilli(c.until()).toString()))
-                    .append('}');
+                                    : Instant.ofEpochMilli(c.until()).toString())
+                    .end();
         }
-        return b.append("]}").toString();
+        return json.finish();
     }
 }

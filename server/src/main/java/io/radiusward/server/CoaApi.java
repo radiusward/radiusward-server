@@ -8,6 +8,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import io.radiusward.auth.AttributeItem;
 import io.radiusward.auth.ItemParser;
+import io.radiusward.common.management.JsonWriter;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -58,11 +59,11 @@ final class CoaApi implements HttpHandler {
     public void handle(HttpExchange exchange) throws IOException {
         ApiTokens.Scope scope = tokens.scope(exchange);
         if (scope == null) {
-            HttpJson.respond(exchange, 401, "{\"error\":\"missing or wrong bearer token\"}");
+            HttpJson.error(exchange, 401, "missing or wrong bearer token");
             return;
         }
         if (!exchange.getRequestMethod().equals("POST")) {
-            HttpJson.respond(exchange, 405, "{\"error\":\"POST expected\"}");
+            HttpJson.error(exchange, 405, "POST expected");
             return;
         }
         byte[] body = exchange.getRequestBody().readAllBytes();
@@ -131,28 +132,23 @@ final class CoaApi implements HttpHandler {
     }
 
     static String json(List<CoaService.SessionResult> results) {
-        StringBuilder b = new StringBuilder("{\"sessions\":[");
-        for (int i = 0; i < results.size(); i++) {
-            CoaService.SessionResult r = results.get(i);
-            b.append(i == 0 ? "" : ",")
-                    .append("{\"nas\":")
-                    .append(HttpJson.quote(r.nas()))
-                    .append(",\"session\":")
-                    .append(HttpJson.quote(r.acctSessionId()))
-                    .append(",\"user\":")
-                    .append(HttpJson.quote(r.user()))
-                    .append(",\"result\":")
-                    .append(HttpJson.quote(r.outcome().name().toLowerCase(java.util.Locale.ROOT)));
+        JsonWriter json = new JsonWriter().array("sessions");
+        for (CoaService.SessionResult r : results) {
+            json.object()
+                    .field("nas", r.nas())
+                    .field("session", r.acctSessionId())
+                    .field("user", r.user())
+                    .field("result", r.outcome().name().toLowerCase(java.util.Locale.ROOT));
             if (r.errorCause() != 0) {
-                b.append(",\"errorCause\":").append(r.errorCause());
+                json.field("errorCause", r.errorCause());
             }
-            b.append('}');
+            json.end();
         }
-        return b.append("]}").toString();
+        return json.finish();
     }
 
     private static String error(String message) {
-        return "{\"error\":" + HttpJson.quote(message) + "}";
+        return new JsonWriter().field("error", message).finish();
     }
 
     void close() {
