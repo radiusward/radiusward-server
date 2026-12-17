@@ -121,6 +121,9 @@ class ThreeNodeClusterIT {
         byId[oldLeader] = null;
         ClusterNode newLeader = awaitLeader(oldLeader);
         assertThat(newLeader.config().nodeId()).isNotEqualTo(oldLeader);
+        await(
+                () -> newLeader.watchedElection().equals("CLOSED/LEADER"),
+                "the new leader's election state and role logged as they changed");
 
         Outcome afterFailover = io.radiusward.testing.Await.value(
                 Duration.ofSeconds(20), "the interim applied by the new leader", () -> {
