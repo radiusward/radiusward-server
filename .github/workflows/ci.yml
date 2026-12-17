@@ -32,6 +32,9 @@ jobs:
         with:
           java-version: ${{ matrix.java }}
           cache-name: ci-verify
+      - name: Docker Hub images from the GHCR mirror (testing/test-images/mirror.txt)
+        timeout-minutes: 10
+        run: scripts/test-images.sh mirror-pull
       - name: External RADIUS server for the interop tests
         timeout-minutes: 10
         # Ubuntu's server and client tools; the package starts a service on 1812/1813, which the tests do not need.
@@ -120,6 +123,9 @@ jobs:
       - uses: ./.github/actions/setup-maven
         with:
           cache-name: ci-e2e
+      - name: Docker Hub images from the GHCR mirror (testing/test-images/mirror.txt)
+        timeout-minutes: 10
+        run: scripts/test-images.sh mirror-pull
       - name: Build radiusward.jar and the published jars with sources and javadoc (the verify job runs the other tests)
         run: ./mvnw -B -ntp -Pe2e,release install -DskipTests -DskipITs -Dspotless.check.skip=true -Djacoco.skip=true
       - name: End-to-end tests (separate JVMs)
