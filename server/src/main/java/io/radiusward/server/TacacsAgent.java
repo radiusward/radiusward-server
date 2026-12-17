@@ -320,6 +320,10 @@ final class TacacsAgent implements Agent {
         work += selector.selectNow(keyHandler); // without the selected-key set's iterator: no allocation
         work += resumeHandshakes();
         work += dispatcher.read(); // the workers' and the cluster's answers
+        if (listeners.changing()) { // a reload's ports, or a moved-away port closed (V5)
+            listeners.change(selector, KINDS, this::openListener, this::closeAccepted);
+            work++;
+        }
         if (now - nextHousekeeping >= 0) {
             housekeeping();
             nextHousekeeping = now + HOUSEKEEPING_INTERVAL_NS;
@@ -454,6 +458,7 @@ final class TacacsAgent implements Agent {
                 engine.beginHandshake();
             }
             c.virtualServer = listener.virtualServer();
+            c.listener = listener;
             c.key = channel.register(selector, SelectionKey.OP_READ, c);
             connections.open(slot, c);
             if (device >= 0) {
@@ -537,6 +542,44 @@ final class TacacsAgent implements Agent {
 
     int openConnections() {
         return connections.open();
+    }
+
+    private static final java.util.Set<PortKind> KINDS =
+            java.util.EnumSet.of(PortKind.TACACS_TLS, PortKind.TACACS_PLAIN);
+
+    /** A listener a reload adds, bound by the listeners; over TLS only with a certificate to offer. */
+    private java.nio.channels.NetworkChannel openListener(VirtualServers.VirtualServer v, Listeners.Listener l)
+            throws IOException {
+        if (l.kind() == PortKind.TACACS_TLS && config.credentials() == null) {
+            throw new IOException("no NAS entry uses TACACS+ over TLS (nas.<name>.tacacs = true), so there is no"
+                    + " server certificate to offer");
+        }
+        return null;
+    }
+
+    /** Closes the connections a closing listener accepted (V5). */
+    private void closeAccepted(Listeners.Listener l) {
+        for (int i = 0; i < connections.capacity(); i++) {
+            TacacsConnection c = connections.get(i);
+            if (c != null && c.listener == l) {
+                close(c);
+            }
+        }
+    }
+
+    /** The virtual servers after a reload (V5): their listeners changed when the agent next works. */
+    void virtualServersChanged(VirtualServers servers) {
+        listeners.plan(servers);
+    }
+
+    /** Closes a port a virtual server moved away from, with its connections; done when the agent next works. */
+    void closePort(int virtualServer, int port) {
+        listeners.close(virtualServer, port);
+    }
+
+    /** The listeners of the virtual servers and their state, for {@code /state} and the API; any thread. */
+    java.util.List<Listeners.Port> ports() {
+        return listeners.ports();
     }
 
     /** The server certificate of TACACS+ over TLS; {@code null} without one. */

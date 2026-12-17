@@ -180,11 +180,12 @@ class VirtualServerPoolsIT {
                     .as("hotel's entry on harbour's port, which decides with default's stores")
                     .isEqualTo(RadiusCode.ACCESS_ACCEPT);
 
-            // a pool is sized at start, as the listeners it serves
+            // a pool is sized at start (until resizing comes with a later step)
             Map<String, String> resized = new HashMap<>(settings);
             resized.put("virtual-server.harbour.radsec.connections", "8");
             assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(resized))))
-                    .hasMessageContaining("ports, their connection pools and certificates change with a restart");
+                    .hasMessageContaining("connection pools of its RadSec, TCP, DTLS and TACACS+ listeners and their"
+                            + " certificates change with a restart");
         }
     }
 

@@ -83,6 +83,29 @@ final class ServerState {
         }
     }
 
+    /** A virtual server's draining stream ports and the reason a new one failed (V5), as {@link #otherPorts}. */
+    private void otherStreamPorts(JsonWriter json, int index, PortKind... kinds) {
+        StringBuilder draining = new StringBuilder();
+        String failed = null;
+        java.util.List<PortKind> wanted = java.util.List.of(kinds);
+        for (Listeners.Port p : server.streamPorts()) {
+            if (p.virtualServer() != index || !wanted.contains(p.kind())) {
+                continue;
+            }
+            if (p.state() == Listeners.State.DRAINING) {
+                draining.append(draining.isEmpty() ? "" : ",").append(p.port());
+            } else if (p.state() == Listeners.State.FAILED) {
+                failed = p.error();
+            }
+        }
+        if (!draining.isEmpty()) {
+            json.field("draining", draining.toString());
+        }
+        if (failed != null) {
+            json.field("failed", failed);
+        }
+    }
+
     /** Request counts and when they were taken, by virtual server and socket: for requests per minute (V6d). */
     private final java.util.Map<String, long[]> lastRequests = new java.util.HashMap<>();
 
@@ -225,14 +248,16 @@ final class ServerState {
             if (v.radsecPort() >= 0) { // V5b; default's are in the radsec block
                 json.object("radsec")
                         .field("port", server.port(v, PortKind.RADSEC))
-                        .field("state", server.port(v, PortKind.RADSEC) > 0 ? "listening" : "failed")
-                        .end();
+                        .field("state", server.port(v, PortKind.RADSEC) > 0 ? "listening" : "failed");
+                otherStreamPorts(json, v.index(), PortKind.RADSEC);
+                json.end();
             }
             if (v.dtlsPort() >= 0) { // V5c
                 json.object("dtls")
                         .field("port", server.port(v, PortKind.DTLS))
-                        .field("state", server.port(v, PortKind.DTLS) > 0 ? "listening" : "failed")
-                        .end();
+                        .field("state", server.port(v, PortKind.DTLS) > 0 ? "listening" : "failed");
+                otherStreamPorts(json, v.index(), PortKind.DTLS);
+                json.end();
             }
             if (v.tacacsTlsPort() >= 0 || v.tacacsPlainPort() >= 0) { // V5d
                 json.object("tacacs");
@@ -243,18 +268,20 @@ final class ServerState {
                     json.field("plainPort", server.port(v, PortKind.TACACS_PLAIN));
                 }
                 json.field(
-                                "state",
-                                server.port(v, PortKind.TACACS_TLS) > 0 || server.port(v, PortKind.TACACS_PLAIN) > 0
-                                        ? "listening"
-                                        : "failed")
-                        .end();
+                        "state",
+                        server.port(v, PortKind.TACACS_TLS) > 0 || server.port(v, PortKind.TACACS_PLAIN) > 0
+                                ? "listening"
+                                : "failed");
+                otherStreamPorts(json, v.index(), PortKind.TACACS_TLS, PortKind.TACACS_PLAIN);
+                json.end();
             }
             if (v.tcpAuthPort() >= 0) {
                 json.object("tcp")
                         .field("authPort", server.port(v, PortKind.TCP_AUTH))
                         .field("accountingPort", server.port(v, PortKind.TCP_ACCOUNTING))
-                        .field("state", server.port(v, PortKind.TCP_AUTH) > 0 ? "listening" : "failed")
-                        .end();
+                        .field("state", server.port(v, PortKind.TCP_AUTH) > 0 ? "listening" : "failed");
+                otherStreamPorts(json, v.index(), PortKind.TCP_AUTH, PortKind.TCP_ACCOUNTING);
+                json.end();
             }
             boolean pools = false;
             for (ConnectionPool p : ConnectionPool.values()) { // each its own (ADR 0074), default's too

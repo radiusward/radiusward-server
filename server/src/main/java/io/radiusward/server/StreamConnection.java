@@ -37,6 +37,8 @@ final class StreamConnection extends StreamPeer {
 
     /** The virtual server whose listener it connected to (V5b): its NAS is one of that virtual server's entries. */
     int virtualServer;
+    /** The listener that accepted it: closing a moved-away port closes it too (V5). */
+    Listeners.Listener listener;
 
     /**
      * The agent that decides its next packet was full: the packet stays in the plaintext buffer and the socket is not

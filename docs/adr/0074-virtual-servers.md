@@ -146,6 +146,30 @@ are, at the price of a server's connections, and open files, being the sum of al
   and the reload counters report them by `use` (`radsec:<name>`, `tacacs:<name>`), `default`'s gaining
   `use="radsec"` and `use="tacacs"`.
 
+## Stream listeners with a reload (2026-12-17)
+RadSec, TCP, DTLS and TACACS+ listeners were set at start (V5b–V5d), so moving one meant a restart. They now follow
+a reload in four steps, each on its own: **S1** ports, **S2** connection pools, **S3** certificates, **S4** the NAS
+entries reached over them (their table is fixed at start; until S4 a new virtual server's stream listeners have no
+entries to bind). Without S4, S1 alone serves moves; a new kind or a new virtual server with stream listeners waits
+for S2, since it brings a pool.
+
+- **S1, ports**: a reload moves, adds and removes a virtual server's stream listeners as UDP sockets (V5a): each
+  agent applies the new set on its own thread; a moved port keeps **accepting** (`draining`) until
+  `POST /virtual-servers/{name}/ports/{port}/close` or a restart, and closing it **closes the connections it
+  accepted**, so the move is over and its devices reconnect to the new port; a port of a kind the virtual server no
+  longer has, and every listener of a removed one, closes at once with its connections; a port that cannot be bound is
+  reported `failed` and the old one stays. Each connection and DTLS association remembers its listener. `/state` and
+  `GET /virtual-servers` report draining and failed stream ports as UDP ones. `default`'s listeners stay restart-only.
+  Considered: stopping the old port accepting at once (devices not moved yet could not reconnect) and leaving its
+  connections open after the close (the move would end whenever they happened to reconnect).
+- **S2, pools** (next): one slot table per transport, sized at start to what routes address, each pool a count limit
+  in it with a free list, so pools resize and new ones come with a reload; one that would oversubscribe it is refused.
+- **S3, certificates**: built in the reload's plan, a reload that cannot load them failing whole; open connections
+  keep their session.
+- **S4, stream NAS entries**: an append-only table with an index per entry name kept for its life; a changed entry
+  updated in place, a removed one's connections closed and its index not reused, one moved to another virtual server
+  closed so it binds again.
+
 ## Consequences
 - Each virtual server needs its ports opened: a firewall rule and, on Kubernetes, the Service's ports (the chart's
   values list them). More sockets per server; a few per virtual server.
