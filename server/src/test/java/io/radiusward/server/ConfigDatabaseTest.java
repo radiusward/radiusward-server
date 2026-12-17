@@ -174,4 +174,45 @@ class ConfigDatabaseTest {
                 .isNull();
         assertThat(ConfigRowProperties.rowOf(null, java.util.Set.of("harbour"))).isNull();
     }
+
+    /**
+     * A poll reads the rows outside the lock, so a slow database never holds up {@code /state}. A read taken before a
+     * change but applied after it must not undo the change: here the poll read lounge, the API then deleted it and
+     * applied that at once, and only then did the poll's read come to be applied.
+     */
+    @Test
+    void aReadTakenBeforeAChangeIsNotAppliedAfterIt() throws Exception {
+        java.util.concurrent.CountDownLatch read = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean holdNext = new java.util.concurrent.atomic.AtomicBoolean();
+        ConfigSource slow = () -> {
+            List<ConfigRow> now = source.read();
+            if (holdNext.getAndSet(false)) { // the poll's read: done, but slow to come back
+                read.countDown();
+                try {
+                    go.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return now;
+        };
+        rows.add(row("harbour", 1, "accounting.port", "21813")); // the file's NAS entry hotel names it
+        rows.add(row("lounge", 2, "accounting.port", "21833"));
+        ConfigDatabase db = new ConfigDatabase(slow, Duration.ofSeconds(5));
+        db.atStart(FILE, Duration.ofSeconds(1), ServerMain::check);
+        assertThat(db.names()).contains("lounge");
+
+        holdNext.set(true);
+        Thread poll = new Thread(() -> db.check(this::reload)); // reads lounge, then waits
+        poll.start();
+        read.await();
+        rows.removeIf(r -> r.name().equals("lounge")); // the API deletes lounge
+        assertThat(db.check(this::reload)).as("the deletion, applied at once").isTrue();
+        assertThat(db.names()).doesNotContain("lounge");
+
+        go.countDown(); // the poll's read, taken before the deletion, comes back now
+        poll.join();
+        assertThat(db.names()).as("not brought back by the stale read").doesNotContain("lounge");
+    }
 }
