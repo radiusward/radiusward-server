@@ -26,6 +26,9 @@ jobs:
       - uses: ./.github/actions/setup-maven
         with:
           cache-name: linux-tests
+      - name: Docker Hub images from the GHCR mirror (testing/test-images/mirror.txt)
+        timeout-minutes: 10
+        run: scripts/test-images.sh mirror-pull
       - name: FUSE for LazyFS
         run: |
           sudo modprobe fuse || true

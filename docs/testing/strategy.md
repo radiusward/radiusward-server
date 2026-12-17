@@ -177,11 +177,22 @@ or GitHub downloads: all of them in the public package `ghcr.io/radiusward/radiu
   mirrors of Ubuntu's archive (mirrors.edge.kernel.org for amd64, mirrors.ocf.berkeley.edu for arm64) when the runner
   cannot reach Ubuntu's own servers.
 
+- **Docker Hub images** the tests use as they are (`postgres:17-alpine`, `apache/kafka`, Testcontainers' clean-up
+  container `testcontainers/ryuk`, `prom/prometheus`; [testing/test-images/mirror.txt](../../testing/test-images/mirror.txt))
+  are copied into the same package as `mirror-<image>` (`mirror-postgres-17-alpine`), every platform, by the same
+  workflow on every run. CI's jobs with Docker tests (`verify`, `e2e`, `linux-tests`) first run
+  `scripts/test-images.sh mirror-pull`: each image from the mirror, tagged with its Docker Hub name, so Testcontainers
+  finds it on the runner and pulls nothing from Docker Hub, which rate-limits and is sometimes unreachable. An image
+  not mirrored yet (new in a pull request) comes from Docker Hub as before, with retries. `TestImageMirrorTest`
+  fails when the list lacks PostgreSQL's image or the ryuk version of the Testcontainers in use. Local runs are
+  unchanged: Docker keeps the images it pulled.
+
 ```bash
 scripts/test-images.sh list                 # the images
 scripts/test-images.sh tag eapol-test       # eapol-test-<hash>
 scripts/test-images.sh ref samba-ad         # the published image, or a local build; prints the reference
 scripts/test-images.sh build samba-ad       # build it here
+scripts/test-images.sh mirror-pull          # the Docker Hub images from the mirror, as CI does
 ```
 
 ## Published test reports

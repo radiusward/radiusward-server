@@ -11,6 +11,10 @@
 #   scripts/test-images.sh tag <image>          # <image>-<hash>
 #   scripts/test-images.sh ref <image>          # the registry image if it exists, else builds it here; prints the ref
 #   scripts/test-images.sh build <image> [--push]   # build (with --push: its platforms with buildx, and <image>-latest)
+#   scripts/test-images.sh mirror               # copy the Docker Hub images of testing/test-images/mirror.txt into the
+#                                               # package as mirror-<image>, every platform (needs a GHCR login)
+#   scripts/test-images.sh mirror-pull          # pull them from there and tag them with their Docker Hub names; one not
+#                                               # mirrored yet comes from Docker Hub (CI, before the Docker tests)
 set -euo pipefail
 
 root=${TEST_IMAGES_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}
@@ -88,6 +92,47 @@ build() {
   fi
 }
 
+# ---- the Docker Hub mirror (testing/test-images/mirror.txt) ----
+
+mirrors() { grep -vE '^(#|[[:space:]]*$)' "$root/testing/test-images/mirror.txt" | awk '{print $1}'; }
+
+# postgres:17-alpine → mirror-postgres-17-alpine: a tag of the package
+mirror_tag() { echo "mirror-$(tr '/:' '--' <<<"$1")"; }
+
+# each image's every platform copied from Docker Hub, up to three times; fails at the end if one never was
+mirror() {
+  local image attempt failed=""
+  for image in $(mirrors); do
+    for attempt in 1 2 3; do
+      docker buildx imagetools create -t "$repository:$(mirror_tag "$image")" "$image" && break
+      if [ "$attempt" = 3 ]; then failed="$failed $image"; break; fi
+      echo "$image: copy failed (attempt $attempt), retrying in 30 s"; sleep 30
+    done
+  done
+  if [ -n "$failed" ]; then echo "not mirrored:$failed" >&2; return 1; fi
+}
+
+# each image from the mirror, tagged with its Docker Hub name; else from Docker Hub, up to three times. Never fails:
+# an image still missing is pulled by Testcontainers itself, as without the mirror
+mirror_pull() {
+  local image attempt
+  for image in $(mirrors); do
+    if docker pull -q "$repository:$(mirror_tag "$image")" >/dev/null 2>&1; then
+      docker tag "$repository:$(mirror_tag "$image")" "$image"
+      echo "$image: from $repository:$(mirror_tag "$image")"
+      continue
+    fi
+    for attempt in 1 2 3; do
+      if docker pull -q "$image" >/dev/null 2>&1; then
+        echo "$image: from Docker Hub (not mirrored yet)"
+        break
+      fi
+      [ "$attempt" = 3 ] && echo "::warning::$image: neither in the mirror nor pulled from Docker Hub"
+      sleep 20
+    done
+  done
+}
+
 case "${1:-}" in
   list) grep -vE '^(#|[[:space:]]*$)' "$definitions" | awk '{print $1}' ;;
   tag) tag "${2:?image}" ;;
@@ -104,5 +149,8 @@ case "${1:-}" in
     fi
     ;;
   build) build "${2:?image}" "${3:-}" ;;
-  *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 64 ;;
+  mirror) mirror ;;
+  mirror-pull) mirror_pull ;;
+  mirror-tag) mirror_tag "${2:?image}" ;;
+  *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 64 ;;
 esac
