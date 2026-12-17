@@ -219,4 +219,49 @@ class ClusterClientAgentTest {
                         > 0);
         return id[0];
     }
+
+    /**
+     * While it waits for a cluster that does not answer, the agent reports work only when its connect advances, so the
+     * thread it shares with the UDP and authentication agents backs off instead of spinning a core (it did, for the
+     * 5 s each attempt takes to time out).
+     */
+    @Test
+    void waitingForAClusterThatDoesNotAnswerIsIdle() {
+        java.nio.file.Path aeronDir = java.nio.file.Path.of(
+                System.getProperty("java.io.tmpdir"),
+                "cluster-client-idle-" + ProcessHandle.current().pid());
+        try (io.aeron.driver.MediaDriver driver =
+                io.aeron.driver.MediaDriver.launch(new io.aeron.driver.MediaDriver.Context()
+                        .aeronDirectoryName(aeronDir.toString())
+                        .threadingMode(io.aeron.driver.ThreadingMode.SHARED)
+                        .dirDeleteOnStart(true)
+                        .dirDeleteOnShutdown(true))) {
+            int nothing = io.radiusward.testing.Ports.freePort(); // no cluster member listens there
+            ClusterClientAgent waiting = new ClusterClientAgent(
+                    new AeronCluster.Context()
+                            .aeronDirectoryName(driver.aeronDirectoryName())
+                            .ingressChannel("aeron:udp")
+                            .ingressEndpoints("0=localhost:" + nothing)
+                            .egressChannel("aeron:udp?endpoint=localhost:0")
+                            .messageTimeoutNs(Duration.ofSeconds(5).toNanos()),
+                    ring(4096),
+                    ring(4096),
+                    new ServerStats());
+            try {
+                long passes = 0;
+                long work = 0;
+                long until = System.nanoTime() + Duration.ofSeconds(1).toNanos();
+                while (System.nanoTime() - until < 0) {
+                    work += waiting.doWork();
+                    passes++;
+                }
+                assertThat(passes).as("passes made").isGreaterThan(1_000);
+                assertThat(work)
+                        .as("work reported in %d passes while the connect waits", passes)
+                        .isLessThan(20);
+            } finally {
+                waiting.onClose();
+            }
+        }
+    }
 }
