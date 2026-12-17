@@ -110,6 +110,7 @@ Names carry the unit (`_bytes`, `_seconds`); counters end in `_total`. Members a
 | `radiusward_server_auth_log_entries_total{result}` | counter | authentication log entries (ADR 0058): `written`, `dropped` (queue full), `failed` |
 | `radiusward_backup_state{state}` | gauge | the cluster backup's state, 1 for the current one (`backing_up` once it records the live log; ADR 0065) |
 | `radiusward_backup_live_log_position_bytes` | gauge | position of the cluster's log the backup has recorded; its distance to the members' `radiusward_cluster_log_position_bytes` is what a restore would lose |
+| `radiusward_backup_restarts_total` | counter | times the backup started again from the latest snapshot because the members had purged their log past it ([backup.md](backup.md#is-the-backup-good)) |
 | `radiusward_backup_snapshot_log_position_bytes` / `radiusward_backup_snapshot_timestamp_seconds` | gauge | log position and time (Unix) of the latest snapshot in the backup |
 | `radiusward_server_verifier_events_total{verifier,event}` | counter | credential verifiers (ADR 0025): `accepted`, `rejected`, `unavailable`; Netlogon also `channels_opened`, `server_failures` — rising `unavailable` means the directory or domain controllers cannot be reached |
 | `radiusward_server_access_reply_items_filtered_total{nas}` | counter | vendor attributes left out of Access-Accepts because the NAS entry is of another vendor (`nas.<name>.reply.vendors`) — expected for mixed-vendor groups; a NAS missing an attribute shows here |

@@ -176,6 +176,81 @@ class ClusterBackupIT {
         }
     }
 
+    /**
+     * A backup that fell behind what the members purged (stopped, or slow, across two snapshots) cannot replay the log
+     * from where it stopped: the members no longer hold it. It starts again from the latest snapshot instead of asking
+     * for the purged position forever, keeping the copy it had until the new one is ready (ADR 0065).
+     */
+    @org.junit.jupiter.api.Test
+    void aBackupThatFellBehindThePurgeStartsAgainFromTheLatestSnapshot() throws Exception {
+        try (LocalCluster cluster = LocalCluster.builder(dir.toFile())
+                .members(3)
+                .radiusServers(2) // the load goes to both
+                .purge(new LogPurgeConfig(true, false, 4 << 20, Duration.ofSeconds(1)))
+                .start()) {
+            cluster.awaitLeader();
+            cluster.awaitServersConnected();
+            ClusterNodeConfig member = cluster.nodeConfig(0);
+            ClusterBackupNode.Settings settings = new ClusterBackupNode.Settings(
+                    member.members(),
+                    member.basePort(),
+                    "localhost",
+                    Ports.freePortBase(1),
+                    dir.resolve("backup").toFile(),
+                    dir.resolve("backup-aeron").toString(),
+                    ClusterBackup.SourceType.FOLLOWER,
+                    Duration.ofSeconds(2),
+                    member.fileSyncLevel(),
+                    member.purge().segmentLength());
+
+            long stoppedAt;
+            try (ClusterBackupNode backup = ClusterBackupNode.launch(settings)) {
+                LogPurgeIT.load(cluster, 0);
+                LogPurgeIT.snapshot(cluster, 1);
+                cluster.awaitConverged();
+                long position = cluster.awaitLeader().stats().lastPosition();
+                Await.until(
+                        Duration.ofSeconds(60),
+                        "backup caught up",
+                        () -> backup.ready().up() && backup.liveLogPosition() >= position);
+                stoppedAt = backup.liveLogPosition();
+            }
+
+            // while it is stopped, two snapshots: every member purges below the second-latest, past the backup
+            LogPurgeIT.load(cluster, 100_000);
+            LogPurgeIT.snapshot(cluster, 2);
+            LogPurgeIT.load(cluster, 200_000);
+            LogPurgeIT.snapshot(cluster, 3);
+            Await.until(Duration.ofSeconds(60), "every member purged past the stopped backup", () -> {
+                for (int i = 0; i < 3; i++) {
+                    if (LogPurgeIT.logStart(cluster.node(i)) <= stoppedAt) {
+                        return false;
+                    }
+                }
+                return true;
+            });
+
+            try (ClusterBackupNode backup = ClusterBackupNode.launch(settings)) {
+                LogPurgeIT.load(cluster, 300_000);
+                cluster.awaitConverged();
+                long position = cluster.awaitLeader().stats().lastPosition();
+                Await.until(
+                        Duration.ofSeconds(90),
+                        "the backup started again from the latest snapshot and caught up",
+                        () -> backup.ready().up()
+                                && backup.liveLogPosition() >= position
+                                && backup.latestSnapshot() != null
+                                && backup.latestSnapshot().logPosition > stoppedAt);
+                assertThat(backup.restarts()).isEqualTo(1);
+                assertThat(backup.metrics()).contains("radiusward_backup_restarts_total 1");
+                Await.until(
+                        Duration.ofSeconds(10),
+                        "the previous copy deleted once the new one is ready",
+                        () -> !new File(settings.dataDir().getPath() + ".previous").exists());
+            }
+        }
+    }
+
     private static void delete(File file) throws IOException {
         if (!file.exists()) {
             return;

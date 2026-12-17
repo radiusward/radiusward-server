@@ -23,6 +23,12 @@ Settings (`backup.host`, `backup.port`, `backup.source`, `backup.interval`, `bac
   `RadiuswardBackupSnapshotOld` ([monitoring.md](monitoring.md)).
 - After the cluster's first snapshot the backup picks it up within `backup.interval` (30 min by default; restart the
   backup to fetch it at once).
+- The members purge their log below their second-latest snapshot without waiting for the backup. A backup that fell
+  behind that — stopped, or slow, across two snapshots — starts again by itself: its copy is moved to
+  `<backup.data.dir>.previous`, a new one takes the latest snapshot and the live log from there, and the previous copy
+  is deleted once the new one is ready (`/ready` up again). Until then the previous copy is the one to restore from.
+  `radiusward_backup_restarts_total` counts these restarts; a growing count means the backup keeps falling behind
+  (its machine or link too slow for the cluster's load, or snapshots too close together).
 
 Copies elsewhere (object storage, another site) are file copies of the backup's data directory while the backup is
 stopped, e.g. a nightly `systemctl stop radiusward-backup && tar … && systemctl start radiusward-backup`.

@@ -31,6 +31,17 @@ are purged below their snapshots.
 - Copies to object storage or another site are file copies of the stopped backup's directory with the operator's
   tools; radiusward gets no storage dependency.
 
+## A backup behind the purge (2026-12-17)
+The members purge below their second-latest snapshot (ADR 0014) without the backup's position: it is not a member and
+reports none. A backup that fell behind that floor asked the member for a replay from a position it no longer held
+(`INVALID_POSITION`), and Aeron's `ClusterBackup` asked again every 30 s, never catching up; `ClusterBackupIT` failed
+on it now and then under load, its two snapshots taken back to back. The backup node now notices that refusal and
+starts again from the latest snapshot: the copy so far is moved to `<dataDir>.previous`, a new backup fills the data
+directory, and the previous copy is deleted once the new one is ready, so there is always one to restore from;
+`radiusward_backup_restarts_total` counts it. Considered: the backup holding the members' purge by reporting its
+position, as members do; rejected, since a backup that is down would then stop the purge and fill the members'
+disks.
+
 ## Consequences
 - What a restore loses is bounded by the backup's lag, normally a moment; `ClusterBackupIT` restores a cluster that
   lost every member with every acknowledged event, Docker did the same with the backup volume mounted read-only, and

@@ -24,6 +24,12 @@ import org.apache.logging.log4j.Logger;
  * and the live log of the members in its own data directory, in a member's layout, so {@link ClusterRestore} can make
  * any member — or all three after a lost quorum — from it. It is not a member: it takes no part in elections and the
  * cluster runs the same without it.
+ *
+ * <p>The members purge their log below their second-latest snapshot without waiting for it (ADR 0014). A backup that
+ * fell behind that — stopped or slow across two snapshots — cannot replay from where it stopped, and Aeron's backup
+ * would ask for that position forever. It starts again instead: the copy it had is moved to
+ * {@code <dataDir>.previous}, a new one takes the latest snapshot and the live log from there, and the previous copy is
+ * deleted once the new one is ready, so a restore always has one (ADR 0065).
  */
 public final class ClusterBackupNode implements AutoCloseable {
 
@@ -90,16 +96,88 @@ public final class ClusterBackupNode implements AutoCloseable {
     }
 
     private final Settings settings;
-    private final BackupProcess process;
+    private volatile BackupProcess process; // replaced when it starts again
 
-    private ClusterBackupNode(Settings settings, BackupProcess process) {
+    private ClusterBackupNode(Settings settings) {
         this.settings = settings;
-        this.process = process;
+        this.process = start(settings, this::onError);
+        this.supervisor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "backup-supervisor");
+            t.setDaemon(true);
+            return t;
+        });
+        supervisor.scheduleWithFixedDelay(this::supervise, 1, 1, java.util.concurrent.TimeUnit.SECONDS);
     }
 
     public static ClusterBackupNode launch(Settings s) {
         LOG.info("backing up cluster {} into {} (from a {})", s.consensusEndpoints(), s.dataDir(), s.source());
-        BackupProcess process = BackupProcess.launch(
+        return new ClusterBackupNode(s);
+    }
+
+    private final java.util.concurrent.ScheduledExecutorService supervisor;
+    /** Set when the members no longer hold the log from where the backup stands: it must start again. */
+    private volatile boolean purgedPast;
+
+    private final java.util.concurrent.atomic.AtomicLong restarts = new java.util.concurrent.atomic.AtomicLong();
+
+    /** Aeron's backup reports the purged position as a replay it cannot start; anything else is only logged. */
+    private void onError(Throwable t) {
+        LOG.warn("backup: {}", t.toString());
+        String message = String.valueOf(t.getMessage());
+        if (message.contains("is less than recording start position") || message.contains("INVALID_POSITION")) {
+            purgedPast = true;
+        }
+    }
+
+    /** Starts the backup again from the latest snapshot when it fell behind the purge; drops the previous copy after. */
+    private synchronized void supervise() {
+        try {
+            File previous = previous(settings.dataDir());
+            if (purgedPast) {
+                purgedPast = false;
+                restarts.incrementAndGet();
+                LOG.warn(
+                        "backup: the members purged their log past this backup's position; starting again from the"
+                                + " latest snapshot, the copy so far kept in {} until the new one is ready",
+                        previous);
+                process.close();
+                deleteTree(previous);
+                if (!settings.dataDir().renameTo(previous)) {
+                    throw new IllegalStateException("cannot move " + settings.dataDir() + " to " + previous);
+                }
+                process = start(settings, this::onError);
+            } else if (previous.exists() && ready().up()) {
+                deleteTree(previous);
+                LOG.info("backup: ready again from the latest snapshot; previous copy {} deleted", previous);
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("backup: supervising failed, tried again in a second: {}", e.toString());
+        }
+    }
+
+    static File previous(File dataDir) {
+        return new File(dataDir.getPath() + ".previous");
+    }
+
+    private static void deleteTree(File file) {
+        if (!file.exists()) {
+            return;
+        }
+        try (java.util.stream.Stream<java.nio.file.Path> files = java.nio.file.Files.walk(file.toPath())) {
+            files.sorted(java.util.Comparator.reverseOrder())
+                    .forEach(p -> p.toFile().delete());
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    /** Times the backup started again because the members purged past it. */
+    public long restarts() {
+        return restarts.get();
+    }
+
+    private static BackupProcess start(Settings s, org.agrona.ErrorHandler errorHandler) {
+        return BackupProcess.launch(
                 s.dataDir(),
                 s.aeronDir(),
                 1_000_000, // an archive id apart from the members'
@@ -109,8 +187,7 @@ public final class ClusterBackupNode implements AutoCloseable {
                 s.interval(),
                 s.fileSyncLevel(),
                 s.segmentLength(),
-                t -> LOG.warn("backup: {}", t.toString()));
-        return new ClusterBackupNode(s, process);
+                errorHandler);
     }
 
     public ClusterBackup.State state() {
@@ -174,6 +251,10 @@ public final class ClusterBackupNode implements AutoCloseable {
                 .sample(snapshot == null ? -1 : snapshot.logPosition);
         w.gauge("radiusward_backup_snapshot_timestamp_seconds", "When the latest snapshot in the backup was taken")
                 .sample(snapshot == null ? 0 : snapshot.timestamp / 1000.0);
+        w.counter(
+                        "radiusward_backup_restarts_total",
+                        "Times the backup started again from the latest snapshot: the members had purged past it")
+                .sample(restarts.get());
         w.counter("radiusward_log_messages_dropped_total", "Log messages dropped because the logging ring was full")
                 .sample(io.radiusward.common.logging.NonBlockingQueueFullPolicy.dropped());
         JvmMetrics.write(w);
@@ -182,7 +263,10 @@ public final class ClusterBackupNode implements AutoCloseable {
 
     @Override
     public void close() {
-        process.close();
+        supervisor.shutdownNow();
+        synchronized (this) {
+            process.close();
+        }
         LOG.info("backup stopped");
     }
 }
