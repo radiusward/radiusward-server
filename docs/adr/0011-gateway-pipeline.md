@@ -29,6 +29,15 @@ retransmits quickly.
 - Known JDK limitation: `DatagramChannel.receive` allocates a sender address when the sender changes (~80
   bytes, ~1.3 MB/s at peak with 1,000 NAS); radiusward's own code allocates nothing (`ServerAllocationIT`).
 
+## A session the cluster closed without telling (2026-12-17)
+A leader that restarts and is elected again before the other members notice (a restart within the heartbeat
+timeout) starts its term by closing the client sessions as timed out. The RADIUS server's ingress to that member's
+address simply reconnects to the new process, so nothing tells it: Aeron's client gave up on the closed session only
+after about 30 s, every command unanswered meanwhile. Every command a RADIUS server sends is answered, so the cluster
+client now drops the session and connects again when commands wait `server.cluster.answer.timeout` (5 s, above a
+failover) without a word from the cluster — no reply, no new leader — counted as `cluster_unanswered`; the waiting
+requests are submitted again as after a new leader. `LeaderRestartIT` covers it (answered within 15 s; 30 s before).
+
 ## Consequences
 - Failover with `kill -9` of the leader under load: every event acknowledged within the NAS retry window
   (Phase 1: ~6 s outage with a 3 s leader heartbeat timeout).
