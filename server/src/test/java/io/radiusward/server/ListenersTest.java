@@ -244,4 +244,31 @@ class ListenersTest {
             assertThat(listeners.ports()).isEmpty();
         }
     }
+
+    /**
+     * A closed TCP listener refuses at once, before the agent selects again: a socket registered with a selector is
+     * otherwise kept listening until its key is deregistered, and a device reconnecting as its connection closes would
+     * be queued on a port about to go.
+     */
+    @Test
+    void aClosedPortRefusesAtOnceBeforeItsConnectionsClose() throws Exception {
+        int first = Ports.freePort();
+        int second = Ports.freePort();
+        Listeners listeners = new Listeners();
+        try (Selector selector = Selector.open()) {
+            VirtualServers start = harbourOn(null, first);
+            int harbour = start.named("harbour").index();
+            listeners.tcp(selector, "127.0.0.1", first, harbour, PortKind.RADSEC);
+            change(listeners, selector, harbourOn(start, second));
+            listeners.close(harbour, first);
+            List<Boolean> acceptingWhileItsConnectionsClose = new ArrayList<>();
+            listeners.change(
+                    selector,
+                    EnumSet.of(PortKind.RADSEC),
+                    (v, l) -> null,
+                    l -> acceptingWhileItsConnectionsClose.add(accepts(first)));
+            assertThat(acceptingWhileItsConnectionsClose).containsExactly(false);
+            listeners.closeAll();
+        }
+    }
 }

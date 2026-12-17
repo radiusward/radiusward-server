@@ -126,9 +126,9 @@ answers it, with its own NAS entries ([ADR 0074](adr/0074-virtual-servers.md)). 
 | `virtual-server.<name>.tcp.auth.port`, `.tcp.accounting.port` | — | its plain RADIUS over TCP ports, both or neither; need `radius.tcp.enabled`; move with a reload |
 | `virtual-server.<name>.radsec.certificate`, `.radsec.key`, `.radsec.ca` | `default`'s | a certificate of its own for its RadSec and DTLS listeners, its key and the CAs its devices' certificates must chain to: all three or none. With them it presents only its certificate, trusts only its CA, and its other TLS settings (`.radsec.revocation`, `.crl`, `.ocsp.url`, `.ocsp.timeout`, `.revocation.soft.fail`, `.reload`, `.session.timeout`, `.versions`) are its own too, at the built-in defaults when unset, never `default`'s; any of these without `.radsec.certificate` is refused. Needs `radsec.port` or `dtls.port`; the files reload as `default`'s, the settings change with a restart |
 | `virtual-server.<name>.tacacs.tls.certificate`, `.tacacs.tls.key`, `.tacacs.tls.ca` | `default`'s | the same for its TACACS+ listener over TLS, with `.tacacs.tls.revocation`, … as `tacacs.tls.*` (TLS 1.3 only); needs `tacacs.tls.port` |
-| `virtual-server.<name>.radsec.connections` | `256` | its own pool of RadSec and plain TCP connections, which they share as `default`'s share `radsec.connections`; with a RadSec or TCP port only; changes with a restart |
-| `virtual-server.<name>.dtls.associations` | `256` | its own pool of DTLS associations; with `dtls.port` only; changes with a restart |
-| `virtual-server.<name>.tacacs.connections` | `256` | its own pool of TACACS+ connections; with a TACACS+ port only; `tacacs.connections` and every virtual server's together at most 65,535; changes with a restart |
+| `virtual-server.<name>.radsec.connections` | `256` | its own pool of RadSec and plain TCP connections, which they share as `default`'s share `radsec.connections`; with a RadSec or TCP port only; `radsec.connections` and every virtual server's together at most 65,535; changes with a reload: made smaller than its open connections, it keeps them and takes no new ones until they fall below it |
+| `virtual-server.<name>.dtls.associations` | `256` | its own pool of DTLS associations; with `dtls.port` only; `radsec.dtls.associations` and every virtual server's together at most 65,535; changes with a reload, as above |
+| `virtual-server.<name>.tacacs.connections` | `256` | its own pool of TACACS+ connections; with a TACACS+ port only; `tacacs.connections` and every virtual server's together at most 65,535; changes with a reload, as above |
 | `virtual-server.<name>.api.token` | — | a bearer token that reaches this virtual server only, on the CoA, trace and virtual servers APIs; at least 16 characters, its own (never another's or an API's own token), use `${env:...}`; changes with a restart |
 | `server.exposed.ports` | — | the container ports the Kubernetes Service carries, as `1812/udp, 2083/tcp`; the Helm chart writes it. Set, each virtual server's listening ports missing from it are named in `/state` and `GET /virtual-servers` (`notExposed`) and logged at start. Unset, nothing is said |
 | `config.api.token` | — | bearer token of `/virtual-servers` on the management port: reading, closing a drained port and, with the configuration database, the writes ([below](#virtual-servers-from-the-configuration-database-server)); at least 16 characters, use `${env:...}`; without it there is no API |
@@ -230,8 +230,8 @@ nas.harbour-aps.virtual-server = harbour-guests
     with the reason and tried again in its place on the next reload, and the old one keeps listening; moving back to
     a port still draining listens there again.
 
-  Still with a restart only: `default`'s ports; the connection pools and certificates of RadSec, TCP, DTLS and TACACS+
-  listeners, so a first listener of a pool's kind or a new virtual server with one; removing a NAS
+  Still with a restart only: `default`'s ports and pools; the certificates of RadSec, TCP, DTLS and TACACS+ listeners;
+  removing a NAS
   entry reached over RadSec, DTLS, TCP or TACACS+ or moving it to another virtual server (its connections are bound
   to it); giving an existing virtual server authentication settings of its own or taking them away; a new virtual
   server with proxy settings of its own; and API tokens (a reload that tries any but the last is refused and changes
@@ -358,7 +358,7 @@ client certificates required. A connection belongs to the NAS entry of its sourc
 | `radsec.ca` | — | CAs (PEM) that NAS client certificates must chain to; required |
 | `radsec.versions` | `TLSv1.2, TLSv1.3` | enabled TLS versions |
 | `radsec.revocation`, `radsec.crl`, `radsec.ocsp.url`, `radsec.ocsp.timeout`, `radsec.revocation.soft.fail`, `radsec.reload` | as `auth.eap.tls.*` | revocation of client certificates and reload of the files, as for EAP ([ADR 0033](adr/0033-client-certificates.md)) |
-| `radsec.connections` | `256` | `default`'s RadSec and plain TCP connections at once; more are closed right after accepting. Each virtual server has a pool of its own (`virtual-server.<name>.radsec.connections`) |
+| `radsec.connections` | `256` | `default`'s RadSec and plain TCP connections at once; more are closed right after accepting. Each virtual server has a pool of its own (`virtual-server.<name>.radsec.connections`); all together at most 65,535, so every pool is kept for its virtual server. Changes with a restart |
 | `radsec.handshake.timeout` | `10s` | a connection that has not finished its TLS handshake by then is closed |
 | `radsec.handshake.threads` | `2` | threads that run the TLS and DTLS handshakes' certificate checks and OCSP queries, so a slow OCSP responder delays only the handshakes waiting for it, never the other connections; when all are busy and as many handshakes wait as all connection and association pools have slots, `default`'s and every virtual server's, the next is dropped (`handshake_pool_full`) |
 | `radsec.idle.timeout` | `0s` (never) | close a connection without traffic for this long (TCP keep-alive is on regardless) |
@@ -401,7 +401,7 @@ with or without the TCP listener. One association per NAS address and port; one 
 |---|---|---|
 | `radsec.dtls.enabled` | `false` | accept DTLS associations on `server.listen.host` |
 | `radsec.dtls.port` | `2083` | UDP port |
-| `radsec.dtls.associations` | `256` | `default`'s associations at once; a ClientHello beyond is dropped. Each virtual server has a pool of its own (`virtual-server.<name>.dtls.associations`) |
+| `radsec.dtls.associations` | `256` | `default`'s associations at once; a ClientHello beyond is dropped. Each virtual server has a pool of its own (`virtual-server.<name>.dtls.associations`); all together at most 65,535. Changes with a restart |
 | `radsec.dtls.idle.timeout` | `15m` | close an association without traffic for this long (`0s`: never) |
 | `radsec.dtls.retransmit` | `1s` | first retransmission of an unanswered handshake flight, doubled up to 8 times as long (RFC 6347 §4.2.4) |
 | `nas.<name>.dtls` | `false` | this NAS entry may use DTLS |

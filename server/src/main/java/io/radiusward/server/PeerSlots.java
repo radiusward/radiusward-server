@@ -17,57 +17,63 @@ import java.util.concurrent.atomic.AtomicLongArray;
  * the one that took its slot. It also counts the open peers, and the established ones per NAS index in an array the
  * transports share (CoA goes to any). The agent thread writes; {@link #open()} and {@link #connected} are read from any.
  *
- * <p>The slots are split into a range per virtual server, {@code default}'s first (ADR 0074): a peer takes a slot of its
- * listener's virtual server only, so a flood on one virtual server's port never takes another's. Each range counts its
- * open peers and the peers refused because it was full.
+ * <p>Each virtual server has a pool of its own, {@code default}'s first (ADR 0074): a limit on the peers it holds at
+ * once in the one table, so a flood on one virtual server's port never takes another's. The pools together never
+ * number more than the table ({@link VirtualServers} checks it at start and on every reload), so each is guaranteed.
+ * A reload changes them ({@link #resize}): a pool made smaller than its open peers keeps them and refuses new ones
+ * until they fall below it. Free slots come off a stack, so taking one never searches and never allocates.
  */
 final class PeerSlots<P> {
 
     private final Object[] peers;
     private final int[] generations;
-    /** The virtual server each slot belongs to. */
+    /** The virtual server each open slot belongs to. */
     private final int[] owner;
-    /** The first slot and the number of slots of each virtual server's range, by its index; 0 slots for none. */
-    private final int[] start;
+    /** The free slots, the next one on top; the agent thread only. */
+    private final int[] free;
 
-    private final int[] size;
-    private final AtomicIntegerArray openBy;
-    private final AtomicLongArray refusedBy;
+    private int freeCount;
+    /** The virtual server {@link #free(int)} last offered a slot to, which {@link #open(int, Object)} takes. */
+    private int offeredTo;
+    /** Each virtual server's pool by index, 0 for none; set by a reload from any thread. */
+    private final AtomicIntegerArray limit = new AtomicIntegerArray(VirtualServers.MAX);
+
+    private final AtomicIntegerArray openBy = new AtomicIntegerArray(VirtualServers.MAX);
+    private final AtomicLongArray refusedBy = new AtomicLongArray(VirtualServers.MAX);
     private final AtomicIntegerArray connectedNas;
     private final AtomicInteger open = new AtomicInteger();
 
-    /** {@code default}'s range only, of {@code capacity} slots. */
+    /** {@code default}'s pool only, of {@code capacity} slots. */
     PeerSlots(int capacity, AtomicIntegerArray connectedNas) {
         this(Map.of(0, capacity), connectedNas);
     }
 
+    /** A table just large enough for {@code sizes}, the pools by virtual server index. */
+    PeerSlots(Map<Integer, Integer> sizes, AtomicIntegerArray connectedNas) {
+        this(sizes.values().stream().mapToInt(Integer::intValue).sum(), sizes, connectedNas);
+    }
+
     /**
-     * @param sizes the slots of each virtual server's range by its index
+     * @param table the slots of the table, which every pool shares and no reload changes
+     * @param sizes the pools by virtual server index
      * @param connectedNas established peers per NAS index of {@link RadsecLink#clients}, shared by the transports
      */
-    PeerSlots(Map<Integer, Integer> sizes, AtomicIntegerArray connectedNas) {
-        int virtualServers =
-                sizes.keySet().stream().mapToInt(Integer::intValue).max().orElse(0) + 1;
-        this.start = new int[virtualServers];
-        this.size = new int[virtualServers];
-        int capacity = 0;
-        for (Map.Entry<Integer, Integer> e : new java.util.TreeMap<>(sizes).entrySet()) {
-            start[e.getKey()] = capacity;
-            size[e.getKey()] = e.getValue();
-            capacity += e.getValue();
+    PeerSlots(int table, Map<Integer, Integer> sizes, AtomicIntegerArray connectedNas) {
+        this.peers = new Object[table];
+        this.generations = new int[table];
+        this.owner = new int[table];
+        this.free = new int[table];
+        for (int i = 0; i < table; i++) {
+            free[i] = table - 1 - i; // slot 0 on top
         }
-        this.peers = new Object[capacity];
-        this.generations = new int[capacity];
-        this.owner = new int[capacity];
-        for (int v = 0; v < virtualServers; v++) {
-            java.util.Arrays.fill(owner, start[v], start[v] + size[v], v);
-        }
-        this.openBy = new AtomicIntegerArray(virtualServers);
-        this.refusedBy = new AtomicLongArray(virtualServers);
+        this.freeCount = table;
+        sizes.forEach(limit::set);
         this.connectedNas = connectedNas;
     }
 
-    /** The slots of every range for {@code default} and each virtual server with {@code pool}'s listeners. */
+    /**
+     * The slots of every pool for {@code default} and each virtual server with {@code pool}'s listeners.
+     */
     static Map<Integer, Integer> sizes(int defaultSize, VirtualServers servers, ConnectionPool pool) {
         Map<Integer, Integer> sizes = new java.util.TreeMap<>();
         sizes.put(0, defaultSize);
@@ -77,6 +83,17 @@ final class PeerSlots<P> {
             }
         }
         return sizes;
+    }
+
+    /**
+     * The virtual servers' pools after a reload (V5): a new one's from now on, a removed one's 0; {@code default}'s
+     * stays. Any thread; the agent sees each at its next peer.
+     */
+    void resize(VirtualServers next, ConnectionPool pool) {
+        for (int i = 1; i < VirtualServers.MAX; i++) {
+            VirtualServers.VirtualServer v = next.byIndex(i);
+            limit.set(i, v == null ? 0 : v.pool(pool));
+        }
     }
 
     int capacity() {
@@ -94,48 +111,43 @@ final class PeerSlots<P> {
         return peers[slot] == peer;
     }
 
-    /** The first free slot of {@code default}'s range; -1 when every one is taken. */
+    /** A free slot for {@code default}; -1 when its pool is full. */
     int free() {
         return free(0);
     }
 
     /**
-     * The first free slot of virtual server {@code virtualServer}'s range; -1 when every one is taken, counted as a
-     * refusal of that virtual server, or it has no range.
+     * A free slot for virtual server {@code virtualServer}, which {@link #open(int, Object)} then takes; -1 when its
+     * pool is full, counted as a refusal of that virtual server, or it has none.
      */
     int free(int virtualServer) {
-        if (virtualServer < 0 || virtualServer >= size.length) {
+        if (virtualServer < 0 || virtualServer >= VirtualServers.MAX || limit.get(virtualServer) == 0) {
             return -1;
         }
-        int from = start[virtualServer];
-        int to = from + size[virtualServer];
-        for (int i = from; i < to; i++) {
-            if (peers[i] == null) {
-                return i;
-            }
-        }
-        if (size[virtualServer] > 0) {
+        if (openBy.get(virtualServer) >= limit.get(virtualServer) || freeCount == 0) {
             refusedBy.incrementAndGet(virtualServer);
+            return -1;
         }
-        return -1;
+        offeredTo = virtualServer;
+        return free[freeCount - 1];
     }
 
-    /** The slots of virtual server {@code virtualServer}'s range; 0 for none. */
+    /** Virtual server {@code virtualServer}'s pool; 0 for none. */
     int size(int virtualServer) {
-        return virtualServer >= 0 && virtualServer < size.length ? size[virtualServer] : 0;
+        return virtualServer >= 0 && virtualServer < VirtualServers.MAX ? limit.get(virtualServer) : 0;
     }
 
-    /** The open peers in virtual server {@code virtualServer}'s range. */
+    /** The open peers of virtual server {@code virtualServer}'s pool. */
     int open(int virtualServer) {
-        return virtualServer >= 0 && virtualServer < openBy.length() ? openBy.get(virtualServer) : 0;
+        return virtualServer >= 0 && virtualServer < VirtualServers.MAX ? openBy.get(virtualServer) : 0;
     }
 
-    /** The peers refused since start because virtual server {@code virtualServer}'s range was full. */
+    /** The peers refused since start because virtual server {@code virtualServer}'s pool was full. */
     long refused(int virtualServer) {
-        return virtualServer >= 0 && virtualServer < refusedBy.length() ? refusedBy.get(virtualServer) : 0;
+        return virtualServer >= 0 && virtualServer < VirtualServers.MAX ? refusedBy.get(virtualServer) : 0;
     }
 
-    /** The virtual server whose range holds {@code slot}. */
+    /** The virtual server whose pool holds {@code slot}. */
     int virtualServerOf(int slot) {
         return owner[slot];
     }
@@ -145,10 +157,16 @@ final class PeerSlots<P> {
         return generations[slot];
     }
 
+    /** Takes the slot {@link #free(int)} just offered, for the virtual server it was offered to. */
     void open(int slot, P peer) {
+        if (freeCount == 0 || free[freeCount - 1] != slot) {
+            throw new IllegalStateException("slot " + slot + " was not the one offered");
+        }
+        freeCount--;
         peers[slot] = peer;
+        owner[slot] = offeredTo;
         open.incrementAndGet();
-        openBy.incrementAndGet(owner[slot]);
+        openBy.incrementAndGet(offeredTo);
     }
 
     /** The peer's handshake is done and it belongs to this NAS index. */
@@ -173,6 +191,7 @@ final class PeerSlots<P> {
         generations[slot] = (generation + 1) & 0x7FFF_FFFF;
         open.decrementAndGet();
         openBy.decrementAndGet(owner[slot]);
+        free[freeCount++] = slot;
         return true;
     }
 

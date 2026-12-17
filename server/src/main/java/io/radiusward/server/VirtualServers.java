@@ -343,7 +343,7 @@ public final class VirtualServers {
             }
             tokens.put(names.get(i), token);
         }
-        tacacsRoutes(config, tacacs, list);
+        poolTables(config, radsec || tcp, config.bool("radsec.dtls.enabled", false), tacacs, list);
         int capacity = Math.max(
                 previous == null ? 0 : previous.capacity,
                 indexes.values().stream().mapToInt(Integer::intValue).max().orElse(0) + 1);
@@ -445,18 +445,35 @@ public final class VirtualServers {
         return port != null && port >= 0;
     }
 
-    /** TACACS+ pools together number at most {@link TacacsLink#MAX_CONNECTIONS}: a route numbers its connection. */
-    private static void tacacsRoutes(Config config, boolean tacacs, List<VirtualServer> list) {
-        if (!tacacs) {
-            return;
-        }
-        long total = config.integer("tacacs.connections", ConnectionPool.DEFAULT_SIZE, 1, TacacsLink.MAX_CONNECTIONS);
-        for (VirtualServer v : list) {
-            total += v.pool(ConnectionPool.TACACS);
-        }
-        if (total > TacacsLink.MAX_CONNECTIONS) {
-            throw new ConfigException("tacacs.connections: with every virtual-server.<name>.tacacs.connections " + total
-                    + " TACACS+ connections, more than " + TacacsLink.MAX_CONNECTIONS + " at once");
+    /**
+     * The pools of each kind, {@code default}'s and every virtual server's, together fit their table of
+     * {@link ConnectionPool#TABLE} slots (ADR 0074, S2): each pool is then guaranteed, and a reload that would make
+     * them more is refused.
+     */
+    private static void poolTables(
+            Config config, boolean streams, boolean dtls, boolean tacacs, List<VirtualServer> list) {
+        for (ConnectionPool pool : ConnectionPool.values()) {
+            boolean on = switch (pool) {
+                case STREAMS -> streams;
+                case DTLS -> dtls;
+                case TACACS -> tacacs;
+            };
+            if (!on) {
+                continue;
+            }
+            long total = config.integer(pool.defaultKey, ConnectionPool.DEFAULT_SIZE, 1, pool.max);
+            for (VirtualServer v : list) {
+                total += v.pool(pool);
+            }
+            if (total > pool.max) {
+                String what = switch (pool) {
+                    case STREAMS -> "RadSec and TCP connections";
+                    case DTLS -> "DTLS associations";
+                    case TACACS -> "TACACS+ connections";
+                };
+                throw new ConfigException(pool.defaultKey + ": with every virtual-server.<name>." + pool.key + " "
+                        + total + " " + what + ", more than " + pool.max + " at once");
+            }
         }
     }
 

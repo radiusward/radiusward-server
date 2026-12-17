@@ -85,10 +85,9 @@ final class ServerReload {
             if (was != null && now == null) {
                 continue; // removed: its listeners close with their connections
             }
-            if (!pools(was).equals(pools(now)) || !tls(was).equals(tls(now))) {
-                throw new ConfigException("virtual-server." + name + ": the connection pools of its RadSec, TCP,"
-                        + " DTLS and TACACS+ listeners and their certificates change with a restart (a new pool:"
-                        + " a first listener of a kind, or a new virtual server with one); nothing was reloaded");
+            if (!tls(was).equals(tls(now))) { // S2: pools resize and come with a reload
+                throw new ConfigException("virtual-server." + name + ": the certificates of its RadSec, TCP, DTLS and"
+                        + " TACACS+ listeners change with a restart; nothing was reloaded");
             }
         }
         if (!streamEntries.isEmpty()) { // their open connections would be decided by another virtual server
@@ -126,11 +125,6 @@ final class ServerReload {
     /** A virtual server's own TLS settings, the same for one without them and one that is not there. */
     private static Map<String, String> tls(VirtualServers.VirtualServer v) {
         return v == null ? Map.of() : v.tls();
-    }
-
-    /** A virtual server's connection pool sizes, the same for one without them and one that is not there. */
-    private static Map<ConnectionPool, Integer> pools(VirtualServers.VirtualServer v) {
-        return v == null || v.index() == 0 ? Map.of() : v.pools(); // default's are the transports' own
     }
 
     /**

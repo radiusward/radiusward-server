@@ -189,7 +189,7 @@ final class Listeners {
                             "closing the moved-away {} port {} of a virtual server, with its connections",
                             l.kind.wireName,
                             c.port());
-                    closeListener(l, closed);
+                    closeListener(l, selector, closed);
                 }
             }
         }
@@ -198,7 +198,8 @@ final class Listeners {
     private void apply(VirtualServers next, Selector selector, Set<PortKind> kinds, Opener opener, Closed closed) {
         for (Listener l : all) {
             if (l.virtualServer > 0 && next.byIndex(l.virtualServer) == null) {
-                closeListener(l, closed); // a removed virtual server: its NAS entries are gone, nothing to drain
+                closeListener(
+                        l, selector, closed); // a removed virtual server: its NAS entries are gone, nothing to drain
             }
         }
         for (VirtualServers.VirtualServer v : next.all()) {
@@ -236,7 +237,7 @@ final class Listeners {
         if (wanted < 0) { // the kind is gone from the virtual server: its devices cannot use it any more
             for (Listener l : all) {
                 if (l.virtualServer == v.index() && l.kind == kind) {
-                    closeListener(l, closed);
+                    closeListener(l, selector, closed);
                 }
             }
             return;
@@ -297,17 +298,40 @@ final class Listeners {
     }
 
     /** Closes {@code l} after what it accepted, and forgets it. */
-    private void closeListener(Listener l, Closed closed) {
+    private void closeListener(Listener l, Selector selector, Closed closed) {
         all.remove(l);
         NetworkChannel channel = l.channel;
         if (channel == null) {
             return; // it failed: nothing open
+        }
+        // a TCP listener stops accepting first: a device that reconnects as its connection closes must not be queued
+        // on a port about to close. DTLS's socket stays for its associations' close_notify, all on this thread.
+        boolean accepting = channel instanceof ServerSocketChannel;
+        if (accepting) {
+            closeChannel(l, channel);
+            try {
+                // a registered socket stays listening until its key is deregistered, at a select: one now. The
+                // selector reports a ready channel again at the next select, so the others lose nothing.
+                selector.selectNow(key -> {});
+            } catch (IOException | RuntimeException e) {
+                LOG.warn(
+                        "closing the {} listener of virtual server {}: {}",
+                        l.kind.wireName,
+                        l.virtualServer,
+                        e.toString());
+            }
         }
         try {
             closed.closed(l);
         } catch (RuntimeException e) {
             LOG.warn("closing the connections of a {} listener: {}", l.kind.wireName, e.toString());
         }
+        if (!accepting) {
+            closeChannel(l, channel);
+        }
+    }
+
+    private static void closeChannel(Listener l, NetworkChannel channel) {
         try {
             channel.close();
         } catch (IOException | RuntimeException e) {
