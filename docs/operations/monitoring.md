@@ -189,5 +189,10 @@ Every decision, not only traced ones, can also be kept: `auth.log.dir` and/or `a
 
 Adjust the export thresholds when you change `maxLag`, and route the alerts with your Alertmanager.
 
+When `RadiuswardNoLeader` or `RadiuswardFrequentElections` fires, each member's log has the course of its elections:
+a line `cluster node <id>: election <from> -> <to>, role <role>` for every change of its election state (`CANVASS`,
+`NOMINATE`, `CANDIDATE_BALLOT`, `FOLLOWER_LOG_AWAIT`, … `CLOSED`) and its role, read every 20 ms. A member stuck in one
+state, or members that never reach `CLOSED` together, show where the election stops.
+
 The Helm chart ships copies of the dashboards and alert rules (`deploy/helm/radiusward/files/`): after editing
 `deploy/monitoring`, run `scripts/sync-chart-monitoring.sh` (`MonitoringConfigTest` fails while they differ).

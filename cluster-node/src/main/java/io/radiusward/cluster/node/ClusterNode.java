@@ -236,6 +236,8 @@ public final class ClusterNode implements AutoCloseable {
         if (interval > 0) {
             scheduler.scheduleAtFixedRate(node::snapshotIfLeader, interval, interval, TimeUnit.MILLISECONDS);
         }
+        // every change of the election state, for a cluster that takes long to find a leader
+        scheduler.scheduleWithFixedDelay(node::watchElection, 20, 20, TimeUnit.MILLISECONDS);
         if (config.purge().enabled()) {
             long purgeMs = config.purge().interval().toMillis();
             scheduler.scheduleWithFixedDelay(node::purgeTick, purgeMs, purgeMs, TimeUnit.MILLISECONDS);
@@ -301,6 +303,37 @@ public final class ClusterNode implements AutoCloseable {
         reporter = null;
         purgeArchive = null;
         purgeAeron = null;
+    }
+
+    private volatile io.aeron.cluster.ElectionState watchedElection;
+    private volatile String watchedRole;
+
+    /** The election state and role as {@link #watchElection} last logged them; for tests. */
+    String watchedElection() {
+        return watchedElection + "/" + watchedRole;
+    }
+
+    /**
+     * Logs each change of the consensus module's election state and role, read every 20 ms: an election's course
+     * (CANVASS, NOMINATE, CANDIDATE_BALLOT, ... CLOSED) without Aeron's event logging, so a cluster that takes long
+     * to find a leader shows where its members stood. A state that lasts less than a reading may be missed.
+     */
+    void watchElection() {
+        try {
+            io.aeron.cluster.ElectionState now = electionState();
+            io.aeron.Counter roleCounter =
+                    clusteredMediaDriver.consensusModule().context().clusterNodeRoleCounter();
+            String role = roleCounter == null || roleCounter.isClosed()
+                    ? null
+                    : io.aeron.cluster.service.Cluster.Role.get(roleCounter).name();
+            if (now != watchedElection || !java.util.Objects.equals(role, watchedRole)) {
+                LOG.info("cluster node {}: election {} -> {}, role {}", config.nodeId(), watchedElection, now, role);
+                watchedElection = now;
+                watchedRole = role;
+            }
+        } catch (RuntimeException e) {
+            // closing: nothing to watch
+        }
     }
 
     /** The consensus module's election state; {@code null} if it cannot be read. */
