@@ -508,8 +508,21 @@ public final class RadiusServer implements AutoCloseable {
         try (ServerReload.Plan plan = reloads.prepare(raw, virtualServers, streamEntries)) {
             String summary = plan.commit(tracer, retireGrace);
             this.virtualServers = plan.next();
+            configReloads.incrementAndGet();
             return summary;
+        } catch (RuntimeException e) {
+            configReloadFailures.incrementAndGet();
+            throw e;
         }
+    }
+
+    private final java.util.concurrent.atomic.AtomicLong configReloads = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong configReloadFailures =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** Reloads of the configuration applied, and refused (the running one kept), since start. */
+    long configReloads(boolean applied) {
+        return applied ? configReloads.get() : configReloadFailures.get();
     }
 
     /**

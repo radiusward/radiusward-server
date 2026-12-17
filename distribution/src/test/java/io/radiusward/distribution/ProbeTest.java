@@ -49,10 +49,13 @@ class ProbeTest {
     @Test
     void anInterruptEndsTheWaitAndIsKept() throws Exception {
         try (ServerSocket silent = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            java.util.concurrent.CountDownLatch requested = new java.util.concurrent.CountDownLatch(1);
             Thread acceptor = new Thread(() -> {
                 try (Socket s = silent.accept()) {
                     s.setSoTimeout(5_000);
-                    s.getInputStream().readAllBytes(); // reads the request, never answers
+                    s.getInputStream().read(); // the probe sent its request: it waits for the answer now
+                    requested.countDown();
+                    s.getInputStream().readAllBytes(); // reads the rest, never answers
                 } catch (Exception e) {
                     // the test is over
                 }
@@ -67,7 +70,9 @@ class ProbeTest {
             });
             long start = System.nanoTime();
             probe.start();
-            Thread.sleep(300);
+            assertThat(requested.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    .as("the probe waits for an answer")
+                    .isTrue();
             probe.interrupt();
             probe.join(5_000);
             assertThat(result.get()).isEqualTo(1);

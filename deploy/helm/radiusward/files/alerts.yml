@@ -124,6 +124,17 @@ groups:
           summary: "The {{ $labels.use }} server certificate of RADIUS server {{ $labels.server }} expires within 14 days"
           description: Replace the files; RADIUS servers reload them without a restart.
 
+      - alert: RadiuswardReloadRefused
+        # each side filtered first: "or" keeps a series of the right only where the left has none with its labels
+        expr: >-
+          (sum by (server) (increase(radiusward_server_config_reloads_total{result="failed"}[10m])) > 0)
+          or (sum by (server) (increase(radiusward_server_rules_reloads_total{result="failed"}[10m])) > 0)
+          or (sum by (server) (increase(radiusward_server_tacacs_rules_reloads_total{result="failed"}[10m])) > 0)
+        labels: {severity: warning}
+        annotations:
+          summary: "RADIUS server {{ $labels.server }} refused a changed configuration or rules file"
+          description: "The running configuration or rules stay; the change is not in use. The RADIUS server's log names the setting or line that is wrong."
+
       - alert: RadiuswardSimSequenceNumbersUnavailable
         expr: sum by (server) (rate(radiusward_server_sim_sqn_requests_total{outcome=~"capacity|unsupported"}[5m])) > 0
         for: 5m

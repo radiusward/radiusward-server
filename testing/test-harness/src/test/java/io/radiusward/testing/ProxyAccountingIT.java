@@ -91,7 +91,11 @@ class ProxyAccountingIT {
             nas.ack(port, SessionIdentityIT.start(1, "s-proxied", "alice@partner.example", "aa-bb-cc-00-02-01"));
             nas.ack(port, SessionIdentityIT.start(2, "s-local", "bob", "aa-bb-cc-00-02-02"));
             Await.until(Duration.ofSeconds(30), "forwarded to the home server", () -> !forwarded.isEmpty());
-            Thread.sleep(500);
+            io.radiusward.cluster.node.ClusterNode exporter = cluster.node(PostgresExportIT.awaitExporter(cluster, -1));
+            Await.until(
+                    Duration.ofSeconds(30),
+                    "the export past bob's local session, after alice's",
+                    () -> PostgresExportIT.caughtUp(exporter));
             assertThat(forwarded).hasSize(1);
             String request = new String(forwarded.get(0), StandardCharsets.ISO_8859_1);
             assertThat(request)

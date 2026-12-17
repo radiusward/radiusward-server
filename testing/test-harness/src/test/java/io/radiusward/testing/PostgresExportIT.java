@@ -94,9 +94,10 @@ class PostgresExportIT {
             cluster.awaitLeader();
             cluster.awaitServersConnected();
             Path ackLog = dir.resolve("acks.csv");
-            CompletableFuture<LoadGenerator.Result> load =
-                    CompletableFuture.supplyAsync(() -> load(cluster, Duration.ofSeconds(15), ackLog));
-            Thread.sleep(6_000);
+            LoadGenerator generator = generator(cluster, Duration.ofSeconds(15), ackLog);
+            CompletableFuture<LoadGenerator.Result> load = CompletableFuture.supplyAsync(() -> run(generator));
+            Await.until(Duration.ofSeconds(30), "the load under way", () -> generator.acknowledgedSoFar() >= 6000);
+            assertThat(load).as("the fault comes under load, not after it").isNotDone();
             int exporting = awaitExporter(cluster, -1);
             cluster.stopNode(exporting);
             int next = awaitExporter(cluster, exporting);
@@ -269,13 +270,15 @@ class PostgresExportIT {
         }
     }
 
-    private static boolean caughtUp(ClusterNode node) {
+    /** Whether {@code node}'s export has processed everything the cluster has committed. */
+    static boolean caughtUp(ClusterNode node) {
         Matcher checkpoint = Pattern.compile("\"clusterCheckpoint\":(\\d+)").matcher(node.stateJson());
         return checkpoint.find()
                 && Long.parseLong(checkpoint.group(1)) >= node.stats().lastPosition();
     }
 
-    private static int awaitExporter(LocalCluster cluster, int not) {
+    /** The member that exports, other than {@code not} (-1: any). */
+    static int awaitExporter(LocalCluster cluster, int not) {
         int[] found = {-1};
         Await.until(Duration.ofSeconds(30), "a member exports", () -> {
             for (int i = 0; i < 3; i++) {
@@ -290,36 +293,42 @@ class PostgresExportIT {
         return found[0];
     }
 
-    private static LoadGenerator.Result load(LocalCluster cluster, Duration duration, Path ackLog) {
+    /** The load, built but not running: a test reads its progress while it runs. */
+    private static LoadGenerator generator(LocalCluster cluster, Duration duration, Path ackLog) {
+        return new LoadGenerator(
+                LoadGenerator.Settings.builder(
+                                List.of(
+                                        new InetSocketAddress(
+                                                "127.0.0.1",
+                                                cluster.radiusServer(0).radiusPort()),
+                                        new InetSocketAddress(
+                                                "127.0.0.1",
+                                                cluster.radiusServer(1).radiusPort())),
+                                FakeNas.SECRET)
+                        .nas(10)
+                        .sessions(3000)
+                        .rate(3000)
+                        .duration(duration)
+                        .interim(Duration.ofSeconds(1))
+                        .timeout(Duration.ofSeconds(3))
+                        .retries(4)
+                        .retryOtherServer(true)
+                        .stopAtEnd(true)
+                        .ackLog(ackLog)
+                        .build(),
+                new PrintStream(System.out));
+    }
+
+    private static LoadGenerator.Result run(LoadGenerator generator) {
         try {
-            return new LoadGenerator(
-                            LoadGenerator.Settings.builder(
-                                            List.of(
-                                                    new InetSocketAddress(
-                                                            "127.0.0.1",
-                                                            cluster.radiusServer(0)
-                                                                    .radiusPort()),
-                                                    new InetSocketAddress(
-                                                            "127.0.0.1",
-                                                            cluster.radiusServer(1)
-                                                                    .radiusPort())),
-                                            FakeNas.SECRET)
-                                    .nas(10)
-                                    .sessions(3000)
-                                    .rate(3000)
-                                    .duration(duration)
-                                    .interim(Duration.ofSeconds(1))
-                                    .timeout(Duration.ofSeconds(3))
-                                    .retries(4)
-                                    .retryOtherServer(true)
-                                    .stopAtEnd(true)
-                                    .ackLog(ackLog)
-                                    .build(),
-                            new PrintStream(System.out))
-                    .run();
+            return generator.run();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    private static LoadGenerator.Result load(LocalCluster cluster, Duration duration, Path ackLog) {
+        return run(generator(cluster, duration, ackLog));
     }
 
     /** {@code json} from just after {@code key} (diagnostic output). */

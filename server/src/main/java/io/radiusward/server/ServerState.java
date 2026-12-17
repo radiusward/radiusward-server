@@ -417,6 +417,12 @@ final class ServerState {
         writeCertificateExpiry(w, id);
         writeVirtualServers(w, id);
         writeRotations(w, id);
+        w.counter(
+                "radiusward_server_config_reloads_total",
+                "Reloads of the configuration (SIGHUP, POST /reload, the configuration database's changes): applied, or"
+                        + " refused and the running one kept");
+        w.sample(server.configReloads(true), "server", id, "result", "loaded");
+        w.sample(server.configReloads(false), "server", id, "result", "failed");
         if (radsecAgent != null) {
             radsecAgent.writeMetrics(w, id);
         }

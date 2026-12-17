@@ -10,6 +10,7 @@ import io.qameta.allure.Epic;
 import io.qameta.allure.Feature;
 import io.qameta.allure.Link;
 import io.radiusward.protocol.SessionStatus;
+import io.radiusward.testing.Await;
 import io.radiusward.tools.admin.AdminClient;
 import io.radiusward.tools.radclient.LoadGenerator;
 import java.io.PrintStream;
@@ -60,7 +61,11 @@ class LeaderFailoverIT extends E2eTestBase {
             }
         });
         runner.start();
-        Thread.sleep(10_000);
+        // 1000 Starts, then about 200 a second (sessions / interim): some 5 s in
+        Await.until(Duration.ofSeconds(30), "the load under way", () -> load.acknowledgedSoFar() >= 2_000);
+        assertThat(runner.isAlive())
+                .as("the fault comes under load, not after it")
+                .isTrue();
         String leader = cluster.awaitLeader();
         cluster.kill(leader);
         runner.join();

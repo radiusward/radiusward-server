@@ -254,7 +254,18 @@ class TacacsAuthorizationIT {
             });
             Files.writeString(rules, "eve color=red\n"); // broken: the rules in use stay
             Files.setLastModifiedTime(rules, FileTime.fromMillis(System.currentTimeMillis() + 10_000));
-            Thread.sleep(300);
+            Await.until(Duration.ofSeconds(10), "the broken file seen and refused", () -> {
+                try {
+                    client.authorize("eve", "service=shell", "cmd="); // a request makes the workers look again
+                } catch (java.io.IOException e) {
+                    return false;
+                }
+                return MetricsText.sum(
+                                radiusServer.metrics(),
+                                "radiusward_server_tacacs_rules_reloads_total",
+                                "result=\"failed\"")
+                        >= 1;
+            });
             assertThat(client.authorize("eve", "service=shell", "cmd=").passed())
                     .isTrue();
         }

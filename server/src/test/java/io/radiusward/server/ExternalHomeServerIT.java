@@ -12,6 +12,7 @@ import io.qameta.allure.Feature;
 import io.qameta.allure.Link;
 import io.radiusward.common.config.Config;
 import io.radiusward.radius.codec.RadiusCode;
+import io.radiusward.testing.Await;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -125,8 +126,13 @@ class ExternalHomeServerIT {
         byte[] wrong = nas.pap("alice@partner.example", "wrong", "aa-bb-cc-00-05-02");
         ProxyIT.assertForTheNas(nas.send(gw, wrong, Duration.ofSeconds(5)), wrong, RadiusCode.ACCESS_REJECT);
 
-        Thread.sleep(1500); // a Status-Server round
-        assertThat(Files.readString(serverDir.resolve("server.log"))).contains("Status-Server");
+        Await.until(Duration.ofSeconds(10), "a Status-Server round in the home server's log", () -> {
+            try {
+                return Files.readString(serverDir.resolve("server.log")).contains("Status-Server");
+            } catch (java.io.IOException e) {
+                return false;
+            }
+        });
         assertThat(radiusServer.metrics()).contains("radiusward_server_proxy_home_alive{server=\"1\",home=\"ext\"} 1");
     }
 

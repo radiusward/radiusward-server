@@ -103,8 +103,12 @@ class SessionIdentityIT {
             assertThat(paged).isSubsetOf("id-1", "id-2", "id-3", "warm-up");
 
             io.radiusward.cluster.node.ClusterNode leader = cluster.awaitLeader();
+            long snapshots = leader.stats().snapshots();
             assertThat(leader.requestSnapshot()).isTrue(); // the restarted member loads it, then replays the rest
-            Thread.sleep(500);
+            Await.until(
+                    Duration.ofSeconds(30),
+                    "the snapshot taken",
+                    () -> leader.stats().snapshots() > snapshots);
             int restarted = leader.config().nodeId() == 0 ? 1 : 0;
             cluster.stopNode(restarted);
             cluster.startNode(restarted);

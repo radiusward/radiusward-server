@@ -147,7 +147,17 @@ class ServerMainIT {
         // SIGHUP with a configuration that does not load: the running one stays
         Files.writeString(serverFile, "auth.totp.mode=carrier-pigeon\n", java.nio.file.StandardOpenOption.APPEND);
         raiseHangUp();
-        Thread.sleep(300);
+        Await.until(Duration.ofSeconds(10), "the broken configuration refused", () -> {
+            try {
+                return MetricsText.sum(
+                                get(base + "/metrics").body(),
+                                "radiusward_server_config_reloads_total",
+                                "result=\"failed\"")
+                        >= 1;
+            } catch (Exception e) {
+                return false;
+            }
+        });
         assertThat(accepts("changed", authPort, 40)).isTrue();
         assertThat(server.isAlive()).isTrue();
 

@@ -102,6 +102,10 @@ radiusward_server_virtual_server_connections_refused_total{server="1",virtual_se
 # HELP radiusward_server_virtual_server_unknown_nas_total Packets from addresses that are no NAS entry of the virtual server they reached
 # TYPE radiusward_server_virtual_server_unknown_nas_total counter
 radiusward_server_virtual_server_unknown_nas_total{server="1",virtual_server="default"}
+# HELP radiusward_server_config_reloads_total Reloads of the configuration (SIGHUP, POST /reload, the configuration database's changes): applied, or refused and the running one kept
+# TYPE radiusward_server_config_reloads_total counter
+radiusward_server_config_reloads_total{server="1",result="loaded"}
+radiusward_server_config_reloads_total{server="1",result="failed"}
 # HELP radiusward_server_radsec_total RadSec connections and packets by what happened to them
 # TYPE radiusward_server_radsec_total counter
 radiusward_server_radsec_total{server="1",result="connections_accepted"}

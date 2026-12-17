@@ -121,6 +121,24 @@ fixed sleep:
 `what` is what the failure says, so name what was awaited (the condition itself will do). Reading a socket until a
 deadline is I/O, not waiting, and stays where it is.
 
+**Wait for the evidence, not for time.** A fixed sleep before asserting that something did *not* happen passes on a
+slow runner before the server has even looked (a refused reload, a lookup not asked for, a home server not yet dead),
+and one before a fault can come after the load it should hit. Wait for what shows it was handled instead:
+
+- a counter: `radiusward_server_config_reloads_total`, `…_rules_reloads_total`, `…_tacacs_rules_reloads_total` and the
+  TLS reload counters say `failed` once a change was refused; `StoreSweep`'s `FAILED`; `AuthStats`' `RECEIVED`;
+  `MetricsText.sum` reads one from `/metrics`;
+- a state: `DynamicClients.idle()` (nothing queued or in hand), a snapshot counted (`stats().snapshots()`), an export
+  caught up (`PostgresExportIT.caughtUp`), a purge `boundedBy` the member that is away, a thread `WAITING`;
+- progress: `LoadGenerator.acknowledgedSoFar()` and `TacacsLoad.acknowledgedSoFar()`, then check the load still runs
+  before the fault;
+- what is checked only when traffic comes (the rules files, the TLS certificates) is driven by sending inside the wait;
+- time a component reads through a clock it is given (`DynamicClients`, `find(address, now)`) is moved, not waited for.
+
+A sleep stays where time itself is the subject: a lower bound longer than an interval by construction (5 ms over a
+1 ms check), the JDK's TLS session timeout, a scenario's own timing (a retransmission into the reject delay, an
+outage, a fault), and "still waiting after a while" checks that fail when the wait ends early.
+
 ## Docker and PostgreSQL in tests
 
 A test that needs Docker calls `DockerRequirement.check()` from `testing/test-support` first: it is skipped where

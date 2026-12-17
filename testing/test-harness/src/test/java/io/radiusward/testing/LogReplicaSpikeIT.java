@@ -55,9 +55,10 @@ class LogReplicaSpikeIT {
             LiveTail tail = new LiveTail(follower);
             Thread tailing = new Thread(tail, "live-tail");
             tailing.start();
-            CompletableFuture<LoadGenerator.Result> second =
-                    CompletableFuture.supplyAsync(() -> load(cluster, 4000, Duration.ofSeconds(10), 100_000));
-            Thread.sleep(4_000);
+            LoadGenerator generator = generator(cluster, 4000, Duration.ofSeconds(10), 100_000);
+            CompletableFuture<LoadGenerator.Result> second = CompletableFuture.supplyAsync(() -> run(generator));
+            Await.until(Duration.ofSeconds(30), "the load under way", () -> generator.acknowledgedSoFar() >= 8000);
+            assertThat(second).as("the fault comes under load, not after it").isNotDone();
             cluster.stopNode(killed);
             second.join();
             cluster.startNode(killed);
@@ -217,35 +218,41 @@ class LogReplicaSpikeIT {
         }
     }
 
-    private static LoadGenerator.Result load(LocalCluster cluster, int rate, Duration duration, int firstSession) {
+    /** The load, built but not running: a test reads its progress while it runs. */
+    private static LoadGenerator generator(LocalCluster cluster, int rate, Duration duration, int firstSession) {
+        return new LoadGenerator(
+                LoadGenerator.Settings.builder(
+                                List.of(
+                                        new InetSocketAddress(
+                                                "127.0.0.1",
+                                                cluster.radiusServer(0).radiusPort()),
+                                        new InetSocketAddress(
+                                                "127.0.0.1",
+                                                cluster.radiusServer(1).radiusPort())),
+                                FakeNas.SECRET)
+                        .nas(10)
+                        .sessions(rate)
+                        .rate(rate)
+                        .duration(duration)
+                        .interim(Duration.ofSeconds(1))
+                        .timeout(Duration.ofSeconds(3))
+                        .retries(4)
+                        .retryOtherServer(true)
+                        .stopAtEnd(true)
+                        .firstSession(firstSession)
+                        .build(),
+                new PrintStream(System.out));
+    }
+
+    private static LoadGenerator.Result run(LoadGenerator generator) {
         try {
-            return new LoadGenerator(
-                            LoadGenerator.Settings.builder(
-                                            List.of(
-                                                    new InetSocketAddress(
-                                                            "127.0.0.1",
-                                                            cluster.radiusServer(0)
-                                                                    .radiusPort()),
-                                                    new InetSocketAddress(
-                                                            "127.0.0.1",
-                                                            cluster.radiusServer(1)
-                                                                    .radiusPort())),
-                                            FakeNas.SECRET)
-                                    .nas(10)
-                                    .sessions(rate)
-                                    .rate(rate)
-                                    .duration(duration)
-                                    .interim(Duration.ofSeconds(1))
-                                    .timeout(Duration.ofSeconds(3))
-                                    .retries(4)
-                                    .retryOtherServer(true)
-                                    .stopAtEnd(true)
-                                    .firstSession(firstSession)
-                                    .build(),
-                            new PrintStream(System.out))
-                    .run();
+            return generator.run();
         } catch (java.io.IOException e) {
             throw new java.io.UncheckedIOException(e);
         }
+    }
+
+    private static LoadGenerator.Result load(LocalCluster cluster, int rate, Duration duration, int firstSession) {
+        return run(generator(cluster, rate, duration, firstSession));
     }
 }

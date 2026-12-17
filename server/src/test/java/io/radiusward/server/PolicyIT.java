@@ -153,7 +153,11 @@ class PolicyIT {
 
         Files.writeString(rules, "if NAS-Port-Type == {\n");
         Files.setLastModifiedTime(rules, FileTime.fromMillis(System.currentTimeMillis() + 20_000));
-        Thread.sleep(500);
+        Await.until(Duration.ofSeconds(10), "the broken file seen and refused", () -> {
+            pap("alice", "arctangent", WIRELESS, null); // a request makes the rules file look again
+            return MetricsText.sum(radiusServer.metrics(), "radiusward_server_rules_reloads_total", "result=\"failed\"")
+                    >= 1;
+        });
         assertThat(pap("alice", "arctangent", WIRELESS, null).string(FILTER_ID))
                 .as("a broken file keeps the rules before it")
                 .hasValue("changed");

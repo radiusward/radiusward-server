@@ -83,7 +83,11 @@ class LogPurgeIT {
             snapshot(cluster, 3);
             load(cluster, 400_000);
             snapshot(cluster, 4);
-            Thread.sleep(3_000); // purge ticks while the follower is away
+            ClusterNode running = cluster.awaitLeader();
+            Await.until( // a purge while the follower is away, held back by its position: the others keep its log
+                    Duration.ofSeconds(30),
+                    "a purge bounded by the member that is away",
+                    () -> running.stateJson().contains("\"boundedBy\":\"slowest member\""));
             cluster.startNode(follower);
             cluster.awaitConverged();
             assertThat(cluster.node(follower).stats().applied())

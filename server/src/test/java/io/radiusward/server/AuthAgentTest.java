@@ -11,6 +11,7 @@ import io.radiusward.radius.codec.AccessRequests;
 import io.radiusward.radius.codec.RadiusAuthenticator;
 import io.radiusward.radius.codec.RadiusCode;
 import io.radiusward.radius.codec.RadiusPacket;
+import io.radiusward.testing.Await;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
@@ -128,6 +129,18 @@ class AuthAgentTest {
         work();
     }
 
+    /** Runs the agent alone (no worker) until it has received {@code total} datagrams since start. */
+    void agentReceives(long total) {
+        Await.until(Duration.ofSeconds(5), total + " datagrams received", () -> {
+            try {
+                agent.doWork();
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+            return stats.get(AuthStats.Counter.RECEIVED) >= total;
+        });
+    }
+
     /** Lets the agent receive, the worker decide and the agent reply. */
     void work() throws Exception {
         for (int i = 0; i < 20; i++) {
@@ -213,11 +226,9 @@ class AuthAgentTest {
         start();
         byte[] request = accessRequest(7, "arctangent", true, false);
         client.write(ByteBuffer.wrap(request));
-        Thread.sleep(5);
-        agent.doWork(); // queued for the worker, not decided yet
+        agentReceives(1); // queued for the worker, not decided yet
         client.write(ByteBuffer.wrap(request));
-        Thread.sleep(5);
-        agent.doWork();
+        agentReceives(2);
         assertThat(stats.get(AuthStats.Counter.RETRANSMIT_IN_FLIGHT)).isEqualTo(1);
         work();
         byte[] first = receive();
@@ -258,8 +269,7 @@ class AuthAgentTest {
         for (int i = 1; i <= 3; i++) {
             client.write(ByteBuffer.wrap(accessRequest(i, "arctangent", true, false)));
         }
-        Thread.sleep(5);
-        agent.doWork(); // no worker runs: two slots taken, the third request has none
+        agentReceives(3); // no worker runs: two slots taken, the third request has none
         assertThat(stats.get(AuthStats.Counter.BUSY)).isEqualTo(1);
         work();
         assertThat(stats.get(AuthStats.Counter.ACCEPTED)).isEqualTo(2);

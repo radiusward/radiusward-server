@@ -18,8 +18,8 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 
 /**
- * The configuration database down (ADR 0074, V6a): a virtual server written through the API, a catch-all on port 1814
- * of both RADIUS servers, keeps answering its NAS while PostgreSQL is stopped; {@code /state} says the database cannot
+ * The configuration database down (ADR 0074, V6a): a virtual server written through the API, a catch-all on ports 1814
+ * (accounting) and 1815 (authentication, on in the shipped configuration) of both RADIUS servers, keeps answering its NAS while PostgreSQL is stopped; {@code /state} says the database cannot
  * be read and the API refuses writes with 503, never a half-applied change. Once PostgreSQL is back, the servers read it
  * again and a deletion through the API reaches both.
  */
@@ -55,7 +55,8 @@ class ConfigDatabaseOutageIT {
                     "POST",
                     "/virtual-servers",
                     AUTH,
-                    "{\"name\":\"harbour\",\"settings\":{\"accounting.port\":\"1814\",\"catch-all.address\":\""
+                    "{\"name\":\"harbour\",\"settings\":{\"accounting.port\":\"1814\",\"auth.port\":\"1815\","
+                            + "\"catch-all.address\":\""
                             + ContainerCluster.TOOLS_IP + "/32\"}}");
             assertThat(created).as("created through server-a's API").startsWith("HTTP/1.1 201");
             Matcher secret = SECRET.matcher(created);
@@ -86,12 +87,13 @@ class ConfigDatabaseOutageIT {
                             .isTrue();
                     assertThat(state(cluster, m)).contains("\"harbour\":{\"source\":\"database\"");
                 }
-                assertThat(cluster.http(
-                                a,
-                                "POST",
-                                "/virtual-servers",
-                                AUTH,
-                                "{\"name\":\"marina\",\"settings\":{\"accounting.port\":\"1815\"}}"))
+                assertThat(
+                                cluster.http(
+                                        a,
+                                        "POST",
+                                        "/virtual-servers",
+                                        AUTH,
+                                        "{\"name\":\"marina\",\"settings\":{\"accounting.port\":\"1816\",\"auth.port\":\"1817\"}}"))
                         .as("a write cannot be stored")
                         .startsWith("HTTP/1.1 503");
             });
