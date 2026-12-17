@@ -1,0 +1,13 @@
+# Copyright 2026 The radiusward Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Docker Hub images the tests use, copied by the test-images workflow into the public package
+# ghcr.io/radiusward/radiusward-test-images as mirror-<image> (every platform), so CI pulls them inside GitHub's network
+# instead of from Docker Hub, which rate-limits and sometimes cannot be reached. CI pulls each before its tests
+# (scripts/test-images.sh mirror-pull) and tags it with the name below, which the tests use as they are; an image not
+# mirrored yet (a new one in a pull request) comes from Docker Hub as before. Keep in step with the tests:
+# TestImageMirrorTest checks PostgreSQL's image and Testcontainers' own (ryuk, which follows the library's version).
+postgres:17-alpine
+apache/kafka:4.4.0
+testcontainers/ryuk:0.14.0
+prom/prometheus:v3.16.0
