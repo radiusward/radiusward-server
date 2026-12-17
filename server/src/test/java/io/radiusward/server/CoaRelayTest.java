@@ -82,8 +82,6 @@ class CoaRelayTest {
                 sender,
                 HandlerFixture.DICTIONARY,
                 new RadsecLink(new NasClient[0]),
-                Map.of(),
-                Map.of(),
                 null);
         Map<String, String> settings = new HashMap<>(Map.of(
                 "proxy.enabled", "true",

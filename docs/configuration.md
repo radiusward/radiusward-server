@@ -230,10 +230,14 @@ nas.harbour-aps.virtual-server = harbour-guests
     with the reason and tried again in its place on the next reload, and the old one keeps listening; moving back to
     a port still draining listens there again.
 
-  Still with a restart only: `default`'s ports, pools and certificates;
-  removing a NAS
-  entry reached over RadSec, DTLS, TCP or TACACS+ or moving it to another virtual server (its connections are bound
-  to it); giving an existing virtual server authentication settings of its own or taking them away; a new virtual
+  NAS entries reached over RadSec, DTLS and plain TCP come, go and change with a reload too: a new one is found by
+  its next connection; one removed, moved to another virtual server or matched differently (its addresses or its
+  client certificate's `identity`) has its open connections and DTLS associations closed, so its device connects again
+  and is bound anew; one whose secret alone changed keeps them. Between restarts, up to 65,535 indexes may be given
+  across the three transports (an entry on two has two), removed ones included.
+
+  Still with a restart only: `default`'s ports, pools and certificates; removing a NAS entry reached over TACACS+ or
+  moving it to another virtual server (its connections are bound to it); giving an existing virtual server authentication settings of its own or taking them away; a new virtual
   server with proxy settings of its own; and API tokens (a reload that tries any but the last is refused and changes
   nothing). A removed virtual server's number is not given to another until a restart; after 255 added since start a
   reload asks for one. Its own stores close 30 s after it is removed, so requests already with the workers finish.

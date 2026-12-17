@@ -47,8 +47,13 @@ final class RadsecLink {
 
     private static final int RING_CAPACITY = 1 << 20;
 
-    /** The NAS entries allowed over RadSec, with their RadSec secret; a request carries its index. */
-    final NasClient[] clients;
+    /**
+     * The NAS entries allowed over RadSec, DTLS and TCP by index, with that transport's secret; a request carries its
+     * index. {@code null} at an index a reload removed. Replaced with {@link #entries} by a reload (ADR 0074, S4).
+     */
+    volatile NasClient[] clients;
+
+    private volatile StreamClients entries;
 
     final RingBuffer toAuth = ring();
     final RingBuffer fromAuth = ring();
@@ -59,8 +64,26 @@ final class RadsecLink {
     /** Their ACKs and NAKs: NAS index (4), packet. */
     final RingBuffer fromNas = ring();
 
+    RadsecLink(StreamClients entries) {
+        this.entries = entries;
+        this.clients = entries.clients;
+    }
+
+    /** For tests: these entries by index, no transport naming them. */
     RadsecLink(NasClient[] clients) {
+        this.entries = StreamClients.NONE;
         this.clients = clients;
+    }
+
+    /** The stream entries in use: each transport's by name, those found by certificate alone. */
+    StreamClients entries() {
+        return entries;
+    }
+
+    /** A reload's stream entries (S4), after the NAS registry: indexes kept, new ones after them. */
+    void entries(StreamClients next) {
+        this.clients = next.clients; // first: a request carrying a new index finds its entry
+        this.entries = next;
     }
 
     /**

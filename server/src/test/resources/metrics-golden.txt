@@ -129,6 +129,7 @@ radiusward_server_radsec_total{server="1",result="not_associated"}
 radiusward_server_radsec_total{server="1",result="restarted"}
 radiusward_server_radsec_total{server="1",result="handshake_pool_full"}
 radiusward_server_radsec_total{server="1",result="paused"}
+radiusward_server_radsec_total{server="1",result="closed_by_reload"}
 # HELP radiusward_server_radsec_connections Open RadSec connections
 # TYPE radiusward_server_radsec_connections gauge
 radiusward_server_radsec_connections{server="1"}
@@ -155,6 +156,7 @@ radiusward_server_tcp_total{server="1",result="not_associated"}
 radiusward_server_tcp_total{server="1",result="restarted"}
 radiusward_server_tcp_total{server="1",result="handshake_pool_full"}
 radiusward_server_tcp_total{server="1",result="paused"}
+radiusward_server_tcp_total{server="1",result="closed_by_reload"}
 # HELP radiusward_server_dtls_total DTLS associations and packets by what happened to them
 # TYPE radiusward_server_dtls_total counter
 radiusward_server_dtls_total{server="1",result="connections_accepted"}
@@ -178,6 +180,7 @@ radiusward_server_dtls_total{server="1",result="not_associated"}
 radiusward_server_dtls_total{server="1",result="restarted"}
 radiusward_server_dtls_total{server="1",result="handshake_pool_full"}
 radiusward_server_dtls_total{server="1",result="paused"}
+radiusward_server_dtls_total{server="1",result="closed_by_reload"}
 # HELP radiusward_server_dtls_associations Open DTLS associations
 # TYPE radiusward_server_dtls_associations gauge
 radiusward_server_dtls_associations{server="1"}

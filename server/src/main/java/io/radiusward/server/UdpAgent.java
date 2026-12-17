@@ -234,8 +234,12 @@ final class UdpAgent implements Agent {
 
     /** An Accounting-Request from a RadSec connection (ADR 0034): copied in and handled like a datagram. */
     private void onRadsec(int msgTypeId, DirectBuffer buffer, int index, int length) {
+        NasClient nas = radsec.clients[buffer.getInt(index + 8)];
+        if (nas == null) {
+            return; // its entry was removed by a reload while the request waited: its connection is closing (S4)
+        }
         int packetLength = socket.copyRadsec(buffer, index, length);
-        onPacket(null, radsec.clients[buffer.getInt(index + 8)], buffer.getLong(index), packetLength);
+        onPacket(null, nas, buffer.getLong(index), packetLength);
     }
 
     /**

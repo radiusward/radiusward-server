@@ -71,7 +71,9 @@ final class RadsecAgent implements Agent {
         /** A handshake dropped because every handshake thread was busy and their queue full. */
         HANDSHAKE_POOL_FULL,
         /** A RADIUS server agent was full: the connection stopped reading until it had room again (TCP held the NAS). */
-        PAUSED
+        PAUSED,
+        /** Closed because a reload removed its NAS entry, moved it to another virtual server or changed its match (S4). */
+        CLOSED_BY_RELOAD
     }
 
     private final RadsecConfig config;
@@ -81,11 +83,8 @@ final class RadsecAgent implements Agent {
 
     private final NasRegistry registry;
     private final RadsecLink link;
-    private final Map<String, Integer> clientIndex;
-    private final Map<String, Integer> tcpIndex;
     private final boolean auth;
     private final UdpAgent.NanoClock clock;
-    private final PeerSlots.CertificateOnly certificateOnly;
     private final PeerSlots<StreamConnection> connections;
     private final EnumCounters<Counter> counts = new EnumCounters<>(Counter.class);
     private final EnumCounters<Counter> tcpCounts = new EnumCounters<>(Counter.class);
@@ -111,29 +110,12 @@ final class RadsecAgent implements Agent {
     private long nextHousekeeping;
 
     /**
-     * @param clientIndex the index in {@link RadsecLink#clients} of each NAS entry allowed over RadSec, by name
-     * @param dtlsIndex the same for the NAS entries allowed over DTLS
+     * @param link the deciding agents' rings and the stream entries ({@link RadsecLink#entries}), which a reload
+     *     replaces
      * @param auth whether Access-Requests are answered (otherwise only accounting)
      */
-    RadsecAgent(
-            RadsecConfig config,
-            NasRegistry registry,
-            RadsecLink link,
-            Map<String, Integer> clientIndex,
-            Map<String, Integer> dtlsIndex,
-            Map<String, Integer> tcpIndex,
-            boolean auth,
-            UdpAgent.NanoClock clock) {
-        this(
-                config,
-                registry,
-                link,
-                clientIndex,
-                dtlsIndex,
-                tcpIndex,
-                auth,
-                clock,
-                VirtualServers.only("0.0.0.0", 0, -1));
+    RadsecAgent(RadsecConfig config, NasRegistry registry, RadsecLink link, boolean auth, UdpAgent.NanoClock clock) {
+        this(config, registry, link, auth, clock, VirtualServers.only("0.0.0.0", 0, -1));
     }
 
     /**
@@ -144,9 +126,6 @@ final class RadsecAgent implements Agent {
             RadsecConfig config,
             NasRegistry registry,
             RadsecLink link,
-            Map<String, Integer> clientIndex,
-            Map<String, Integer> dtlsIndex,
-            Map<String, Integer> tcpIndex,
             boolean auth,
             UdpAgent.NanoClock clock,
             VirtualServers servers) {
@@ -155,12 +134,10 @@ final class RadsecAgent implements Agent {
         this.ownTls = VirtualServerTls.of(servers, VirtualServers.RADSEC_TLS); // their own needs radsec.enabled too
         this.registry = registry;
         this.link = link;
-        this.clientIndex = Map.copyOf(clientIndex);
-        this.tcpIndex = Map.copyOf(tcpIndex);
         this.auth = auth;
         this.clock = clock;
-        this.certificateOnly = PeerSlots.certificateOnly(registry, config.clients());
-        var connectedNas = new java.util.concurrent.atomic.AtomicIntegerArray(Math.max(1, link.clients.length));
+        // by NAS index, as many as a reload may ever give (S4)
+        var connectedNas = new java.util.concurrent.atomic.AtomicIntegerArray(StreamClients.MAX);
         this.connections = new PeerSlots<>( // one table for every pool, which a reload resizes (ADR 0074, S2)
                 ConnectionPool.TABLE,
                 PeerSlots.sizes(config.connections(), servers, ConnectionPool.STREAMS),
@@ -173,7 +150,7 @@ final class RadsecAgent implements Agent {
                         config,
                         registry,
                         peers,
-                        dtlsIndex,
+                        link,
                         connectedNas,
                         connections.capacity(),
                         tasks,
@@ -317,6 +294,52 @@ final class RadsecAgent implements Agent {
         return own != null ? own : config.credentials();
     }
 
+    /** The stream entries in use, as a reload builds the next from. */
+    StreamClients entries() {
+        return link.entries();
+    }
+
+    /** The next stream entries from a reloaded configuration, on the transports this server runs (S4). */
+    StreamClients nextEntries(io.radiusward.common.config.Config raw, NasRegistry fresh) {
+        return StreamClients.of(
+                fresh,
+                config.tcp() ? RadsecConfig.clients(raw, "radsec", RadsecConfig.DEFAULT_SECRET) : Map.of(),
+                config.dtls().enabled()
+                        ? RadsecConfig.clients(raw, "dtls", RadsecConfig.DEFAULT_DTLS_SECRET)
+                        : Map.of(),
+                config.plain().enabled() ? raw.namesWhere("nas", "tcp") : java.util.Set.of(),
+                link.entries());
+    }
+
+    /**
+     * Publishes a reload's stream entries (S4), after the NAS registry; the connections and associations of entries
+     * removed, moved or matched differently close when the agent next works.
+     */
+    void entries(StreamClients next) {
+        java.util.Set<Integer> closing = next.closing(link.entries());
+        link.entries(next);
+        if (!closing.isEmpty()) {
+            entryCloses.add(closing);
+        }
+    }
+
+    private final java.util.concurrent.ConcurrentLinkedQueue<java.util.Set<Integer>> entryCloses =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+    /** Closes what entries a reload removed, moved or rebound had open, on the agent's thread. */
+    private void closeEntries(java.util.Set<Integer> indexes) {
+        for (int i = 0; i < connections.capacity(); i++) {
+            StreamConnection c = connections.get(i);
+            if (c != null && c.nas >= 0 && indexes.contains(c.nas)) {
+                c.counters.increment(Counter.CLOSED_BY_RELOAD);
+                close(c);
+            }
+        }
+        if (dtls != null) {
+            dtls.closeEntries(indexes);
+        }
+    }
+
     /** The certificates of virtual servers with their own, as a reload builds the next from. */
     VirtualServerTls ownTls() {
         return ownTls;
@@ -382,6 +405,10 @@ final class RadsecAgent implements Agent {
         }
         work += link.fromAccounting.read(replyHandler, 64);
         work += link.toNas.read(coaHandler, 64);
+        for (java.util.Set<Integer> closing = entryCloses.poll(); closing != null; closing = entryCloses.poll()) {
+            closeEntries(closing); // S4: entries a reload removed, moved or rebound
+            work++;
+        }
         if (listeners.changing()) { // a reload's ports, or a moved-away port closed (V5)
             listeners.change(selector, kinds, this::openListener, this::closeAccepted);
             work++;
@@ -548,7 +575,7 @@ final class RadsecAgent implements Agent {
         while ((channel = ((ServerSocketChannel) listener.channel()).accept()) != null) {
             InetSocketAddress remote = (InetSocketAddress) channel.getRemoteAddress();
             NasClient nas = registry.lookup(listener.virtualServer(), remote.getAddress()); // its listener's only
-            Integer nasIndex = nas == null ? null : tcpIndex.get(nas.name());
+            Integer nasIndex = nas == null ? null : link.entries().tcp().get(nas.name()); // as reloaded (S4)
             int index = nasIndex == null ? -1 : connections.free(listener.virtualServer()); // its own pool
             if (nasIndex == null || index < 0) {
                 tcpCounts.increment(nasIndex == null ? Counter.NAS_REFUSED : Counter.CONNECTIONS_REFUSED);
@@ -580,13 +607,14 @@ final class RadsecAgent implements Agent {
 
     /** The handshake is done: the connection belongs to the NAS entry of its address, if that allows RadSec. */
     private void established(StreamConnection c) throws IOException {
+        StreamClients entries = link.entries(); // one table for the whole decision, as a reload may replace it
         c.nas = peers.nasOf(
                 c.virtualServer,
                 c.engine,
                 c.remote,
-                config.clients(),
-                clientIndex,
-                certificateOnly.of(c.virtualServer),
+                entries.radsecClients(),
+                entries.radsec(),
+                entries.radsecByCertificate().of(c.virtualServer),
                 "RadSec",
                 counts);
         connections.established(c.nas);

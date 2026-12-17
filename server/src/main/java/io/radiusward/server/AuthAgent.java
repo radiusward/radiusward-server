@@ -333,8 +333,12 @@ final class AuthAgent implements Agent, Proxy.Replies {
 
     /** A request from a RadSec connection: copied into the receive buffer and decided like a datagram. */
     private void onRadsec(int msgTypeId, DirectBuffer buffer, int index, int length) {
+        NasClient nas = radsec.clients[buffer.getInt(index + 8)];
+        if (nas == null) {
+            return; // its entry was removed by a reload while the request waited: its connection is closing (S4)
+        }
         int packetLength = socket.copyRadsec(buffer, index, length);
-        onPacket(null, radsec.clients[buffer.getInt(index + 8)], buffer.getLong(index), packetLength);
+        onPacket(null, nas, buffer.getLong(index), packetLength);
     }
 
     /** A TACACS+ login as an Access-Request (ADR 0070): decided like one from RadSec, answered on its route. */

@@ -172,9 +172,15 @@ entries to bind).
   going on. The commit gives them to the agents before the listeners change; each new connection or association reads
   them once, so open ones keep their engine and session. Without its own any more, a virtual server's listeners
   present `default`'s again. A TACACS+ listener over TLS needs a certificate, its own or `default`'s.
-- **S4, stream NAS entries**: an append-only table with an index per entry name kept for its life; a changed entry
-  updated in place, a removed one's connections closed and its index not reused, one moved to another virtual server
-  closed so it binds again.
+- **S4, stream NAS entries**, in two: **S4a** RadSec, DTLS and plain TCP; **S4b** TACACS+ devices (next), whose
+  index the authorization workers and TACACS+ accounting also use. S4a: `StreamClients`, one immutable table of the
+  entries by index, each transport's by name, those found by certificate alone, which a reload builds in its plan
+  and publishes after the NAS registry. An entry keeps its index on a transport for the life of the process; a new
+  one gets the next never given, a removed one's is not given again (up to 65,535 since start, then a restart), so a
+  request or reply under way never reaches another entry; a request whose entry was removed while it waited is
+  dropped. A changed secret applies in place; an entry removed, moved to another virtual server or matched
+  differently (addresses, client certificate identity) has its connections and associations closed by the agent,
+  counted as `closed_by_reload`, so its device connects again and is bound anew.
 
 ## Consequences
 - Each virtual server needs its ports opened: a firewall rule and, on Kubernetes, the Service's ports (the chart's

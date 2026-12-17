@@ -86,8 +86,6 @@ class CoaServiceTest {
                 sender,
                 HandlerFixture.DICTIONARY,
                 new RadsecLink(new NasClient[0]),
-                Map.of(),
-                Map.of(),
                 null);
     }
 

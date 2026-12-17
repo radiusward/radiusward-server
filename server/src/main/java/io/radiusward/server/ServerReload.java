@@ -82,9 +82,9 @@ final class ServerReload {
             for (Map.Entry<String, Integer> e : new TreeMap<>(streamEntries).entrySet()) {
                 NasClient now = byName.get(e.getKey());
                 if (now == null || fresh.virtualServerOf(now) != e.getValue()) {
-                    throw new ConfigException("nas." + e.getKey() + ": an entry reached over RadSec, DTLS, TCP or"
-                            + " TACACS+ is removed or moved to another virtual server with a restart only, as its"
-                            + " connections are bound to it; nothing was reloaded");
+                    throw new ConfigException("nas." + e.getKey() + ": an entry reached over TACACS+ is removed or"
+                            + " moved to another virtual server with a restart only, as its connections are bound to"
+                            + " it; nothing was reloaded");
                 }
             }
         }
@@ -145,6 +145,7 @@ final class ServerReload {
         private final List<AccessHandler> retired = new ArrayList<>();
         private TacacsRulesFile tacacsRules;
         private TacacsRules nextTacacs;
+        private StreamClients nextEntries; // S4: the NAS entries reached over RadSec, DTLS and TCP
         private VirtualServerTls nextRadsecTls; // S3: certificates of virtual servers with their own
         private VirtualServerTls nextTacacsTls;
 
@@ -198,6 +199,9 @@ final class ServerReload {
             if (handlers != null) {
                 buildHandlers();
             }
+            if (radsecAgent != null) { // S4: indexes kept, new entries after them
+                nextEntries = radsecAgent.nextEntries(raw, fresh);
+            }
             if (radsecAgent != null) { // a certificate that does not load fails the reload before anything changed
                 nextRadsecTls = VirtualServerTls.of(next, VirtualServers.RADSEC_TLS, radsecAgent.ownTls());
             }
@@ -249,6 +253,9 @@ final class ServerReload {
                 handlers.replace(nextHandlers);
             }
             registry.replace(fresh);
+            if (radsecAgent != null) { // after the registry: an index's entry and its address lookup agree
+                radsecAgent.entries(nextEntries);
+            }
             if (authAgent != null) {
                 authAgent.rejectDelay(delay);
                 for (int i = 1; i < delays.length; i++) {
