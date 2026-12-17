@@ -47,7 +47,13 @@ public final class ServerStats {
         RESPONSES_SENT,
         SEND_FAILED,
         CLUSTER_CONNECTS,
-        CLUSTER_DISCONNECTS
+        CLUSTER_DISCONNECTS,
+        /**
+         * the session dropped and connected again because commands waited for {@code server.cluster.answer.timeout}
+         * without a word from the cluster: it had closed the session without telling (a leader restarted as the same
+         * member)
+         */
+        CLUSTER_UNANSWERED
     }
 
     private final EnumCounters<Counter> counters = new EnumCounters<>(Counter.class);

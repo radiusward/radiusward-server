@@ -29,6 +29,10 @@ import org.apache.logging.log4j.Logger;
  * <p>Connects asynchronously and reconnects after a lost session. Commands offered to a leader that died
  * before committing are not resent: the pending request times out and the NAS retransmission is submitted
  * again, which the cluster's dedup makes safe.
+ *
+ * <p>Every command it sends is answered. When commands wait longer than the answer timeout without a word from the
+ * cluster — no reply, no new leader — the session is dropped and connected again: the cluster closed it without
+ * telling, as a leader restarted as the same member does, and Aeron's client would notice only after about 30 s.
  */
 final class ClusterClientAgent implements Agent, EgressListener {
 
@@ -57,6 +61,13 @@ final class ClusterClientAgent implements Agent, EgressListener {
     private long lastSendNs;
     private long nextConnectNs;
     private long now;
+    /** When the oldest command not followed by a word from the cluster was offered; 0 when none waits. */
+    private long unansweredSinceNs;
+
+    private final long answerTimeoutNs;
+
+    /** {@code server.cluster.answer.timeout}'s default: above a failover, a heartbeat timeout and an election. */
+    static final java.time.Duration ANSWER_TIMEOUT = java.time.Duration.ofSeconds(5);
 
     ClusterClientAgent(AeronCluster.Context template, RingBuffer toCluster, RingBuffer fromCluster, ServerStats stats) {
         this(template, toCluster, fromCluster, stats, null);
@@ -69,6 +80,18 @@ final class ClusterClientAgent implements Agent, EgressListener {
             RingBuffer fromCluster,
             ServerStats stats,
             ClusterReservations reservations) {
+        this(template, toCluster, fromCluster, stats, reservations, ANSWER_TIMEOUT);
+    }
+
+    /** @param answerTimeout how long commands may wait without a word from the cluster before it connects again */
+    ClusterClientAgent(
+            AeronCluster.Context template,
+            RingBuffer toCluster,
+            RingBuffer fromCluster,
+            ServerStats stats,
+            ClusterReservations reservations,
+            java.time.Duration answerTimeout) {
+        this.answerTimeoutNs = answerTimeout.toNanos();
         this.template = template.egressListener(this);
         this.toCluster = toCluster;
         this.fromCluster = fromCluster;
@@ -82,8 +105,16 @@ final class ClusterClientAgent implements Agent, EgressListener {
         if (cluster == null) {
             return connect();
         }
+        if (unansweredSinceNs != 0 && now - unansweredSinceNs > answerTimeoutNs) {
+            LOG.warn(
+                    "no answer from the cluster for {} ms while commands wait; connecting again",
+                    (now - unansweredSinceNs) / 1_000_000);
+            stats.increment(Counter.CLUSTER_UNANSWERED);
+            CloseHelper.quietClose(cluster); // the next duty cycle finds it closed and connects again
+        }
         if (cluster.isClosed()) {
             LOG.warn("cluster session lost; reconnecting");
+            unansweredSinceNs = 0;
             stats.increment(Counter.CLUSTER_DISCONNECTS);
             stats.connected(false);
             CloseHelper.quietClose(cluster);
@@ -150,6 +181,9 @@ final class ClusterClientAgent implements Agent, EgressListener {
             claim.buffer().putBytes(claim.offset() + AeronCluster.SESSION_HEADER_LENGTH, buffer, index, length);
             claim.commit();
             lastSendNs = now;
+            if (unansweredSinceNs == 0) {
+                unansweredSinceNs = now;
+            }
             stats.increment(Counter.OFFERED);
             return ControlledMessageHandler.Action.COMMIT;
         }
@@ -160,6 +194,7 @@ final class ClusterClientAgent implements Agent, EgressListener {
     @Override
     public void onMessage(
             long clusterSessionId, long timestamp, DirectBuffer buffer, int offset, int length, Header header) {
+        unansweredSinceNs = 0; // a word from the cluster: the session lives
         headerDecoder.wrap(buffer, offset);
         if (headerDecoder.schemaId() != MessageHeaderDecoder.SCHEMA_ID) {
             return;
@@ -210,6 +245,7 @@ final class ClusterClientAgent implements Agent, EgressListener {
 
     @Override
     public void onNewLeader(long clusterSessionId, long leadershipTermId, int leaderMemberId, String ingressEndpoints) {
+        unansweredSinceNs = 0;
         LOG.info("new cluster leader {} (term {}); resubmitting pending requests", leaderMemberId, leadershipTermId);
         notifyNewLeader();
     }
