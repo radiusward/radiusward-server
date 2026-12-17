@@ -142,7 +142,7 @@ are, at the price of a server's connections, and open files, being the sum of al
   its other TLS settings are its own at the built-in defaults, so no tenant trusts another's CA by accident. Each
   listener builds its engines from its virtual server's credentials; TLS sessions and tickets stay within them.
   Considered: inheriting `default`'s settings a virtual server leaves out, simpler to write but a shared CA by
-  default. The files reload on their own; the settings change with a restart, as the listeners. Certificate expiry
+  default. The files reload on their own; the settings changed with a restart, as the listeners, until S3 below. Certificate expiry
   and the reload counters report them by `use` (`radsec:<name>`, `tacacs:<name>`), `default`'s gaining
   `use="radsec"` and `use="tacacs"`.
 
@@ -167,8 +167,11 @@ entries to bind).
   together fit the table, checked at start and on every reload, so each stays guaranteed; RadSec's and DTLS's, unbounded
   before, are now held to it too. A pool made smaller than its open peers keeps them and refuses new ones until they
   fall below it. `default`'s pools stay restart-only, as its ports.
-- **S3, certificates**: built in the reload's plan, a reload that cannot load them failing whole; open connections
-  keep their session.
+- **S3, certificates**: a virtual server's own certificates are built in the reload's plan, so one that does not load
+  fails the reload before anything changed; one whose settings did not change is kept as loaded, its reload counters
+  going on. The commit gives them to the agents before the listeners change; each new connection or association reads
+  them once, so open ones keep their engine and session. Without its own any more, a virtual server's listeners
+  present `default`'s again. A TACACS+ listener over TLS needs a certificate, its own or `default`'s.
 - **S4, stream NAS entries**: an append-only table with an index per entry name kept for its life; a changed entry
   updated in place, a removed one's connections closed and its index not reused, one moved to another virtual server
   closed so it binds again.

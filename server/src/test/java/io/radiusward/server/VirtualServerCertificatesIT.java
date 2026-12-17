@@ -8,6 +8,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.qameta.allure.Epic;
 import io.qameta.allure.Feature;
+import io.radiusward.client.RadiusClient;
+import io.radiusward.client.Response;
 import io.radiusward.common.config.Config;
 import io.radiusward.radius.codec.RadiusCode;
 import io.radiusward.testing.TestPki;
@@ -37,11 +39,14 @@ class VirtualServerCertificatesIT {
     static TestPki operator;
     /** harbour's own CA and certificate, unrelated to default's. */
     static TestPki harbour;
+    /** harbour's renewed certificate, of a CA of its own again. */
+    static TestPki renewal;
 
     @BeforeAll
     static void certificates() throws Exception {
         operator = new TestPki(dir, "radsec");
         harbour = new TestPki(dir, "harbour");
+        renewal = new TestPki(dir, "renewal");
     }
 
     /** harbour's own TLS settings for {@code family} ({@code radsec.}, {@code tacacs.tls.}). */
@@ -137,11 +142,68 @@ class VirtualServerCertificatesIT {
                     .contains("radiusward_server_radsec_tls_reloads_total{server=\"1\",use=\"radsec:harbour\","
                             + "result=\"loaded\"} 0");
 
-            Map<String, String> renamed = new HashMap<>(settings);
-            renamed.put("virtual-server.harbour.radsec.ca", operator.caPem.toString());
-            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(renamed))))
-                    .hasMessageContaining(
-                            "the certificates of its RadSec, TCP, DTLS and TACACS+ listeners change with a restart");
+            // S3: a reload gives harbour a new certificate and CA; open connections keep their session
+            TlsCredentials before = radius.radsecAgent().credentialsOf(harbourIndex(radius));
+            radius.reload(Config.of(settings));
+            assertThat(radius.radsecAgent().credentialsOf(harbourIndex(radius)))
+                    .as("settings unchanged: the same credentials, as loaded")
+                    .isSameAs(before);
+            try (RadiusClient open = RadiusClient.radsec(
+                            new java.net.InetSocketAddress("127.0.0.1", harbourRadsec),
+                            TestPki.clientContext(harbour.client("venue-1"), harbour.ca, "TLSv1.3"))
+                    .timeout(Duration.ofMillis(1_500))
+                    .retries(0)) {
+                assertThat(open.pap("nemo", "arctangent").map(Response::code)).contains(RadiusCode.ACCESS_ACCEPT);
+
+                Map<String, String> renewed = new HashMap<>(settings);
+                renewed.put("virtual-server.harbour.radsec.certificate", renewal.serverPem.toString());
+                renewed.put("virtual-server.harbour.radsec.key", renewal.serverKey.toString());
+                renewed.put("virtual-server.harbour.radsec.ca", renewal.caPem.toString());
+                radius.reload(Config.of(renewed));
+
+                assertThat(radsec(harbourRadsec, renewal.client("venue-1"), renewal))
+                        .as("a new connection: the new certificate and CA")
+                        .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+                assertThat(radsec(harbourRadsec, harbour.client("venue-1"), harbour))
+                        .as("the old CA's devices are no longer trusted, nor the old certificate presented")
+                        .isEqualTo(-1);
+                assertThat(open.pap("nemo", "arctangent").map(Response::code))
+                        .as("the connection open before keeps its session (a new one would not trust the renewal)")
+                        .contains(RadiusCode.ACCESS_ACCEPT);
+                assertThat(radsec(radius.radsecPort(), operator.client("nas-1"), operator))
+                        .as("default's unchanged")
+                        .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+
+                // a certificate that does not load fails the whole reload: nothing changes
+                Map<String, String> broken = new HashMap<>(renewed);
+                broken.put(
+                        "virtual-server.harbour.radsec.key",
+                        dir.resolve("missing.key").toString());
+                broken.put("nas.local.secret", "a-reload-that-must-not-apply");
+                assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(broken))))
+                        .isNotNull();
+                assertThat(radsec(harbourRadsec, renewal.client("venue-1"), renewal))
+                        .as("the renewal still in use")
+                        .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+                assertThat(radius.registry().clients().stream()
+                                .filter(c -> c.name().equals("local"))
+                                .findFirst()
+                                .orElseThrow()
+                                .secret())
+                        .as("nor anything else of that reload")
+                        .isEqualTo(AuthAgentTest.SECRET);
+
+                // without its own certificate any more: default's
+                Map<String, String> plain = new HashMap<>(renewed);
+                plain.keySet()
+                        .removeIf(k -> k.startsWith("virtual-server.harbour.radsec.")
+                                && !k.equals("virtual-server.harbour.radsec.port"));
+                radius.reload(Config.of(plain));
+                assertThat(radsec(harbourRadsec, operator.client("venue-1"), operator))
+                        .as("default's certificate and CA on harbour's port")
+                        .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+                assertThat(radius.metrics()).doesNotContain("use=\"radsec:harbour\"");
+            }
         }
     }
 
@@ -186,6 +248,19 @@ class VirtualServerCertificatesIT {
                             "radiusward_tls_certificate_expiry_timestamp_seconds{server=\"1\",use=\"tacacs:harbour\"}")
                     .contains("radiusward_server_tacacs_tls_reloads_total{server=\"1\",use=\"tacacs:harbour\","
                             + "result=\"failed\"} 0");
+
+            // S3: renewed by a reload
+            Map<String, String> renewed = new HashMap<>(settings);
+            renewed.put("virtual-server.harbour.tacacs.tls.certificate", renewal.serverPem.toString());
+            renewed.put("virtual-server.harbour.tacacs.tls.key", renewal.serverKey.toString());
+            renewed.put("virtual-server.harbour.tacacs.tls.ca", renewal.caPem.toString());
+            radius.reload(Config.of(renewed));
+            assertThat(tacacs(harbourTls, renewal.client("venue-1"), renewal))
+                    .as("the renewed certificate and CA")
+                    .isTrue();
+            assertThat(tacacs(harbourTls, harbour.client("venue-1"), harbour))
+                    .as("not the old ones")
+                    .isFalse();
         }
     }
 
@@ -214,5 +289,9 @@ class VirtualServerCertificatesIT {
         } catch (Exception e) {
             return false; // the handshake failed, or the connection was closed after it
         }
+    }
+
+    private static int harbourIndex(RadiusServer radius) {
+        return radius.virtualServers().named("harbour").index();
     }
 }

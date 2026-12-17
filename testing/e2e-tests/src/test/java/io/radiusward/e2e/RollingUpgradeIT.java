@@ -70,6 +70,10 @@ class RollingUpgradeIT extends E2eTestBase {
 
         // a rollback of one member to the old release after activation: it must stop, not diverge
         cluster.stop("node-2");
+        // the other two lead first: the old release then joins as a follower, replays the log and stops. Started
+        // while they still wait for node-2 (it may have led), it could win their election instead and stop only as
+        // a leader, a different case (see the test reports' logs if this ever fails again)
+        cluster.awaitLeader();
         cluster.nodeConfig("node-2", "");
         cluster.start("node-2");
         Await.until(

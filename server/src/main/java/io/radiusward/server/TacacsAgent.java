@@ -134,7 +134,7 @@ final class TacacsAgent implements Agent {
 
     private final VirtualServers virtualServers;
     /** The certificates of virtual servers with their own (ADR 0074). */
-    private final VirtualServerTls ownTls;
+    private volatile VirtualServerTls ownTls; // replaced by a reload (S3)
 
     private Selector selector;
     private volatile boolean bound;
@@ -271,7 +271,7 @@ final class TacacsAgent implements Agent {
             for (VirtualServers.VirtualServer v : virtualServers.all()) {
                 String prefix = "virtual-server." + v.name() + ".";
                 if (v.index() > 0 && v.tacacsTlsPort() >= 0) {
-                    if (config.credentials() == null) {
+                    if (credentialsOf(v.index()) == null) { // neither its own certificate nor default's
                         throw new IllegalStateException(prefix + "tacacs.tls.port: no NAS entry uses TACACS+ over TLS"
                                 + " (nas.<name>.tacacs = true), so there is no server certificate to offer");
                     }
@@ -551,9 +551,9 @@ final class TacacsAgent implements Agent {
     /** A listener a reload adds, bound by the listeners; over TLS only with a certificate to offer. */
     private java.nio.channels.NetworkChannel openListener(VirtualServers.VirtualServer v, Listeners.Listener l)
             throws IOException {
-        if (l.kind() == PortKind.TACACS_TLS && config.credentials() == null) {
-            throw new IOException("no NAS entry uses TACACS+ over TLS (nas.<name>.tacacs = true), so there is no"
-                    + " server certificate to offer");
+        if (l.kind() == PortKind.TACACS_TLS && credentialsOf(v.index()) == null) {
+            throw new IOException("no certificate to offer: neither its own (virtual-server.<name>.tacacs.tls.*) nor"
+                    + " default's, which a NAS entry over TACACS+ over TLS brings (nas.<name>.tacacs = true)");
         }
         return null;
     }
@@ -598,6 +598,16 @@ final class TacacsAgent implements Agent {
     private static void reloads(PrometheusWriter w, String radiusServer, String use, TlsCredentials c) {
         w.sample(c.reloads(), "server", radiusServer, "use", use, "result", "loaded");
         w.sample(c.reloadFailures(), "server", radiusServer, "use", use, "result", "failed");
+    }
+
+    /** The certificates of virtual servers with their own, as a reload builds the next from. */
+    VirtualServerTls ownTls() {
+        return ownTls;
+    }
+
+    /** A reload's certificates of virtual servers with their own (S3); new connections take them. */
+    void ownTls(VirtualServerTls next) {
+        this.ownTls = next;
     }
 
     /** The virtual servers with TACACS+ certificates of their own, by name. */
