@@ -13,7 +13,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.TreeSet;
 import org.agrona.CloseHelper;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -76,20 +75,6 @@ final class ServerReload {
         VirtualServers.VirtualServer first = current.get(0);
         // ADR 0074, V5a: virtual servers come and go and move their ports with a reload; default's ports do not
         VirtualServers next = VirtualServers.from(raw, first.host(), first.accountingPort(), first.authPort(), current);
-        java.util.Set<String> names = new TreeSet<>();
-        current.all().forEach(v -> names.add(v.name()));
-        next.all().forEach(v -> names.add(v.name()));
-        for (String name : names) { // V5: stream ports move like UDP ones; their pools and certificates do not yet
-            VirtualServers.VirtualServer was = current.named(name);
-            VirtualServers.VirtualServer now = next.named(name);
-            if (was != null && now == null) {
-                continue; // removed: its listeners close with their connections
-            }
-            if (!tls(was).equals(tls(now))) { // S2: pools resize and come with a reload
-                throw new ConfigException("virtual-server." + name + ": the certificates of its RadSec, TCP, DTLS and"
-                        + " TACACS+ listeners change with a restart; nothing was reloaded");
-            }
-        }
         if (!streamEntries.isEmpty()) { // their open connections would be decided by another virtual server
             NasRegistry fresh = NasRegistry.configured(raw, current);
             Map<String, NasClient> byName = new HashMap<>();
@@ -120,11 +105,6 @@ final class ServerReload {
             }
         }
         return next;
-    }
-
-    /** A virtual server's own TLS settings, the same for one without them and one that is not there. */
-    private static Map<String, String> tls(VirtualServers.VirtualServer v) {
-        return v == null ? Map.of() : v.tls();
     }
 
     /**
@@ -165,6 +145,8 @@ final class ServerReload {
         private final List<AccessHandler> retired = new ArrayList<>();
         private TacacsRulesFile tacacsRules;
         private TacacsRules nextTacacs;
+        private VirtualServerTls nextRadsecTls; // S3: certificates of virtual servers with their own
+        private VirtualServerTls nextTacacsTls;
 
         private Plan(Config raw, VirtualServers current, VirtualServers next) {
             this.raw = raw;
@@ -215,6 +197,12 @@ final class ServerReload {
             }
             if (handlers != null) {
                 buildHandlers();
+            }
+            if (radsecAgent != null) { // a certificate that does not load fails the reload before anything changed
+                nextRadsecTls = VirtualServerTls.of(next, VirtualServers.RADSEC_TLS, radsecAgent.ownTls());
+            }
+            if (tacacsAgent != null) {
+                nextTacacsTls = VirtualServerTls.of(next, VirtualServers.TACACS_TLS, tacacsAgent.ownTls());
             }
         }
 
@@ -287,10 +275,12 @@ final class ServerReload {
             if (authAgent != null) {
                 authAgent.virtualServersChanged(next);
             }
-            if (radsecAgent != null) { // V5: RadSec, TCP and DTLS listeners the same way
+            if (radsecAgent != null) { // V5: RadSec, TCP and DTLS listeners the same way, certificates first (S3)
+                radsecAgent.ownTls(nextRadsecTls);
                 radsecAgent.virtualServersChanged(next);
             }
             if (tacacsAgent != null) {
+                tacacsAgent.ownTls(nextTacacsTls);
                 tacacsAgent.virtualServersChanged(next);
             }
             retire(retired, retireGrace);

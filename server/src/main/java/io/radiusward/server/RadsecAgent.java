@@ -100,7 +100,7 @@ final class RadsecAgent implements Agent {
 
     private final VirtualServers virtualServers;
     /** The certificates of virtual servers with their own, for RadSec and DTLS (ADR 0074). */
-    private final VirtualServerTls ownTls;
+    private volatile VirtualServerTls ownTls; // replaced by a reload (S3); read once per accepted connection
 
     private final RadsecPeers peers;
     private final DtlsServer dtls; // null without DTLS
@@ -317,6 +317,19 @@ final class RadsecAgent implements Agent {
         return own != null ? own : config.credentials();
     }
 
+    /** The certificates of virtual servers with their own, as a reload builds the next from. */
+    VirtualServerTls ownTls() {
+        return ownTls;
+    }
+
+    /**
+     * A reload's certificates of virtual servers with their own (S3), before its listeners change: new connections
+     * and associations take them, open ones keep their sessions.
+     */
+    void ownTls(VirtualServerTls next) {
+        this.ownTls = next;
+    }
+
     /** The virtual servers with RadSec and DTLS certificates of their own, by name. */
     Map<String, TlsCredentials> ownCredentials() {
         return ownTls.byName();
@@ -500,10 +513,13 @@ final class RadsecAgent implements Agent {
             channel.setOption(StandardSocketOptions.TCP_NODELAY, true);
             channel.setOption(StandardSocketOptions.SO_KEEPALIVE, true);
             int vs = listener.virtualServer();
-            SSLEngine engine = credentialsOf(vs).current().createSSLEngine(); // its listener's certificate (ADR 0074)
+            VirtualServerTls tls = ownTls; // one set for the engine, as a reload may replace it meanwhile
+            TlsCredentials own = tls.credentials(vs);
+            SSLEngine engine =
+                    (own != null ? own : config.credentials()).current().createSSLEngine(); // ADR 0074
             engine.setUseClientMode(false);
             engine.setNeedClientAuth(true);
-            List<String> versions = ownTls.versions(vs);
+            List<String> versions = tls.versions(vs);
             engine.setEnabledProtocols((versions == null ? config.versions() : versions).toArray(String[]::new));
             StreamConnection c = new StreamConnection(
                     index,
