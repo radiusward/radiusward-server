@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  Copyright 2026 The radiusward Authors
+  SPDX-License-Identifier: Apache-2.0
+
+  TEST ONLY: TacacsAccounting as schema version 10 had it, before virtualServer was appended (version 11, ADR 0074).
+  The decoder generated from it is what an exporter of that release reads with: a record written by a later RADIUS
+  server must read the same to it. Copied unchanged from the version 10 schema; never edit it.
+-->
+<sbe:messageSchema xmlns:sbe="http://fixprotocol.io/2016/sbe"
+                   package="io.radiusward.protocol.v10test"
+                   id="7101"
+                   version="10"
+                   semanticVersion="6.0"
+                   description="radiusward cluster protocol, TacacsAccounting of version 10"
+                   byteOrder="littleEndian">
+    <types>
+        <composite name="messageHeader" description="Message identifiers and length of message root">
+            <type name="blockLength" primitiveType="uint16"/>
+            <type name="templateId" primitiveType="uint16"/>
+            <type name="schemaId" primitiveType="uint16"/>
+            <type name="version" primitiveType="uint16"/>
+        </composite>
+        <composite name="varDataEncoding">
+            <type name="length" primitiveType="uint32" maxValue="65535"/>
+            <type name="varData" primitiveType="uint8" length="0"/>
+        </composite>
+    </types>
+    <sbe:message name="TacacsAccounting" id="32" sinceVersion="9"
+                 description="A TACACS+ accounting record (RFC 8907 §7); answered after the commit, kept as an event">
+        <field name="correlationId" id="1" type="int64"/>
+        <field name="serverId" id="2" type="int32"/>
+        <field name="deviceId" id="3" type="int32" description="the device's NAS entry id"/>
+        <field name="recordKeyHi" id="4" type="int64"
+               description="hash of the device, the record type and the whole record: equal for a retransmission"/>
+        <field name="recordKeyLo" id="5" type="int64"/>
+        <field name="flags" id="6" type="uint8" description="START 0x02, STOP 0x04, WATCHDOG 0x08 (RFC 8907 §7.1)"/>
+        <field name="authenMethod" id="7" type="uint8"/>
+        <field name="privilegeLevel" id="8" type="uint8"/>
+        <field name="authenType" id="9" type="uint8"/>
+        <field name="authenService" id="10" type="uint8"/>
+        <data name="user" id="11" type="varDataEncoding"/>
+        <data name="port" id="12" type="varDataEncoding"/>
+        <data name="remoteAddress" id="13" type="varDataEncoding"/>
+        <data name="arguments" id="14" type="varDataEncoding"
+              description="the record's arguments as sent: each a length byte, then name=value or name*value"/>
+    </sbe:message>
+</sbe:messageSchema>

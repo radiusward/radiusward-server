@@ -362,22 +362,52 @@ class TacacsAccountingTest {
             local.send(local.acctRequest(0x62, 0, "task_id=2"));
             Await.until(TIMEOUT, "default's record for the cluster", () -> commandsSeen() == 2);
             assertThat(seen).as("the virtual server each command names").containsExactly("harbour", "");
+            assertThat(readByVersion10)
+                    .as("an exporter of schema version 10 reads both records' fields as the current one does")
+                    .containsExactly(true, true);
         }
     }
 
     private final List<String> seen = new ArrayList<>();
+    private final List<Boolean> readByVersion10 = new ArrayList<>();
 
     /** Takes the commands written for the cluster off the ring, keeping the virtual server each names; how many. */
     private int commandsSeen() {
         MessageHeaderDecoder header = new MessageHeaderDecoder();
         TacacsAccountingDecoder command = new TacacsAccountingDecoder();
+        io.radiusward.protocol.v10test.MessageHeaderDecoder oldHeader =
+                new io.radiusward.protocol.v10test.MessageHeaderDecoder();
+        io.radiusward.protocol.v10test.TacacsAccountingDecoder old =
+                new io.radiusward.protocol.v10test.TacacsAccountingDecoder();
         cluster.toCluster.read((type, buffer, index, length) -> {
             command.wrapAndApplyHeader(buffer, index, header);
-            command.skipUser(); // the variable fields in their order, up to the last
-            command.skipPort();
-            command.skipRemoteAddress();
-            command.skipArguments();
+            byte[] user = new byte[command.userLength()]; // the variable fields in their order, up to the last
+            command.getUser(user, 0, user.length);
+            byte[] port = new byte[command.portLength()];
+            command.getPort(port, 0, port.length);
+            byte[] remote = new byte[command.remoteAddressLength()];
+            command.getRemoteAddress(remote, 0, remote.length);
+            byte[] arguments = new byte[command.argumentsLength()];
+            command.getArguments(arguments, 0, arguments.length);
             seen.add(command.virtualServer());
+
+            // rollout (ADR 0074): what an exporter of the release before reads of the same bytes
+            old.wrapAndApplyHeader(buffer, index, oldHeader.wrap(buffer, index));
+            byte[] oldUser = new byte[old.userLength()];
+            old.getUser(oldUser, 0, oldUser.length);
+            byte[] oldPort = new byte[old.portLength()];
+            old.getPort(oldPort, 0, oldPort.length);
+            byte[] oldRemote = new byte[old.remoteAddressLength()];
+            old.getRemoteAddress(oldRemote, 0, oldRemote.length);
+            byte[] oldArguments = new byte[old.argumentsLength()];
+            old.getArguments(oldArguments, 0, oldArguments.length);
+            readByVersion10.add(old.recordKeyHi() == command.recordKeyHi()
+                    && old.recordKeyLo() == command.recordKeyLo()
+                    && arguments.length > 0
+                    && java.util.Arrays.equals(oldUser, user)
+                    && java.util.Arrays.equals(oldPort, port)
+                    && java.util.Arrays.equals(oldRemote, remote)
+                    && java.util.Arrays.equals(oldArguments, arguments));
         });
         return seen.size();
     }

@@ -133,6 +133,10 @@ are, at the price of a server's connections, and open files, being the sum of al
   on, so no state version is needed. The record key stays the device's hash: a device belongs to one virtual server.
   `TacacsRecord.virtualServer`, PostgreSQL's `tacacs_accounting.virtual_server` (migration V7, `default` for older
   rows) and `"virtual_server"` in the JSON, left out for `default`.
+  Rollout in any order: a cluster member of version 10 reads only the fixed record key, and an exporter of
+  version 10 reads every field it knows unchanged and never reaches the appended one (`ProtocolRoundTripTest` and
+  the server's `TacacsAccountingTest` read real records with the version 10 decoder, kept as a test schema); its
+  records then name no virtual server until it is upgraded.
 - **Certificates per virtual server** for RadSec and DTLS (`virtual-server.<name>.radsec.*`) and TACACS+ over TLS
   (`.tacacs.tls.*`). A virtual server with a certificate sets its key and CA too and takes nothing from `default`'s:
   its other TLS settings are its own at the built-in defaults, so no tenant trusts another's CA by accident. Each

@@ -134,6 +134,56 @@ class ProtocolRoundTripTest {
         assertThat(v10.virtualServer()).as("read as default's").isEmpty();
     }
 
+    /**
+     * Rollout (ADR 0074): an exporter of schema version 10 reads a record a later RADIUS server wrote, the virtual
+     * server appended after its last field, as it read records before: every field it knows the same, the trailing
+     * one unseen. The cluster reads only the fixed record key, so a member of version 10 is unaffected too.
+     */
+    @Test
+    void anExporterOfVersion10ReadsARecordWithAVirtualServer() {
+        byte[] arguments = {9, 't', 'a', 's', 'k', '_', 'i', 'd', '=', '1'};
+        TacacsAccountingEncoder encoder = new TacacsAccountingEncoder();
+        encoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
+                .correlationId(3L)
+                .serverId(1)
+                .deviceId(7)
+                .recordKeyHi(11L)
+                .recordKeyLo(12L)
+                .flags((short) 0x02)
+                .authenMethod((short) 6)
+                .privilegeLevel((short) 15)
+                .authenType((short) 1)
+                .authenService((short) 1);
+        encoder.putUser(new byte[] {'e', 'v', 'e'}, 0, 3);
+        encoder.putPort(new byte[] {'t', 't', 'y', '1'}, 0, 4);
+        encoder.putRemoteAddress(new byte[] {'1', '0', '.', '0', '.', '0', '.', '9'}, 0, 8);
+        encoder.putArguments(arguments, 0, arguments.length);
+        encoder.virtualServer("harbour");
+
+        io.radiusward.protocol.v10test.MessageHeaderDecoder oldHeader =
+                new io.radiusward.protocol.v10test.MessageHeaderDecoder().wrap(buffer, 0);
+        assertThat(oldHeader.version()).isEqualTo(11);
+        io.radiusward.protocol.v10test.TacacsAccountingDecoder old =
+                new io.radiusward.protocol.v10test.TacacsAccountingDecoder().wrapAndApplyHeader(buffer, 0, oldHeader);
+        assertThat(old.recordKeyHi()).isEqualTo(11L);
+        assertThat(old.recordKeyLo()).isEqualTo(12L);
+        assertThat(old.privilegeLevel()).isEqualTo((short) 15);
+        assertThat(old.authenService()).isEqualTo((short) 1);
+        byte[] user = new byte[old.userLength()];
+        old.getUser(user, 0, user.length);
+        byte[] port = new byte[old.portLength()];
+        old.getPort(port, 0, port.length);
+        byte[] remote = new byte[old.remoteAddressLength()];
+        old.getRemoteAddress(remote, 0, remote.length);
+        byte[] args = new byte[old.argumentsLength()];
+        old.getArguments(args, 0, args.length); // the exporter's reads, in its order (BatchBuilder)
+        assertThat(new String(user, java.nio.charset.StandardCharsets.US_ASCII)).isEqualTo("eve");
+        assertThat(new String(port, java.nio.charset.StandardCharsets.US_ASCII)).isEqualTo("tty1");
+        assertThat(new String(remote, java.nio.charset.StandardCharsets.US_ASCII))
+                .isEqualTo("10.0.0.9");
+        assertThat(args).isEqualTo(arguments);
+    }
+
     private static void skipToVirtualServer(TacacsAccountingDecoder d) {
         d.skipUser();
         d.skipPort();
