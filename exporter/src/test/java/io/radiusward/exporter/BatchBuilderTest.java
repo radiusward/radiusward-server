@@ -91,6 +91,12 @@ class BatchBuilderTest {
 
     /** A TACACS+ accounting record (ADR 0070), as the RADIUS server writes it into the log. */
     private void tacacs(StateMachineReplica replica, long key, int flags, long now, String... args) {
+        tacacsOf(replica, "", key, flags, now, args);
+    }
+
+    /** A record a device of {@code virtualServer} sent ({@code ""}: default's). */
+    private void tacacsOf(
+            StateMachineReplica replica, String virtualServer, long key, int flags, long now, String... args) {
         io.radiusward.protocol.TacacsAccountingEncoder e = new io.radiusward.protocol.TacacsAccountingEncoder()
                 .wrapAndApplyHeader(buffer, 0, new MessageHeaderEncoder())
                 .correlationId(key)
@@ -116,6 +122,7 @@ class BatchBuilderTest {
         }
         byte[] bytes = raw.toByteArray();
         e.putArguments(bytes, 0, bytes.length);
+        e.virtualServer(virtualServer);
         position += 128;
         replica.onSessionMessage(position, now, buffer, 0, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
     }
@@ -152,6 +159,22 @@ class BatchBuilderTest {
             assertThat(batch.lastEventTime()).isEqualTo(3_000);
             assertThat(builder.rows()).isZero();
         }
+    }
+
+    /** ADR 0074: a record names the virtual server whose listener its device reached; default's says so too. */
+    @Test
+    void aTacacsRecordCarriesItsVirtualServer() {
+        BatchBuilder builder = new BatchBuilder("pg", true);
+        StateMachineReplica replica = replica(builder, 0);
+        for (int m = 0; m < 3; m++) {
+            replica.machine().reportMemberVersion(m, 10, 3, false);
+        }
+        tacacsOf(replica, "harbour", 1, io.radiusward.export.TacacsRecord.START, 1_000, "task_id=7");
+        tacacs(replica, 2, io.radiusward.export.TacacsRecord.START, 2_000, "task_id=8");
+        Batch batch = builder.take(1);
+        assertThat(batch.tacacs())
+                .extracting(io.radiusward.export.TacacsRecord::virtualServer)
+                .containsExactly("harbour", "default");
     }
 
     @Test

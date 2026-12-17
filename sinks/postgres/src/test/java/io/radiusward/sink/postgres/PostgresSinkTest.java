@@ -218,6 +218,35 @@ class PostgresSinkTest extends AccountingSinkContract {
         assertThat(value("SELECT log_position || ' ' || device_id || ' ' || privilege_level FROM tacacs_accounting"))
                 .as("the first one kept")
                 .isEqualTo("100 1001 15");
+        assertThat(value("SELECT virtual_server FROM tacacs_accounting"))
+                .as("a record from before virtual servers named theirs")
+                .isEqualTo("default");
+    }
+
+    /** ADR 0074: the virtual server whose listener the device reached, kept with its record. */
+    @Test
+    void aTacacsRecordKeepsItsVirtualServer() throws Exception {
+        io.radiusward.export.TacacsRecord r = tacacs(9, 100, T, "task_id=9");
+        io.radiusward.export.TacacsRecord harbour = new io.radiusward.export.TacacsRecord(
+                r.eventId(),
+                r.logPosition(),
+                r.commitTime(),
+                r.deviceId(),
+                r.serverId(),
+                r.flags(),
+                r.user(),
+                r.port(),
+                r.remoteAddress(),
+                r.privilegeLevel(),
+                r.authenMethod(),
+                r.authenType(),
+                r.authenService(),
+                r.arguments(),
+                "harbour");
+        try (PostgresSink sink = open(Map.of("mode", "sessions"))) {
+            sink.write(new Batch("pg", 1, 0, 100, T, List.of(), List.of(), List.of(harbour)));
+        }
+        assertThat(value("SELECT virtual_server FROM tacacs_accounting")).isEqualTo("harbour");
     }
 
     @Test

@@ -81,13 +81,14 @@ final class ServerReload {
             VirtualServers.VirtualServer now = next.named(name);
             if (!peerPorts(was).equals(peerPorts(now))
                     || !pools(was).equals(pools(now))
+                    || !tls(was).equals(tls(now))
                     || (was != null
                             && now != null
                             && was.streams()
                             && !was.host().equals(now.host()))) {
-                throw new ConfigException("virtual-server." + name + ": RadSec, TCP, DTLS and TACACS+ ports and their"
-                        + " connection pools change with a restart, as the NAS entries using them do; nothing was"
-                        + " reloaded");
+                throw new ConfigException("virtual-server." + name + ": RadSec, TCP, DTLS and TACACS+ ports, their"
+                        + " connection pools and certificates change with a restart, as the NAS entries using them"
+                        + " do; nothing was reloaded");
             }
         }
         if (!streamEntries.isEmpty()) { // their open connections would be decided by another virtual server
@@ -125,6 +126,11 @@ final class ServerReload {
     /** A virtual server's RadSec, TCP and DTLS ports, the same for one without them and one that is not there. */
     private static Map<PortKind, Integer> peerPorts(VirtualServers.VirtualServer v) {
         return v == null || v.index() == 0 ? Map.of() : v.peerPorts(); // default's are the transports' own
+    }
+
+    /** A virtual server's own TLS settings, the same for one without them and one that is not there. */
+    private static Map<String, String> tls(VirtualServers.VirtualServer v) {
+        return v == null ? Map.of() : v.tls();
     }
 
     /** A virtual server's connection pool sizes, the same for one without them and one that is not there. */

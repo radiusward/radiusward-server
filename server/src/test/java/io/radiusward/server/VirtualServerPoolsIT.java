@@ -184,7 +184,7 @@ class VirtualServerPoolsIT {
             Map<String, String> resized = new HashMap<>(settings);
             resized.put("virtual-server.harbour.radsec.connections", "8");
             assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(resized))))
-                    .hasMessageContaining("ports and their connection pools change with a restart");
+                    .hasMessageContaining("ports, their connection pools and certificates change with a restart");
         }
     }
 

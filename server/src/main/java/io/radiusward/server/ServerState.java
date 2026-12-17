@@ -476,9 +476,11 @@ final class ServerState {
         }
         if (radsecAgent != null && radsecAgent.credentials() != null) {
             credentials.put("radsec", radsecAgent.credentials());
+            radsecAgent.ownCredentials().forEach((name, c) -> credentials.put("radsec:" + name, c)); // ADR 0074
         }
         if (tacacsAgent != null && tacacsAgent.credentials() != null) {
             credentials.put("tacacs", tacacsAgent.credentials());
+            tacacsAgent.ownCredentials().forEach((name, c) -> credentials.put("tacacs:" + name, c));
         }
         if (credentials.isEmpty()) {
             return;

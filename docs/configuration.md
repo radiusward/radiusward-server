@@ -124,6 +124,8 @@ answers it, with its own NAS entries ([ADR 0074](adr/0074-virtual-servers.md)). 
 | `virtual-server.<name>.dtls.port` | — | its RADIUS over DTLS port (UDP); needs `radsec.dtls.enabled`, whose certificate and trusted CAs (`radsec.*`) it uses; changes with a restart |
 | `virtual-server.<name>.tacacs.tls.port`, `.tacacs.plain.port` | — | its TACACS+ ports over TLS and plain ([tacacs.md](tacacs.md)); need `tacacs.enabled`, TLS also `tacacs.tls.*`, whose certificate and CA it uses; change with a restart |
 | `virtual-server.<name>.tcp.auth.port`, `.tcp.accounting.port` | — | its plain RADIUS over TCP ports, both or neither; need `radius.tcp.enabled`; change with a restart |
+| `virtual-server.<name>.radsec.certificate`, `.radsec.key`, `.radsec.ca` | `default`'s | a certificate of its own for its RadSec and DTLS listeners, its key and the CAs its devices' certificates must chain to: all three or none. With them it presents only its certificate, trusts only its CA, and its other TLS settings (`.radsec.revocation`, `.crl`, `.ocsp.url`, `.ocsp.timeout`, `.revocation.soft.fail`, `.reload`, `.session.timeout`, `.versions`) are its own too, at the built-in defaults when unset, never `default`'s; any of these without `.radsec.certificate` is refused. Needs `radsec.port` or `dtls.port`; the files reload as `default`'s, the settings change with a restart |
+| `virtual-server.<name>.tacacs.tls.certificate`, `.tacacs.tls.key`, `.tacacs.tls.ca` | `default`'s | the same for its TACACS+ listener over TLS, with `.tacacs.tls.revocation`, … as `tacacs.tls.*` (TLS 1.3 only); needs `tacacs.tls.port` |
 | `virtual-server.<name>.radsec.connections` | `256` | its own pool of RadSec and plain TCP connections, which they share as `default`'s share `radsec.connections`; with a RadSec or TCP port only; changes with a restart |
 | `virtual-server.<name>.dtls.associations` | `256` | its own pool of DTLS associations; with `dtls.port` only; changes with a restart |
 | `virtual-server.<name>.tacacs.connections` | `256` | its own pool of TACACS+ connections; with a TACACS+ port only; `tacacs.connections` and every virtual server's together at most 65,535; changes with a restart |
@@ -240,7 +242,8 @@ nas.harbour-aps.virtual-server = harbour-guests
   (`radiusward_server_virtual_server_requests_total{virtual_server, socket}`,
   `radiusward_server_virtual_server_unknown_nas_total{virtual_server}`, its connection pools below) and `GET /virtual-servers` with
   `config.api.token` (the same, a draining or failed port as a further entry with its `state`, each one's NAS
-  entries by name, its stores in order and the realms it proxies; never a secret).
+  entries by name, its stores in order and the realms it proxies, and for each TLS listener `certificate`: `own` or
+  `default`; never a secret).
 - **On Kubernetes** the chart's `server.virtualServers[]` writes these keys and adds the ports to the Services, the
   pods and the network policy, and `server.exposed.ports` from the same list
   ([kubernetes.md](operations/kubernetes.md)).

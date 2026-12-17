@@ -10,7 +10,7 @@
 <sbe:messageSchema xmlns:sbe="http://fixprotocol.io/2016/sbe"
                    package="io.radiusward.protocol"
                    id="7101"
-                   version="10"
+                   version="11"
                    semanticVersion="6.0"
                    description="radiusward cluster protocol"
                    byteOrder="littleEndian">
@@ -184,6 +184,8 @@
         <data name="remoteAddress" id="13" type="varDataEncoding"/>
         <data name="arguments" id="14" type="varDataEncoding"
               description="the record's arguments as sent: each a length byte, then name=value or name*value"/>
+        <data name="virtualServer" id="15" type="varStringEncoding" sinceVersion="11"
+              description="the virtual server whose listener the device reached (ADR 0074); empty for default"/>
     </sbe:message>
     <sbe:message name="TacacsAccountingResult" id="33" sinceVersion="9">
         <field name="correlationId" id="1" type="int64"/>

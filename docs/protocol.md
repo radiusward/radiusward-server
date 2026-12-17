@@ -2,7 +2,7 @@
 
 SBE messages between RADIUS servers, the cluster and tools, plus the snapshot format. Schema:
 [`protocol/src/main/resources/sbe/radiusward-schema.xml`](../protocol/src/main/resources/sbe/radiusward-schema.xml)
-(schema id 7101, version 9, little endian); Java codecs are generated at build time into
+(schema id 7101, version 11, little endian); Java codecs are generated at build time into
 `io.radiusward.protocol`.
 
 ## Messages
@@ -69,7 +69,9 @@ compute keys the dedup state has never seen.
 
 - `TacacsAccounting` (`correlationId`, `serverId`, `deviceId`, `recordKeyHi`/`recordKeyLo`, `flags` START 0x02 \|
   STOP 0x04 \| WATCHDOG 0x08, `authenMethod`, `privilegeLevel`, `authenType`, `authenService`, then `user`, `port`,
-  `remoteAddress` and `arguments`, each argument a length byte then `name=value` or `name*value`) →
+  `remoteAddress` and `arguments`, each argument a length byte then `name=value` or `name*value`; from schema
+  version 11 `virtualServer`, the virtual server whose listener the device reached, empty for `default`, which the
+  cluster keeps for the export and never decides on) →
   `TacacsAccountingResult` (`correlationId`, `outcome` `APPLIED` \| `DUPLICATE` \| `UNSUPPORTED` \| `EXPORT_LAG`,
   `eventId`), sent
   after the commit (state version 10). The record key is the RADIUS server's hash of the device, the record type and

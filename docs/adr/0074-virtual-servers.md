@@ -127,6 +127,25 @@ Considered: caps on one shared pool, which protect `default` only while the caps
 reserved slots, which sit idle. Pools of their own isolate every virtual server from every other however many there
 are, at the price of a server's connections, and open files, being the sum of all pools.
 
+## TACACS+ records and certificates (2026-12-17)
+- **TACACS+ accounting names its virtual server**, as RADIUS events do since V4b: `TacacsAccounting` appends
+  `virtualServer` (schema version 11, empty for `default`), which the cluster keeps for the export and never decides
+  on, so no state version is needed. The record key stays the device's hash: a device belongs to one virtual server.
+  `TacacsRecord.virtualServer`, PostgreSQL's `tacacs_accounting.virtual_server` (migration V7, `default` for older
+  rows) and `"virtual_server"` in the JSON, left out for `default`.
+  Rollout in any order: a cluster member of version 10 reads only the fixed record key, and an exporter of
+  version 10 reads every field it knows unchanged and never reaches the appended one (`ProtocolRoundTripTest` and
+  the server's `TacacsAccountingTest` read real records with the version 10 decoder, kept as a test schema); its
+  records then name no virtual server until it is upgraded.
+- **Certificates per virtual server** for RadSec and DTLS (`virtual-server.<name>.radsec.*`) and TACACS+ over TLS
+  (`.tacacs.tls.*`). A virtual server with a certificate sets its key and CA too and takes nothing from `default`'s:
+  its other TLS settings are its own at the built-in defaults, so no tenant trusts another's CA by accident. Each
+  listener builds its engines from its virtual server's credentials; TLS sessions and tickets stay within them.
+  Considered: inheriting `default`'s settings a virtual server leaves out, simpler to write but a shared CA by
+  default. The files reload on their own; the settings change with a restart, as the listeners. Certificate expiry
+  and the reload counters report them by `use` (`radsec:<name>`, `tacacs:<name>`), `default`'s gaining
+  `use="radsec"` and `use="tacacs"`.
+
 ## Consequences
 - Each virtual server needs its ports opened: a firewall rule and, on Kubernetes, the Service's ports (the chart's
   values list them). More sockets per server; a few per virtual server.

@@ -58,4 +58,44 @@ class TacacsRecordTest {
         assertThat(new Batch("s", 1, 0, 64, 0, List.of(), List.of(), null).tacacs())
                 .isEmpty();
     }
+
+    @Test
+    void theJsonNamesAVirtualServerOtherThanDefault() {
+        TacacsRecord harbour = new TacacsRecord(
+                new java.util.UUID(1, 2),
+                64,
+                0,
+                1001,
+                1,
+                TacacsRecord.START,
+                "eve",
+                "",
+                "",
+                15,
+                6,
+                1,
+                1,
+                List.of("task_id=1"),
+                "harbour");
+        assertThat(ExportJson.tacacs(harbour)).contains("\"server_id\":1,\"virtual_server\":\"harbour\",");
+        TacacsRecord before = new TacacsRecord(
+                new java.util.UUID(1, 3),
+                64,
+                0,
+                1001,
+                1,
+                TacacsRecord.START,
+                "eve",
+                "",
+                "",
+                15,
+                6,
+                1,
+                1,
+                List.of("task_id=1"));
+        assertThat(before.virtualServer())
+                .as("from before virtual servers named theirs")
+                .isEqualTo("default");
+        assertThat(ExportJson.tacacs(before)).doesNotContain("virtual_server");
+    }
 }

@@ -73,14 +73,16 @@ final class TacacsDispatcher {
             TacacsClusterLink cluster,
             int serverId,
             String[] names,
-            int[] deviceIds) {
+            int[] deviceIds,
+            UnsafeBuffer[] virtualServerNames) {
         this.agent = agent;
         this.config = config;
         this.devices = devices;
         this.connections = connections;
         this.authorizations = authorizations;
         this.logins = new TacacsLogins(this, header, link, names);
-        this.accounting = new TacacsAccounting(this, header, cluster, config.accountingPending(), serverId, deviceIds);
+        this.accounting = new TacacsAccounting(
+                this, header, cluster, config.accountingPending(), serverId, deviceIds, virtualServerNames);
     }
 
     /** The answers of the workers (logins, authorization) and the cluster (accounting); the work done. */

@@ -74,7 +74,9 @@ final class TacacsAccounting {
             TacacsClusterLink cluster,
             int pendingCapacity,
             int serverId,
-            int[] deviceIds) {
+            int[] deviceIds,
+            UnsafeBuffer[] virtualServerNames) {
+        this.virtualServerNames = virtualServerNames;
         this.agent = agent;
         this.header = header;
         this.cluster = cluster;
@@ -82,6 +84,21 @@ final class TacacsAccounting {
         this.serverId = serverId;
         this.deviceIds = deviceIds;
     }
+
+    /** Virtual server {@code index}'s name as written to the cluster; empty for default's and an unknown index. */
+    private UnsafeBuffer virtualServerName(int index) {
+        return index > 0 && index < virtualServerNames.length && virtualServerNames[index] != null
+                ? virtualServerNames[index]
+                : NO_NAME;
+    }
+
+    private static final UnsafeBuffer NO_NAME = new UnsafeBuffer(new byte[0]);
+
+    /**
+     * The names of the virtual servers with TACACS+ listeners, by index, encoded once: their listeners are fixed at
+     * start, so no record allocates its name.
+     */
+    private final UnsafeBuffer[] virtualServerNames;
 
     /** The commands waiting for their commit; {@code null} without a cluster. */
     TacacsAccountingPending pending() {
@@ -155,10 +172,16 @@ final class TacacsAccounting {
         for (int i = 0; i < args.count(); i++) {
             argumentBytes += 1 + args.length(i);
         }
+        UnsafeBuffer virtualServer = virtualServerName(c.virtualServer);
         int fixed = MessageHeaderEncoder.ENCODED_LENGTH
                 + TacacsAccountingEncoder.BLOCK_LENGTH
-                + 4 * 4; // the length of each var data field
-        if (fixed + acct.userLength() + acct.portLength() + acct.remoteAddressLength() + argumentBytes
+                + 5 * 4; // the length of each var data field
+        if (fixed
+                        + acct.userLength()
+                        + acct.portLength()
+                        + acct.remoteAddressLength()
+                        + argumentBytes
+                        + virtualServer.capacity()
                 > TacacsAccountingPending.SLOT_SIZE) {
             return -1;
         }
@@ -185,6 +208,7 @@ final class TacacsAccounting {
         record.putPort(buffer, acct.portOffset(), acct.portLength());
         record.putRemoteAddress(buffer, acct.remoteAddressOffset(), acct.remoteAddressLength());
         record.putArguments(arguments, 0, at);
+        record.putVirtualServer(virtualServer, 0, virtualServer.capacity()); // ADR 0074: empty for default
         return MessageHeaderEncoder.ENCODED_LENGTH + record.encodedLength();
     }
 

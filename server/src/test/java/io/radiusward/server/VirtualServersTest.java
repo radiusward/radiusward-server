@@ -704,4 +704,71 @@ class VirtualServersTest {
                 -1,
                 "66000 TACACS+ connections, more than 65535");
     }
+
+    /** ADR 0074: a virtual server's own certificate comes with its key and CA, and nothing of default's mixes in. */
+    @Test
+    void aVirtualServersOwnCertificateNeedsItsKeyAndCaAndAListenerThatUsesIt() {
+        String[] radsec = {
+            "radsec.enabled", "true",
+            "virtual-server.harbour.accounting.port", "21813",
+            "virtual-server.harbour.radsec.port", "22083"
+        };
+        VirtualServers v = VirtualServers.from(
+                config(concat(
+                        radsec,
+                        "virtual-server.harbour.radsec.certificate",
+                        "/etc/harbour/server.pem",
+                        "virtual-server.harbour.radsec.key",
+                        "/etc/harbour/server.key",
+                        "virtual-server.harbour.radsec.ca",
+                        "/etc/harbour/ca.pem",
+                        "virtual-server.harbour.radsec.revocation",
+                        "crl")),
+                "0.0.0.0",
+                1813,
+                -1);
+        assertThat(v.named("harbour").ownCertificate(VirtualServers.RADSEC_TLS)).isTrue();
+        assertThat(v.named("harbour").ownCertificate(VirtualServers.TACACS_TLS)).isFalse();
+        assertThat(v.named("harbour").tls())
+                .containsEntry("radsec.certificate", "/etc/harbour/server.pem")
+                .containsEntry("radsec.revocation", "crl")
+                .doesNotContainKey("radsec.port");
+        assertThat(VirtualServers.from(config(radsec), "0.0.0.0", 1813, -1)
+                        .named("harbour")
+                        .tls())
+                .as("none of its own: default's certificate")
+                .isEmpty();
+
+        refused(
+                config(concat(radsec, "virtual-server.harbour.radsec.certificate", "/etc/harbour/server.pem")),
+                -1,
+                "virtual-server.harbour.radsec.key: required with virtual-server.harbour.radsec.certificate");
+        refused(
+                config(concat(
+                        radsec,
+                        "virtual-server.harbour.radsec.certificate",
+                        "/etc/harbour/server.pem",
+                        "virtual-server.harbour.radsec.key",
+                        "/etc/harbour/server.key")),
+                -1,
+                "virtual-server.harbour.radsec.ca: required");
+        refused(
+                config(concat(radsec, "virtual-server.harbour.radsec.ca", "/etc/harbour/ca.pem")),
+                -1,
+                "virtual-server.harbour.radsec.ca: needs virtual-server.harbour.radsec.certificate");
+        refused(
+                config(
+                        "virtual-server.harbour.accounting.port", "21813",
+                        "virtual-server.harbour.tacacs.tls.certificate", "/etc/harbour/server.pem",
+                        "virtual-server.harbour.tacacs.tls.key", "/etc/harbour/server.key",
+                        "virtual-server.harbour.tacacs.tls.ca", "/etc/harbour/ca.pem"),
+                -1,
+                "virtual-server.harbour.tacacs.tls.certificate: no listener of its own uses it (tacacs.tls.port)");
+    }
+
+    private static String[] concat(String[] a, String... b) {
+        String[] all = java.util.Arrays.copyOf(a, a.length + b.length);
+        System.arraycopy(b, 0, all, a.length, b.length);
+        return all;
+    }
 }

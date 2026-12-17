@@ -71,6 +71,7 @@ public final class BatchBuilder implements StateMachineReplica.OutcomeListener, 
         String remote = text(r.remoteAddressLength(), (b, n) -> r.getRemoteAddress(b, 0, n));
         byte[] raw = new byte[r.argumentsLength()];
         r.getArguments(raw, 0, raw.length);
+        String virtualServer = r.virtualServer(); // after the fields before it; empty before schema version 11
         tacacs.add(new io.radiusward.export.TacacsRecord(
                 new UUID(r.recordKeyHi(), r.recordKeyLo()),
                 position,
@@ -85,7 +86,8 @@ public final class BatchBuilder implements StateMachineReplica.OutcomeListener, 
                 r.authenMethod(),
                 r.authenType(),
                 r.authenService(),
-                arguments(raw)));
+                arguments(raw),
+                virtualServer));
     }
 
     private interface Reader {
