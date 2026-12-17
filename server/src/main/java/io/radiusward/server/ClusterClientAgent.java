@@ -113,9 +113,11 @@ final class ClusterClientAgent implements Agent, EgressListener {
             return 0;
         }
         try {
-            if (connecting == null) {
+            boolean started = connecting == null;
+            if (started) {
                 connecting = AeronCluster.asyncConnect(template.clone());
             }
+            int step = connecting.step();
             AeronCluster connected = connecting.poll();
             if (connected != null) {
                 connecting = null;
@@ -128,8 +130,11 @@ final class ClusterClientAgent implements Agent, EgressListener {
                         "connected to cluster, session {}, leader {}",
                         connected.clusterSessionId(),
                         connected.leaderMemberId());
+                return 1;
             }
-            return 1;
+            // work only when the connect moved on: waiting for an answer lets the shared thread back off, as an
+            // attempt at a cluster that does not answer takes the message timeout (5 s) to fail
+            return started || connecting.step() != step ? 1 : 0;
         } catch (RuntimeException e) {
             LOG.warn("cluster connect failed: {}", e.getMessage());
             CloseHelper.quietClose(connecting);
