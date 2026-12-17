@@ -212,6 +212,7 @@ final class ConfigDatabase implements AutoCloseable {
      * @return whether anything was applied
      */
     boolean check(Function<Config, String> reload) {
+        long ticket = reads.incrementAndGet(); // taken before reading: a later ticket reads later rows
         List<ConfigRow> rows;
         try {
             rows = source.read(); // without this lock: a slow database never holds up /state or the API's reads
@@ -228,6 +229,10 @@ final class ConfigDatabase implements AutoCloseable {
             return false;
         }
         synchronized (this) {
+            if (ticket < appliedRead) {
+                return false; // read before rows already applied (a write's, applied at once): stale, never undoes them
+            }
+            appliedRead = ticket;
             try {
                 return apply(rows, reload);
             } finally {
@@ -235,6 +240,12 @@ final class ConfigDatabase implements AutoCloseable {
             }
         }
     }
+
+    /** Tickets of the reads in {@link #check}, in the order they start. */
+    private final java.util.concurrent.atomic.AtomicLong reads = new java.util.concurrent.atomic.AtomicLong();
+
+    /** The ticket of the newest read applied; under the lock. */
+    private long appliedRead;
 
     /** Said in /state and to API clients when the database fails: what failed, never its host or user. */
     static final String UNREADABLE = "the configuration database cannot be read; the RADIUS server's log has why";

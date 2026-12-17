@@ -110,7 +110,9 @@ virtual server in an export batch; stream connections re-assigned by a reload (n
 every socket; a failed stream bind waited on for seconds; `default`'s TACACS+ listeners opened for other virtual
 servers' devices; the previous secret lost over plain TCP; and in the API: secrets shown, a delete that broke the
 next start, overlapping rotations, tokens in rows, scoped closes, internals in errors, the API blocking `/health`, port
-state staleness by each server's clock and a key without the address (migration V4).
+state staleness by each server's clock and a key without the address (migration V4). Later: a poll's read of the rows,
+taken before a write through the API but applied after it, undid the write until the next poll (a deleted virtual
+server back for up to `config.sql.poll`); each read now takes a ticket before it starts and an older one is dropped.
 
 ## Connection pools (2026-12-16)
 The review found that every listener of a transport took slots of one pool: a flood of handshakes on one virtual
