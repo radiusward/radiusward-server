@@ -8,6 +8,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.qameta.allure.Epic;
 import io.qameta.allure.Feature;
+import io.radiusward.client.RadiusClient;
+import io.radiusward.client.Response;
 import io.radiusward.common.config.Config;
 import io.radiusward.radius.codec.RadiusCode;
 import io.radiusward.testing.Await;
@@ -143,23 +145,71 @@ class VirtualServerStreamsIT {
                     .contains("\"radsec\":{\"port\":" + harbourRadsec + ",\"state\":\"listening\"}")
                     .contains("\"tcp\":{\"authPort\":" + harbourTcp);
 
-            // entries bound to connections change with a restart only: removed or moved, the reload is refused
-            Map<String, String> removed = new HashMap<>(settings);
-            removed.keySet().removeIf(k -> k.startsWith("nas.venue."));
-            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(removed))))
-                    .hasMessageContaining("nas.venue: an entry reached over RadSec, DTLS, TCP or TACACS+");
-            Map<String, String> toDefault = new HashMap<>(settings);
-            toDefault.remove("nas.hotel.virtual-server");
-            toDefault.put("nas.hotel.address", "127.0.0.2");
-            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(toDefault))))
-                    .hasMessageContaining("nas.hotel: an entry reached over");
-            assertThat(radsec(harbourRadsec, "venue-1", "guest-1", "lounge-pass"))
-                    .as("nothing reloaded: venue still harbour's")
+            // S4: a reload adds, removes and moves entries reached over RadSec and TCP
+            RadsecAgent agent = radius.radsecAgent();
+            Map<String, String> added = new HashMap<>(settings);
+            added.put("nas.dock.radsec", "true");
+            added.put("nas.dock.radsec.identity", "dock-1");
+            added.put("nas.dock.virtual-server", "harbour");
+            assertThat(radsec(harbourRadsec, "dock-1", "guest-1", "lounge-pass"))
+                    .as("not an entry yet")
+                    .isEqualTo(-1);
+            radius.reload(Config.of(added));
+            assertThat(radsec(harbourRadsec, "dock-1", "guest-1", "lounge-pass"))
+                    .as("a new entry over RadSec, found by its certificate")
                     .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+
+            try (RadiusClient venue = RadiusClient.radsec(
+                                    new java.net.InetSocketAddress("127.0.0.1", harbourRadsec),
+                                    TestPki.clientContext(pki.client("venue-1"), pki.ca, "TLSv1.3"))
+                            .timeout(Duration.ofMillis(1_500))
+                            .retries(0);
+                    java.net.Socket hotel = new java.net.Socket("127.0.0.1", harbourTcp)) {
+                assertThat(venue.pap("guest-1", "lounge-pass").map(Response::code))
+                        .contains(RadiusCode.ACCESS_ACCEPT);
+                long closedBefore = agent.get(RadsecAgent.Counter.CLOSED_BY_RELOAD)
+                        + agent.getTcp(RadsecAgent.Counter.CLOSED_BY_RELOAD);
+                Await.until(
+                        Duration.ofSeconds(10),
+                        "venue's and hotel's connections bound",
+                        () -> radius.pool(radius.virtualServers().named("harbour"), ConnectionPool.STREAMS)
+                                        .open()
+                                >= 2);
+
+                // venue removed, hotel moved to default: their open connections close, they rebind or are gone
+                Map<String, String> changed = new HashMap<>(added);
+                changed.keySet().removeIf(k -> k.startsWith("nas.venue."));
+                changed.remove("nas.hotel.virtual-server");
+                changed.put("nas.hotel.address", "127.0.0.2");
+                radius.reload(Config.of(changed));
+                hotel.setSoTimeout(10_000);
+                assertThat(hotel.getInputStream().read())
+                        .as("hotel's TCP connection on harbour's port closed: it is default's now")
+                        .isEqualTo(-1);
+                Await.until(
+                        Duration.ofSeconds(10),
+                        "venue's and hotel's connections closed by the reload",
+                        () -> agent.get(RadsecAgent.Counter.CLOSED_BY_RELOAD)
+                                        + agent.getTcp(RadsecAgent.Counter.CLOSED_BY_RELOAD)
+                                == closedBefore + 2);
+                assertThat(venue.pap("guest-1", "lounge-pass").map(Response::code))
+                        .as("venue's connection is gone, and a new one finds no entry")
+                        .isEmpty();
+            }
+            assertThat(radsec(harbourRadsec, "venue-1", "guest-1", "lounge-pass"))
+                    .isEqualTo(-1);
+            assertThat(radsec(harbourRadsec, "dock-1", "guest-1", "lounge-pass"))
+                    .as("dock untouched")
+                    .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+
+            // back as at start: venue gets a new index (a removed one's is never given again) and works
+            radius.reload(Config.of(settings));
+            assertThat(radsec(harbourRadsec, "venue-1", "guest-1", "lounge-pass"))
+                    .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+            assertThat(tcp(harbourTcp, "guest-1", "lounge-pass", HOTEL)).isEqualTo(RadiusCode.ACCESS_ACCEPT);
 
             // V5: a reload moves harbour's TCP port; the old one accepts until it is closed, then closes its
             // connections
-            RadsecAgent agent = radius.radsecAgent();
             long acceptedBefore = agent.getTcp(RadsecAgent.Counter.CONNECTIONS_ACCEPTED);
             try (java.net.Socket held = new java.net.Socket("127.0.0.1", harbourTcp)) {
                 Await.until(
@@ -360,6 +410,22 @@ class VirtualServerStreamsIT {
                     () -> radius.streamPorts().stream().noneMatch(p -> p.port() == harbour));
             assertThat(dtls(harbour, "venue-1", "guest-1", "lounge-pass")).isEqualTo(-1);
             assertThat(dtls(newDtls, "venue-1", "guest-1", "lounge-pass")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+
+            // S4: venue's DTLS entry removed by a reload: its open association closes, a new one finds no entry
+            try (DtlsClient venue =
+                    new DtlsClient(newDtls, TestPki.clientContext(pki.client("venue-1"), pki.ca, "DTLS"))) {
+                venue.send(AuthAgentTest.accessRequest(7, "guest-1", "lounge-pass", DtlsIT.DTLS));
+                assertThat(venue.receive(5_000)).as("its association made").isNotNull();
+                long closed = radius.radsecAgent().getDtls(RadsecAgent.Counter.CLOSED_BY_RELOAD);
+                Map<String, String> removed = new HashMap<>(moved);
+                removed.keySet().removeIf(k -> k.startsWith("nas.venue."));
+                radius.reload(Config.of(removed));
+                Await.until(
+                        Duration.ofSeconds(10),
+                        "venue's association closed by the reload",
+                        () -> radius.radsecAgent().getDtls(RadsecAgent.Counter.CLOSED_BY_RELOAD) == closed + 1);
+            }
+            assertThat(dtls(newDtls, "venue-1", "guest-1", "lounge-pass")).isEqualTo(-1);
         }
     }
 

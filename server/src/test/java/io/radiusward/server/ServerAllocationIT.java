@@ -679,7 +679,8 @@ class ServerAllocationIT {
     void radiusOverTcpDoesNotAllocate() throws Exception {
         long[] clock = {1_000_000_000L};
         NasRegistry registry = UdpAgentTest.registry(NasClient.MessageAuthenticatorPolicy.OPTIONAL);
-        RadsecLink link = new RadsecLink(registry.clients().toArray(NasClient[]::new));
+        RadsecLink link = new RadsecLink(StreamClients.of( // local over plain TCP
+                registry, java.util.Map.of(), java.util.Map.of(), java.util.Set.of("local"), StreamClients.NONE));
         OneToOneRingBuffer toCluster = UdpAgentTest.ring();
         OneToOneRingBuffer fromCluster = UdpAgentTest.ring();
         UdpAgent udp = new UdpAgent(
@@ -705,15 +706,7 @@ class ServerAllocationIT {
                 false,
                 RadsecConfig.Dtls.DISABLED,
                 new RadsecConfig.Plain(true, 0, 0, java.util.Set.of("local")));
-        RadsecAgent radsec = new RadsecAgent(
-                config,
-                registry,
-                link,
-                java.util.Map.of(),
-                java.util.Map.of(),
-                java.util.Map.of("local", 0),
-                false,
-                () -> clock[0]);
+        RadsecAgent radsec = new RadsecAgent(config, registry, link, false, () -> clock[0]);
         udp.onStart();
         radsec.onStart();
         try (SocketChannel nas = SocketChannel.open(new InetSocketAddress("127.0.0.1", radsec.localTcpPort(false)))) {

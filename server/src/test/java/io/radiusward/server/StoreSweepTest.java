@@ -191,8 +191,6 @@ class StoreSweepTest extends HandlerFixture {
                 null, // no session is ever found: nothing is sent
                 DICTIONARY,
                 new RadsecLink(new NasClient[0]),
-                Map.of(),
-                Map.of(),
                 null);
     }
 

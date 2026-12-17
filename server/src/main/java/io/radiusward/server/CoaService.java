@@ -21,7 +21,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeoutException;
 import org.agrona.concurrent.UnsafeBuffer;
@@ -50,8 +49,6 @@ public final class CoaService {
     private final DynamicAuthorization sender;
     private final Dictionary dictionary;
     private final RadsecLink radsecLink;
-    private final Map<String, Integer> radsecIndex;
-    private final Map<String, Integer> dtlsIndex;
     private final RadsecAgent radsec;
 
     CoaService(
@@ -61,8 +58,6 @@ public final class CoaService {
             DynamicAuthorization sender,
             Dictionary dictionary,
             RadsecLink radsecLink,
-            Map<String, Integer> radsecIndex,
-            Map<String, Integer> dtlsIndex,
             RadsecAgent radsec) {
         this.config = config;
         this.registry = registry;
@@ -70,8 +65,6 @@ public final class CoaService {
         this.sender = sender;
         this.dictionary = dictionary;
         this.radsecLink = radsecLink;
-        this.radsecIndex = radsecIndex;
-        this.dtlsIndex = dtlsIndex;
         this.radsec = radsec;
     }
 
@@ -350,12 +343,14 @@ public final class CoaService {
      */
     private CompletableFuture<DynamicAuthorization.Result> deliver(
             NasClient nas, ClusterQueries.Session s, int code, byte[] attrs) {
-        Integer index = connected(radsecIndex.get(nas.name()));
+        // as reloaded (S4); no stream entries without RadSec, DTLS or TCP
+        StreamClients entries = radsecLink == null ? StreamClients.NONE : radsecLink.entries();
+        Integer index = connected(entries.radsec().get(nas.name()));
         if (index == null) {
-            index = connected(dtlsIndex.get(nas.name())); // RFC 7360 §2.4: over its DTLS association
+            index = connected(entries.dtls().get(nas.name())); // RFC 7360 §2.4: over its DTLS association
         }
         if (index != null) {
-            return sender.sendRadsec(code, attrs, index, radsecLink.clients[index].secret());
+            return sender.sendRadsec(code, attrs, index, entries.clients[index].secret());
         }
         CoaConfig.Target target = config.target(nas.name());
         InetAddress address = target.address() != null ? target.address() : s == null ? own(nas) : address(nas, s);

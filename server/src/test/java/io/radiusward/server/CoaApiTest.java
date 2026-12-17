@@ -53,8 +53,6 @@ class CoaApiTest {
                 null, // the fake cluster knows no session: nothing is sent
                 HandlerFixture.DICTIONARY,
                 new RadsecLink(new NasClient[0]),
-                Map.of(),
-                Map.of(),
                 null);
     }
 
@@ -214,8 +212,6 @@ class CoaApiTest {
                 null,
                 HandlerFixture.DICTIONARY,
                 new RadsecLink(new NasClient[0]),
-                Map.of(),
-                Map.of(),
                 null);
         service.virtualServers(servers);
         api = new CoaApi(service, ApiTokens.of("coa.api.token", "the-coa-token-of-16", servers));

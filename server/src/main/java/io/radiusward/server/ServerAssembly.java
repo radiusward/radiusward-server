@@ -137,10 +137,14 @@ final class ServerAssembly {
         ServerStats stats = new ServerStats();
         OneToOneRingBuffer toCluster = ring();
         OneToOneRingBuffer fromCluster = ring();
-        java.util.Map<String, Integer> radsecIndex = new java.util.TreeMap<>();
-        java.util.Map<String, Integer> dtlsIndex = new java.util.TreeMap<>();
-        java.util.Map<String, Integer> tcpIndex = new java.util.TreeMap<>();
-        RadsecLink link = radsec.enabled() ? radsecLink(registry, radsec, radsecIndex, dtlsIndex, tcpIndex) : null;
+        RadsecLink link = radsec.enabled() // the stream entries by index, which a reload replaces (S4)
+                ? new RadsecLink(StreamClients.of(
+                        registry,
+                        radsec.clients(),
+                        radsec.dtls().clients(),
+                        radsec.plain().clients(),
+                        StreamClients.NONE))
+                : null;
         UdpAgent udp = new UdpAgent(
                 config,
                 registry,
@@ -227,9 +231,6 @@ final class ServerAssembly {
                     radsec,
                     registry,
                     link,
-                    radsecIndex,
-                    dtlsIndex,
-                    tcpIndex,
                     auth.enabled(),
                     System::nanoTime,
                     virtualServers); // their RadSec, TCP and DTLS listeners and pools (V5b, V5c)
@@ -315,8 +316,7 @@ final class ServerAssembly {
         CoaApi coaApi = null;
         CoaRelay coaRelay = null;
         if (dynamic != null) {
-            coaService = new CoaService(
-                    coa, registry, queries, dynamic, dictionary, link, radsecIndex, dtlsIndex, radsecAgent);
+            coaService = new CoaService(coa, registry, queries, dynamic, dictionary, link, radsecAgent);
             coaService.directory(directory); // CoA by user names its virtual server (V3)
             if (authAgent != null) { // a relayed CoA's users: of every virtual server on default's realms
                 AuthAgent agent = authAgent;
@@ -379,10 +379,9 @@ final class ServerAssembly {
                 ownHandlers,
                 directory));
         java.util.Map<String, Integer> streamEntries = new java.util.TreeMap<>(); // fixed at start (ADR 0074)
-        java.util.Set<String> streamNames = new java.util.TreeSet<>(radsecIndex.keySet());
-        streamNames.addAll(dtlsIndex.keySet());
-        streamNames.addAll(tcpIndex.keySet());
-        streamNames.addAll(tacacs.enabled() ? tacacs.deviceNames() : java.util.List.of());
+        // TACACS+ devices change with a restart still; RadSec, DTLS and TCP entries with a reload (S4)
+        java.util.Set<String> streamNames =
+                new java.util.TreeSet<>(tacacs.enabled() ? tacacs.deviceNames() : java.util.List.<String>of());
         for (NasClient c : registry.clients()) {
             if (streamNames.contains(c.name())) {
                 streamEntries.put(c.name(), registry.virtualServerOf(c));
@@ -411,43 +410,4 @@ final class ServerAssembly {
      * The NAS entries allowed over RadSec, then those allowed over DTLS, each with the secret of that transport; the
      * same ids as over UDP, so events dedup across all three.
      */
-    private static RadsecLink radsecLink(
-            NasRegistry registry,
-            RadsecConfig radsec,
-            java.util.Map<String, Integer> index,
-            java.util.Map<String, Integer> dtlsIndex,
-            java.util.Map<String, Integer> tcpIndex) {
-        java.util.List<NasClient> clients = new java.util.ArrayList<>();
-        addLinkClients(registry, radsec.clients(), "radsec", clients, index);
-        addLinkClients(registry, radsec.dtls().clients(), "dtls", clients, dtlsIndex);
-        java.util.Map<String, RadsecConfig.Client> plain = new java.util.TreeMap<>();
-        for (String name : radsec.plain().clients()) {
-            registry.clients().stream()
-                    .filter(c -> c.name().equals(name))
-                    .findFirst()
-                    .ifPresent(n -> plain.put(name, new RadsecConfig.Client(n.secret(), null))); // the UDP secret
-        }
-        addLinkClients(registry, plain, "tcp", clients, tcpIndex);
-        return new RadsecLink(clients.toArray(NasClient[]::new));
-    }
-
-    private static void addLinkClients(
-            NasRegistry registry,
-            java.util.Map<String, RadsecConfig.Client> allowed,
-            String key,
-            java.util.List<NasClient> clients,
-            java.util.Map<String, Integer> index) {
-        allowed.keySet().stream().sorted().forEach(name -> {
-            NasClient n = registry.clients().stream()
-                    .filter(c -> c.name().equals(name))
-                    .findFirst()
-                    .orElseThrow(() -> new io.radiusward.common.config.ConfigException(
-                            "nas." + name + "." + key + ": no such NAS entry"));
-            index.put(name, clients.size());
-            byte[] secret = allowed.get(name).secret();
-            // plain TCP has the UDP secret: the entry itself, so a previous secret's overlap holds there too (V2c)
-            clients.add(
-                    java.util.Arrays.equals(n.secret(), secret) ? n : n.withSecret(secret)); // IPv6 keeps its network
-        });
-    }
 }

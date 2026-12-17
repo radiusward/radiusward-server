@@ -39,8 +39,9 @@ final class DtlsServer {
     private final RadsecConfig config;
     private final NasRegistry registry;
     private final RadsecPeers peers;
-    private final Map<String, Integer> dtlsIndex;
-    private final PeerSlots.CertificateOnly certificateOnly;
+    /** The stream entries, DTLS's among them, which a reload replaces (S4). */
+    private final RadsecLink link;
+
     private final int routeOffset;
     private final PeerSlots<Association> associations;
     private final HandshakeTasks tasks;
@@ -57,8 +58,6 @@ final class DtlsServer {
         final String name;
         final DatagramChannel channel;
         final Map<InetSocketAddress, Association> byAddress = new HashMap<>();
-        /** Whether its virtual server has entries found by certificate alone: only then may strangers start a handshake. */
-        boolean byCertificate;
 
         Socket(int virtualServer, String name, DatagramChannel channel) {
             this.virtualServer = virtualServer;
@@ -89,7 +88,7 @@ final class DtlsServer {
     private long now;
 
     /**
-     * @param dtlsIndex the index in {@link RadsecLink#clients} of each NAS entry allowed over DTLS, by name
+     * @param link the stream entries, DTLS's by name among them ({@link RadsecLink#entries}), which a reload replaces
      * @param connectedNas established peers per NAS index, shared with the TCP connections (CoA goes to any)
      * @param routeOffset the first route slot of the associations: the number of TCP connection slots
      * @param servers the virtual servers whose DTLS sockets it binds besides {@code default}'s, each with a pool of
@@ -99,7 +98,7 @@ final class DtlsServer {
             RadsecConfig config,
             NasRegistry registry,
             RadsecPeers peers,
-            Map<String, Integer> dtlsIndex,
+            RadsecLink link,
             AtomicIntegerArray connectedNas,
             int routeOffset,
             HandshakeTasks tasks,
@@ -111,9 +110,8 @@ final class DtlsServer {
         this.tasks = tasks;
         this.registry = registry;
         this.peers = peers;
-        this.dtlsIndex = Map.copyOf(dtlsIndex);
+        this.link = link;
         this.routeOffset = routeOffset;
-        this.certificateOnly = PeerSlots.certificateOnly(registry, config.dtls().clients());
         this.associations = new PeerSlots<>(
                 ConnectionPool.TABLE,
                 PeerSlots.sizes(config.dtls().associations(), servers, ConnectionPool.DTLS),
@@ -266,7 +264,6 @@ final class DtlsServer {
             channel.bind(new InetSocketAddress(host, port));
             channel.configureBlocking(false);
             Socket socket = new Socket(virtualServer, name, channel);
-            socket.byCertificate = !certificateOnly.of(virtualServer).isEmpty();
             channel.register(selector, SelectionKey.OP_READ, socket);
             sockets.add(socket);
             return socket;
@@ -363,7 +360,9 @@ final class DtlsServer {
             return null;
         }
         NasClient nas = registry.lookup(socket.virtualServer, from.getAddress()); // its socket's virtual server only
-        if ((nas == null || !dtlsIndex.containsKey(nas.name())) && !socket.byCertificate) { // its own virtual server's
+        StreamClients entries = link.entries();
+        if ((nas == null || !entries.dtls().containsKey(nas.name()))
+                && entries.dtlsByCertificate().of(socket.virtualServer).isEmpty()) { // its own virtual server's
             counts.increment(Counter.NAS_REFUSED); // no state for strangers
             return null;
         }
@@ -435,13 +434,14 @@ final class DtlsServer {
         if (a.nas >= 0) {
             return;
         }
+        StreamClients entries = link.entries(); // one table for the whole decision, as a reload may replace it
         a.nas = peers.nasOf(
                 a.socket.virtualServer,
                 a.engine,
                 a.remote,
-                config.dtls().clients(),
-                dtlsIndex,
-                certificateOnly.of(a.socket.virtualServer),
+                entries.dtlsClients(),
+                entries.dtls(),
+                entries.dtlsByCertificate().of(a.socket.virtualServer),
                 "DTLS",
                 counts);
         associations.established(a.nas);
@@ -525,6 +525,17 @@ final class DtlsServer {
                     && now - a.nextRetransmit >= 0
                     && a.engine.getHandshakeStatus() != NOT_HANDSHAKING) {
                 retransmit(a);
+            }
+        }
+    }
+
+    /** Closes the associations of entries a reload removed, moved or rebound (S4), on the agent's thread. */
+    void closeEntries(java.util.Set<Integer> indexes) {
+        for (int i = 0; i < associations.capacity(); i++) {
+            Association a = associations.get(i);
+            if (a != null && a.nas >= 0 && indexes.contains(a.nas)) {
+                counts.increment(Counter.CLOSED_BY_RELOAD);
+                close(a);
             }
         }
     }
