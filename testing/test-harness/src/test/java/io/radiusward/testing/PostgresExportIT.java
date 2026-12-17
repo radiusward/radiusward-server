@@ -127,17 +127,19 @@ class PostgresExportIT {
                     .as("every applied event")
                     .isEqualTo(node.stats().applied());
             // An event is stored once, under its first outcome (insert-if-absent by event id). A RADIUS server
-            // resubmits
-            // pending requests to a new leader; one already applied comes back stale (a newer event of its session
-            // was applied meanwhile) and is counted stale again by the cluster, but it is the stored applied row.
-            long resubmitted = 0;
+            // resubmits pending requests to a new leader, and the NAS retransmits what was not answered in time,
+            // through the other RADIUS server too: one already applied comes back stale (a newer event of its
+            // session was applied meanwhile) and is counted stale again by the cluster, but it is the stored
+            // applied row. Each resubmission or retransmission is counted again at most once.
+            long resubmitted = result.retransmissions();
             for (int g = 0; g < 2; g++) {
                 io.radiusward.server.ServerStats stats = cluster.radiusServer(g).stats();
                 resubmitted += stats.get(io.radiusward.server.ServerStats.Counter.RESUBMITTED)
                         + stats.get(io.radiusward.server.ServerStats.Counter.RESUBMITTED_ON_NEW_LEADER);
             }
             assertThat(count("SELECT count(*) FROM accounting_event WHERE outcome = 2"))
-                    .as("stale events: each once; only resubmissions of stored events are counted again")
+                    .as(
+                            "stale events: each once; only resubmissions and retransmissions of stored events counted again")
                     .isBetween(node.stats().stale() - resubmitted, node.stats().stale());
             assertThat(count("SELECT count(*) FROM radacct WHERE acctstoptime IS NOT NULL"))
                     .isEqualTo(count("SELECT count(*) FROM accounting_session"));
