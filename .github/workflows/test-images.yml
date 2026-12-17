@@ -2,7 +2,8 @@ name: test-images
 
 # Prebuilt test images (docs/testing/strategy.md#test-images): eapol_test, radsecproxy, Samba AD, the bases of the
 # Linux images and the interop tests' server packages (for ci.yml), in the public package
-# ghcr.io/radiusward/radiusward-test-images as <image>-<hash> and <image>-latest.
+# ghcr.io/radiusward/radiusward-test-images as <image>-<hash> and <image>-latest; and copies of the Docker Hub images
+# the tests use (testing/test-images/mirror.txt) as mirror-<image>, refreshed every run.
 # Tests pull the tag of their inputs' hash and build locally only when it is not published, so test runs no longer
 # depend on package mirrors. An existing hash tag is never rebuilt; -latest always points at the current one.
 # Weekly as well, so a lost package is published again.
@@ -19,6 +20,7 @@ on:
       - testing/linux-tests/docker/lazyfs-statfs.patch
       - testing/linux-tests/docker/apt-update.sh
       - testing/test-images/images.txt
+      - testing/test-images/mirror.txt
       - scripts/test-images.sh
       - .github/workflows/test-images.yml
   schedule:
@@ -61,3 +63,5 @@ jobs:
             echo "::endgroup::"
           done
           if [ -n "$failed" ]; then echo "::error::not published:$failed"; exit 1; fi
+      - name: Copy the Docker Hub images the tests use into the package (mirror-<image>)
+        run: scripts/test-images.sh mirror
