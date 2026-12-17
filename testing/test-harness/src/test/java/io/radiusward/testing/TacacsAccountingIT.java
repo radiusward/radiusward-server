@@ -237,7 +237,7 @@ class TacacsAccountingIT {
                         60,
                         1,
                         4,
-                        30,
+                        10, // 180 records in 18 s: still running when the majority is gone, however slowly it goes
                         20,
                         acks));
         java.util.concurrent.CompletableFuture<io.radiusward.tools.radclient.TacacsLoad.Result> running =
@@ -252,6 +252,9 @@ class TacacsAccountingIT {
         assertThat(running).as("the majority lost under load, not after it").isNotDone();
         cluster.stopNode(1);
         cluster.stopNode(2); // one member of three left: nothing commits
+        assertThat(running)
+                .as("still sending once the majority is gone: otherwise no record could be refused")
+                .isNotDone();
         Thread.sleep(6_000); // three times the RADIUS server's timeout
         cluster.startNode(1);
         cluster.startNode(2);

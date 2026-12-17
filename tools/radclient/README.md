@@ -110,7 +110,10 @@ Message-Authenticator, which RADIUS servers require by default.
 NAS-Identifier (`nas<n>`) from this one address, like access points behind NAT; `--shared-session-ids` makes them
 reuse the same Acct-Session-Ids, which only a NAS entry with `identity = nas-identifier` keeps apart
 ([ADR 0019](../../docs/adr/0019-nas-device-identity.md)). It retransmits the identical datagram like a NAS, so it
-exercises the RADIUS servers' response caches and the cluster's dedup. `radiusward admin verify-acks` checks an ack
+exercises the RADIUS servers' response caches and the cluster's dedup. With `--retry-other-server` a retransmission
+goes to the next server; over RadSec, TCP or DTLS, where a request is never sent again on the same connection
+(RFC 6613 §2.6.1), a request whose connection breaks or that gets no answer on it goes to an open connection of
+another server, with a new identifier and signed again, as a NAS fails over. `radiusward admin verify-acks` checks an ack
 log against the replicated state. `--sessions` is the total; the request rate is at most sessions / interim. Several
 generators in parallel need distinct `--first-session` values.
 

@@ -28,6 +28,28 @@
             <artifactId>radiusward-test-harness</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- the throwaway CA of RadsecFailoverIT -->
+        <dependency>
+            <groupId>io.radiusward</groupId>
+            <artifactId>radiusward-test-peers</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- the configuration database's PostgreSQL (VirtualServersDatabaseIT): skipped without Docker, required in CI -->
+        <dependency>
+            <groupId>io.radiusward</groupId>
+            <artifactId>radiusward-test-support</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers-postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
         <!-- builds radiusward.jar before these tests run -->
         <dependency>
             <groupId>io.radiusward</groupId>

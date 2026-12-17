@@ -41,6 +41,8 @@ public final class StreamResponder implements AutoCloseable {
     public final List<byte[]> packets = new CopyOnWriteArrayList<>();
     /** Connections closed right after accepting: more were open than {@code maxOpen}. */
     public final AtomicInteger refused = new AtomicInteger();
+    /** Keep requests but answer none: a server that hangs before it dies. */
+    public final java.util.concurrent.atomic.AtomicBoolean silent = new java.util.concurrent.atomic.AtomicBoolean();
 
     /**
      * @param tls the server's TLS context, {@code null} for plain TCP
@@ -117,6 +119,9 @@ public final class StreamResponder implements AutoCloseable {
                 if (packet.wrap(new UnsafeBuffer(data), 0, length) == DecodeStatus.OK
                         && authenticator.verifyAccountingRequest(packet, secret)) {
                     packets.add(data);
+                    if (silent.get()) {
+                        continue;
+                    }
                     int n = responses.encode(packet, out, 0, secret, packet.hasMessageAuthenticator());
                     os.write(outBytes, 0, n);
                     os.flush();

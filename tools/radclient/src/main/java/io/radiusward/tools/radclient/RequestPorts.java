@@ -81,6 +81,11 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
     private final long timeoutNanos;
     private final int retries;
     private final boolean retryOtherServer;
+    /** How requests are encoded, as {@link #send} was given it: a request moved to another server is signed again. */
+    private Encoder<R> encoder;
+    /** Requests of a broken stream sent again through another server's link ({@link #retryOtherServer}). */
+    private long movedToOtherServer;
+
     private final IntPredicate answerCode;
     private final Random random;
     private final RadiusAuthenticator authenticator = new RadiusAuthenticator();
@@ -206,6 +211,7 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
 
     /** Sends {@code r} to its server from a port with a free identifier ({@link #hasFree} first). */
     void send(R r, long now, Encoder<R> encoder) throws IOException {
+        this.encoder = encoder;
         if (!links.isEmpty()) {
             sendOnLink(r, now, encoder);
             return;
@@ -392,6 +398,9 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
         long patience = timeoutNanos * (retries + 1L);
         for (StreamLink<R> link : links) {
             if (link.reconnectAtNanos != 0 && now >= link.reconnectAtNanos) {
+                if (retryOtherServer) {
+                    moveToOtherServer(link, now); // first: what goes to another server is not resent here
+                }
                 link.reconnectAtNanos = 0;
                 reconnects++;
                 try {
@@ -407,6 +416,9 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
                 dropped(link, now);
             }
             if (link.state() != StreamLink.State.OPEN) {
+                if (retryOtherServer) {
+                    moveToOtherServer(link, now); // as a NAS whose connection broke: its other server
+                }
                 // its requests wait for it to open (a reconnect storm is measured, not counted as losses), but no
                 // longer than all their attempts would have taken: a server refusing the stream does not stall the run
                 for (int id = 0; id < RequestPort.IDS; id++) {
@@ -432,6 +444,12 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
                     } catch (IOException e) {
                         dropped(link, now);
                     }
+                } else if (r != null
+                        && now > r.deadlineNanos
+                        && retryOtherServer
+                        && r.attempts <= retries
+                        && moveToOtherServer(link, id, r, now)) {
+                    continue; // no answer on this connection: through another server, as a NAS fails over
                 } else if (r != null && now > r.deadlineNanos) {
                     link.inFlight[id] = null; // not sent again on the same connection (RFC 6613 §2.6.1)
                     link.freeIds.add(id);
@@ -462,6 +480,61 @@ final class RequestPorts<R extends RequestPorts.Outstanding> implements AutoClos
                 }
             }
         }
+    }
+
+    /**
+     * The requests of a stream that broke, with attempts left, sent again on an open link of another server at once
+     * (no answer comes on a broken connection): with an identifier free there and signed again for it (RFC 6613 §2.6.1: a request is never sent
+     * again on the same connection, but may go to another server). Without such a link they wait for theirs.
+     */
+    private void moveToOtherServer(StreamLink<R> broken, long now) {
+        for (int id = 0; id < RequestPort.IDS; id++) {
+            R r = broken.inFlight[id];
+            if (r != null && r.attempts <= retries && !moveToOtherServer(broken, id, r, now)) {
+                return; // no other server open: they wait for their own link
+            }
+        }
+    }
+
+    /**
+     * Request {@code r}, identifier {@code id} on {@code from}, sent again on an open link of another server; false
+     * when no other server has one with an identifier free.
+     */
+    private boolean moveToOtherServer(StreamLink<R> from, int id, R r, long now) {
+        StreamLink<R> target = null;
+        for (StreamLink<R> candidate : links) {
+            if (candidate.server != from.server
+                    && candidate.state() == StreamLink.State.OPEN
+                    && !candidate.freeIds.isEmpty()) {
+                target = candidate;
+                break;
+            }
+        }
+        if (target == null) {
+            return false;
+        }
+        from.inFlight[id] = null;
+        from.freeIds.add(id);
+        int moved = target.freeIds.poll();
+        r.identifier = moved;
+        r.server = target.server;
+        r.bytes = encoder.encode(r, moved); // a new identifier: signed again
+        r.attempts++;
+        r.deadlineNanos = now + timeoutNanos;
+        target.inFlight[moved] = r;
+        retransmissions++;
+        movedToOtherServer++;
+        try {
+            target.write(r.bytes);
+        } catch (IOException e) {
+            dropped(target, now); // it broke too: the request waits there, or moves on next time
+        }
+        return true;
+    }
+
+    /** Requests of broken streams sent again through another server. */
+    long movedToOtherServer() {
+        return movedToOtherServer;
     }
 
     /**

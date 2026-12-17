@@ -53,6 +53,12 @@ final class ContainerCluster implements AutoCloseable {
     static final String SERVERS = "172.28.0.20:1813,172.28.0.21:1813";
     static final String TOOLS_IP = "172.28.0.30";
     static final String TACACS_KEY = "linux-tests-tacacs";
+    /**
+     * Where a RADIUS server finds the key that seals catch-all secrets in the configuration database, copied in when
+     * its environment names it ({@code RADIUSWARD_CONFIG_SECRETS_KEY_FILE}, ConfigDatabaseOutageIT): 32 bytes, base64.
+     */
+    static final String CONFIG_SECRETS_KEY = "bGludXgtdGVzdHMtY29uZmlnLXNlY3JldC1rZXktMzI=";
+
     private static final long MIB = 1024L * 1024;
     private static final Pattern ROLE = Pattern.compile("\"role\":\"(\\w+)\"");
     private static final Pattern NUMBER_FIELD = Pattern.compile("\"(\\w+)\":(-?\\d+)");
@@ -442,6 +448,9 @@ final class ContainerCluster implements AutoCloseable {
                 .withCopyToContainer(config("nas-clients.properties"), "/etc/radiusward/nas-clients.properties")
                 // server.properties enables authentication with the demo users file, as compose mounts it
                 .withCopyToContainer(config("users"), "/etc/radiusward/users")
+                .withCopyToContainer(
+                        Transferable.of(CONFIG_SECRETS_KEY),
+                        options.serverEnv().getOrDefault("RADIUSWARD_CONFIG_SECRETS_KEY_FILE", "/tmp/unused.key"))
                 .withCommand(
                         "server",
                         "--config",
@@ -811,6 +820,34 @@ final class ContainerCluster implements AutoCloseable {
                 "bash",
                 "-c",
                 "exec 3<>/dev/tcp/127.0.0.1/9090 && printf 'GET /metrics HTTP/1.0\\r\\n\\r\\n' >&3 && cat <&3");
+        return r.getExitCode() == 0 ? r.getStdout() : "";
+    }
+
+    /**
+     * An HTTP request to {@code m}'s management port, sent from inside its container with bash (no JVM started):
+     * the response's status line, headers and body; empty if nothing answers.
+     *
+     * @param headers extra header lines, e.g. {@code Authorization: Bearer ...}
+     * @param body the JSON body, {@code null} for none
+     */
+    String http(Member m, String method, String path, List<String> headers, String body) {
+        StringBuilder request = new StringBuilder(method + " " + path + " HTTP/1.0\r\n");
+        headers.forEach(h -> request.append(h).append("\r\n"));
+        byte[] bytes = body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8);
+        if (body != null) {
+            request.append("Content-Type: application/json\r\n");
+        }
+        request.append("Content-Length: ").append(bytes.length).append("\r\n\r\n");
+        if (body != null) {
+            request.append(body);
+        }
+        String encoded = java.util.Base64.getEncoder() // no quoting of the JSON for bash
+                .encodeToString(request.toString().getBytes(StandardCharsets.UTF_8));
+        ExecResult r = exec(
+                m.container(),
+                "bash",
+                "-c",
+                "exec 3<>/dev/tcp/127.0.0.1/9090 && echo " + encoded + " | base64 -d >&3 && cat <&3");
         return r.getExitCode() == 0 ? r.getStdout() : "";
     }
 

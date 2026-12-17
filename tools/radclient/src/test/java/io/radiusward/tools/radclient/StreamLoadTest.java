@@ -210,6 +210,52 @@ class StreamLoadTest {
         }
     }
 
+    /**
+     * A server that hangs, then dies: its connections break with requests in flight and are refused when opened again. With {@code retryOtherServer} the
+     * requests in flight on them go to the other server once their timeout passes, as a NAS fails over; none is lost.
+     */
+    @Test
+    void theRequestsOfAServerThatDiesGoToTheOtherServer() throws Exception {
+        try (StreamResponder dies = new StreamResponder(SECRET, null, 0);
+                StreamResponder stays = new StreamResponder(SECRET, null, 0)) {
+            LoadGenerator.Settings settings = LoadGenerator.Settings.builder(
+                            List.of(at(dies.address()), at(stays.address())), SECRET)
+                    .nas(2)
+                    .sessions(50)
+                    .rate(300)
+                    .duration(Duration.ofSeconds(4))
+                    .interim(Duration.ofSeconds(1))
+                    .timeout(Duration.ofMillis(500))
+                    .retries(3)
+                    .retryOtherServer(true)
+                    .stopAtEnd(true)
+                    .transport(new Transport(Transport.Kind.TCP, 1, null))
+                    .build();
+            Thread killer = new Thread(() -> {
+                try {
+                    Thread.sleep(1_500);
+                    dies.silent.set(true); // it hangs: what it gets now stays unanswered
+                    Thread.sleep(400);
+                    dies.close(); // then dies: its connections break and are refused again
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            killer.start();
+            LoadGenerator.Result r = new LoadGenerator(
+                            settings, new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8))
+                    .run();
+            killer.join();
+            assertThat(r.failed())
+                    .as("nothing lost: every request answered, by one server or the other")
+                    .isZero();
+            assertThat(r.acked()).isEqualTo(r.sent());
+            assertThat(stays.received.get())
+                    .as("the server that stays took the other's share")
+                    .isGreaterThan(dies.received.get());
+        }
+    }
+
     @Test
     void aConnectionTheServerDropsIsOpenedAgainAndItsRequestsResent() throws Exception {
         try (StreamResponder responder = new StreamResponder(SECRET, null, 40)) {
