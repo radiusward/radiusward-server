@@ -104,6 +104,7 @@ final class RadsecAgent implements Agent {
 
     private final RadsecPeers peers;
     private final DtlsServer dtls; // null without DTLS
+    private final java.util.Set<PortKind> kinds;
     private Selector selector;
     private volatile boolean bound;
     private long now;
@@ -181,6 +182,7 @@ final class RadsecAgent implements Agent {
                         servers,
                         this::credentialsOf)
                 : null;
+        this.kinds = kinds();
     }
 
     @Override
@@ -259,6 +261,54 @@ final class RadsecAgent implements Agent {
         }
     }
 
+    /** The kinds of listener a virtual server may have here. */
+    private java.util.Set<PortKind> kinds() {
+        java.util.Set<PortKind> kinds =
+                java.util.EnumSet.of(PortKind.RADSEC, PortKind.TCP_AUTH, PortKind.TCP_ACCOUNTING);
+        if (dtls != null) {
+            kinds.add(PortKind.DTLS);
+        }
+        return kinds;
+    }
+
+    /** A listener a reload adds: DTLS's socket opened by the DTLS server, the TCP ones bound by the listeners. */
+    private java.nio.channels.NetworkChannel openListener(VirtualServers.VirtualServer v, Listeners.Listener l)
+            throws IOException {
+        return l.kind() == PortKind.DTLS ? dtls.open(v, l) : null;
+    }
+
+    /** Closes the connections or associations a closing listener accepted (V5). */
+    private void closeAccepted(Listeners.Listener l) {
+        if (l.kind() == PortKind.DTLS) {
+            dtls.closeSocket(l);
+            return;
+        }
+        for (int i = 0; i < connections.capacity(); i++) {
+            StreamConnection c = connections.get(i);
+            if (c != null && c.listener == l) {
+                close(c);
+            }
+        }
+    }
+
+    /**
+     * The virtual servers after a reload (V5): their listeners opened, moved and closed when the agent next works;
+     * after the directory and the NAS registry, so a connection on a new port finds every table grown.
+     */
+    void virtualServersChanged(VirtualServers servers) {
+        listeners.plan(servers);
+    }
+
+    /** Closes a port a virtual server moved away from, with its connections; done when the agent next works. */
+    void closePort(int virtualServer, int port) {
+        listeners.close(virtualServer, port);
+    }
+
+    /** The listeners of the virtual servers and their state, for {@code /state} and the API; any thread. */
+    List<Listeners.Port> ports() {
+        return listeners.ports();
+    }
+
     /** The credentials virtual server {@code index}'s RadSec and DTLS listeners use: its own, or default's. */
     TlsCredentials credentialsOf(int index) {
         TlsCredentials own = ownTls.credentials(index);
@@ -317,6 +367,10 @@ final class RadsecAgent implements Agent {
         }
         work += link.fromAccounting.read(replyHandler, 64);
         work += link.toNas.read(coaHandler, 64);
+        if (listeners.changing()) { // a reload's ports, or a moved-away port closed (V5)
+            listeners.change(selector, kinds, this::openListener, this::closeAccepted);
+            work++;
+        }
         if (now - nextHousekeeping >= 0) {
             housekeeping();
             nextHousekeeping = now + HOUSEKEEPING_INTERVAL_NS;
@@ -461,6 +515,7 @@ final class RadsecAgent implements Agent {
                     handshakes,
                     tasks);
             c.virtualServer = listener.virtualServer();
+            c.listener = listener;
             engine.beginHandshake();
             c.key = channel.register(selector, SelectionKey.OP_READ, c);
             connections.open(index, c);
@@ -498,6 +553,7 @@ final class RadsecAgent implements Agent {
                     tasks);
             c.nas = nasIndex;
             c.virtualServer = listener.virtualServer();
+            c.listener = listener;
             c.key = channel.register(selector, SelectionKey.OP_READ, c);
             connections.open(index, c);
             tcpCounts.increment(Counter.CONNECTIONS_ACCEPTED);

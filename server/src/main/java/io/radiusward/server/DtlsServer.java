@@ -78,7 +78,8 @@ final class DtlsServer {
     /** The agent's listeners, which the sockets join to be found by virtual server and closed. */
     private Listeners listeners = new Listeners();
 
-    private final List<Socket> sockets = new java.util.ArrayList<>();
+    private final List<Socket> sockets = new java.util.ArrayList<>(); // the agent's thread only
+    private Selector selector;
     /** The credentials a virtual server's socket uses: its own, or default's. */
     private final java.util.function.IntFunction<TlsCredentials> credentialsOf;
 
@@ -204,6 +205,7 @@ final class DtlsServer {
     /** Binds the UDP sockets, {@code default}'s and every virtual server's, and registers them with the selector. */
     void open(Selector selector, Listeners listeners) throws IOException {
         this.listeners = listeners;
+        this.selector = selector;
         datagramIn = ByteBuffer.allocate(1 << 16);
         datagramOut = ByteBuffer.allocate(1 << 16);
         bind(selector, 0, VirtualServers.DEFAULT, config.host(), config.dtls().port());
@@ -225,6 +227,33 @@ final class DtlsServer {
     }
 
     private void bind(Selector selector, int virtualServer, String name, String host, int port) throws IOException {
+        Socket socket = socket(selector, virtualServer, name, host, port);
+        listeners.add(virtualServer, PortKind.DTLS, host, port, socket.channel); // found and closed with the others
+    }
+
+    /**
+     * A virtual server's DTLS socket a reload opened (V5): bound and registered; the agent's listeners keep it.
+     */
+    java.nio.channels.NetworkChannel open(VirtualServers.VirtualServer v, Listeners.Listener listener)
+            throws IOException {
+        return socket(selector, v.index(), v.name(), v.host(), v.dtlsPort()).channel;
+    }
+
+    /** A DTLS socket being closed (V5): its associations first, then it is no longer read. */
+    void closeSocket(Listeners.Listener listener) {
+        for (java.util.Iterator<Socket> it = sockets.iterator(); it.hasNext(); ) {
+            Socket socket = it.next();
+            if (socket.channel != listener.channel()) {
+                continue;
+            }
+            for (Association a : new java.util.ArrayList<>(socket.byAddress.values())) {
+                close(a);
+            }
+            it.remove();
+        }
+    }
+
+    private Socket socket(Selector selector, int virtualServer, String name, String host, int port) throws IOException {
         DatagramChannel channel = DatagramChannel.open();
         try {
             if (config.dtls().receiveBuffer() > 0) {
@@ -238,7 +267,7 @@ final class DtlsServer {
             socket.byCertificate = !certificateOnly.of(virtualServer).isEmpty();
             channel.register(selector, SelectionKey.OP_READ, socket);
             sockets.add(socket);
-            listeners.add(virtualServer, PortKind.DTLS, channel); // found and closed with the agent's others
+            return socket;
         } catch (IOException | RuntimeException e) {
             channel.close();
             throw e;

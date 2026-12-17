@@ -124,6 +124,7 @@ public final class RadiusServer implements AutoCloseable {
                 virtualServerHandlers,
                 authAgent,
                 udpAgent,
+                radsecAgent,
                 tacacsAgent,
                 dictionary,
                 workers.size());
@@ -571,8 +572,9 @@ public final class RadiusServer implements AutoCloseable {
     }
 
     /**
-     * Closes the port {@code port} virtual server {@code name} moved away from (V5a), on both sockets where it drains;
-     * {@code false} for an unknown virtual server.
+     * Closes the port {@code port} virtual server {@code name} moved away from (V5a), wherever it drains: the UDP
+     * sockets, and a stream listener with the connections it accepted (V5); {@code false} for an unknown virtual
+     * server.
      */
     public boolean closePort(String name, int port) {
         VirtualServers.VirtualServer v = virtualServers.named(name);
@@ -583,7 +585,25 @@ public final class RadiusServer implements AutoCloseable {
         if (authAgent != null) {
             authAgent.closePort(v.index(), port);
         }
+        if (radsecAgent != null) {
+            radsecAgent.closePort(v.index(), port);
+        }
+        if (tacacsAgent != null) {
+            tacacsAgent.closePort(v.index(), port);
+        }
         return true;
+    }
+
+    /** The RadSec, TCP, DTLS and TACACS+ listeners of the virtual servers and their states (V5). */
+    java.util.List<Listeners.Port> streamPorts() {
+        java.util.List<Listeners.Port> all = new java.util.ArrayList<>();
+        if (radsecAgent != null) {
+            all.addAll(radsecAgent.ports());
+        }
+        if (tacacsAgent != null) {
+            all.addAll(tacacsAgent.ports());
+        }
+        return all;
     }
 
     /** Every socket of the virtual servers and its state: accounting, then authentication. */

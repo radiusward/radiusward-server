@@ -417,6 +417,7 @@ final class VirtualServersApi implements HttpHandler {
         }
         for (PortKind kind : v.peerPorts().keySet()) { // RadSec, DTLS, TACACS+, TCP (V5b–V5d), in kind order
             stream(json, kind.apiSocket, kind.apiTransport, server.port(v, kind), certificate(v, kind));
+            streamOthers(json, kind, server.streamPorts(), v.index());
         }
         json.end();
         boolean pools = false;
@@ -485,6 +486,24 @@ final class VirtualServersApi implements HttpHandler {
             json.object()
                     .field("socket", socket)
                     .field("transport", "udp")
+                    .field("port", p.port())
+                    .field("state", p.state().name().toLowerCase(java.util.Locale.ROOT));
+            if (p.error() != null) {
+                json.field("error", p.error());
+            }
+            json.end();
+        }
+    }
+
+    /** A virtual server's draining and failed listeners of {@code kind} (V5), after the one it listens on. */
+    private static void streamOthers(JsonWriter json, PortKind kind, java.util.List<Listeners.Port> ports, int index) {
+        for (Listeners.Port p : ports) {
+            if (p.virtualServer() != index || p.kind() != kind || p.state() == Listeners.State.LISTENING) {
+                continue;
+            }
+            json.object()
+                    .field("socket", kind.apiSocket)
+                    .field("transport", kind.apiTransport)
                     .field("port", p.port())
                     .field("state", p.state().name().toLowerCase(java.util.Locale.ROOT));
             if (p.error() != null) {

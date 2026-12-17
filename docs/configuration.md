@@ -120,10 +120,10 @@ answers it, with its own NAS entries ([ADR 0074](adr/0074-virtual-servers.md)). 
 | `virtual-server.<name>.accounting.port` | — | its UDP accounting port; required |
 | `virtual-server.<name>.auth.port` | — | its UDP authentication port; required while `server.auth.enabled`, refused without it |
 | `virtual-server.<name>.listen.host` | `server.listen.host` | the address its sockets listen on |
-| `virtual-server.<name>.radsec.port` | — | its RadSec (RADIUS over TLS) port; needs `radsec.enabled`, whose certificate, trusted CAs and versions it uses; changes with a restart |
-| `virtual-server.<name>.dtls.port` | — | its RADIUS over DTLS port (UDP); needs `radsec.dtls.enabled`, whose certificate and trusted CAs (`radsec.*`) it uses; changes with a restart |
-| `virtual-server.<name>.tacacs.tls.port`, `.tacacs.plain.port` | — | its TACACS+ ports over TLS and plain ([tacacs.md](tacacs.md)); need `tacacs.enabled`, TLS also `tacacs.tls.*`, whose certificate and CA it uses; change with a restart |
-| `virtual-server.<name>.tcp.auth.port`, `.tcp.accounting.port` | — | its plain RADIUS over TCP ports, both or neither; need `radius.tcp.enabled`; change with a restart |
+| `virtual-server.<name>.radsec.port` | — | its RadSec (RADIUS over TLS) port; needs `radsec.enabled`, whose certificate, trusted CAs and versions it uses; moves with a reload as its UDP ports do |
+| `virtual-server.<name>.dtls.port` | — | its RADIUS over DTLS port (UDP); needs `radsec.dtls.enabled`, whose certificate and trusted CAs (`radsec.*`) it uses; moves with a reload |
+| `virtual-server.<name>.tacacs.tls.port`, `.tacacs.plain.port` | — | its TACACS+ ports over TLS and plain ([tacacs.md](tacacs.md)); need `tacacs.enabled`, TLS also `tacacs.tls.*`, whose certificate and CA it uses; move with a reload |
+| `virtual-server.<name>.tcp.auth.port`, `.tcp.accounting.port` | — | its plain RADIUS over TCP ports, both or neither; need `radius.tcp.enabled`; move with a reload |
 | `virtual-server.<name>.radsec.certificate`, `.radsec.key`, `.radsec.ca` | `default`'s | a certificate of its own for its RadSec and DTLS listeners, its key and the CAs its devices' certificates must chain to: all three or none. With them it presents only its certificate, trusts only its CA, and its other TLS settings (`.radsec.revocation`, `.crl`, `.ocsp.url`, `.ocsp.timeout`, `.revocation.soft.fail`, `.reload`, `.session.timeout`, `.versions`) are its own too, at the built-in defaults when unset, never `default`'s; any of these without `.radsec.certificate` is refused. Needs `radsec.port` or `dtls.port`; the files reload as `default`'s, the settings change with a restart |
 | `virtual-server.<name>.tacacs.tls.certificate`, `.tacacs.tls.key`, `.tacacs.tls.ca` | `default`'s | the same for its TACACS+ listener over TLS, with `.tacacs.tls.revocation`, … as `tacacs.tls.*` (TLS 1.3 only); needs `tacacs.tls.port` |
 | `virtual-server.<name>.radsec.connections` | `256` | its own pool of RadSec and plain TCP connections, which they share as `default`'s share `radsec.connections`; with a RadSec or TCP port only; changes with a restart |
@@ -223,11 +223,15 @@ nas.harbour-aps.virtual-server = harbour-guests
   - a **removed** one closes its ports (its NAS entries went with it);
   - one whose **port or address changed** opens the new port and keeps the old one answering, `draining`, so NAS
     clients can be moved over; close it with `POST /virtual-servers/<name>/ports/<port>/close` (`202`; `404` for an
-    unknown virtual server; the full token only) or a restart. A new port that cannot be bound is reported `failed`
+    unknown virtual server; the full token only) or a restart. RadSec, TCP, DTLS and TACACS+ ports move alike: the
+    old one keeps accepting connections until it is closed, and closing it closes the connections it accepted, so
+    their devices reconnect to the new one; a virtual server's port of a kind it no longer has closes at once, with
+    its connections. A new port that cannot be bound is reported `failed`
     with the reason and tried again in its place on the next reload, and the old one keeps listening; moving back to
     a port still draining listens there again.
 
-  Still with a restart only: `default`'s ports; RadSec, TCP, DTLS and TACACS+ ports and their address; removing a NAS
+  Still with a restart only: `default`'s ports; the connection pools and certificates of RadSec, TCP, DTLS and TACACS+
+  listeners, so a first listener of a pool's kind or a new virtual server with one; removing a NAS
   entry reached over RadSec, DTLS, TCP or TACACS+ or moving it to another virtual server (its connections are bound
   to it); giving an existing virtual server authentication settings of its own or taking them away; a new virtual
   server with proxy settings of its own; and API tokens (a reload that tries any but the last is refused and changes

@@ -37,6 +37,7 @@ final class ServerReload {
     private final VirtualServerHandlers handlers; // null without authentication
     private final AuthAgent authAgent; // null without authentication
     private final UdpAgent udpAgent;
+    private final RadsecAgent radsecAgent; // null without RadSec
     private final TacacsAgent tacacsAgent; // null without TACACS+
     private final Dictionary dictionary;
     private final int workers;
@@ -48,6 +49,7 @@ final class ServerReload {
             VirtualServerHandlers handlers,
             AuthAgent authAgent,
             UdpAgent udpAgent,
+            RadsecAgent radsecAgent,
             TacacsAgent tacacsAgent,
             Dictionary dictionary,
             int workers) {
@@ -57,6 +59,7 @@ final class ServerReload {
         this.handlers = handlers;
         this.authAgent = authAgent;
         this.udpAgent = udpAgent;
+        this.radsecAgent = radsecAgent;
         this.tacacsAgent = tacacsAgent;
         this.dictionary = dictionary;
         this.workers = workers;
@@ -76,19 +79,16 @@ final class ServerReload {
         java.util.Set<String> names = new TreeSet<>();
         current.all().forEach(v -> names.add(v.name()));
         next.all().forEach(v -> names.add(v.name()));
-        for (String name : names) { // V5b: listeners change with their stream NAS entries, at a restart
+        for (String name : names) { // V5: stream ports move like UDP ones; their pools and certificates do not yet
             VirtualServers.VirtualServer was = current.named(name);
             VirtualServers.VirtualServer now = next.named(name);
-            if (!peerPorts(was).equals(peerPorts(now))
-                    || !pools(was).equals(pools(now))
-                    || !tls(was).equals(tls(now))
-                    || (was != null
-                            && now != null
-                            && was.streams()
-                            && !was.host().equals(now.host()))) {
-                throw new ConfigException("virtual-server." + name + ": RadSec, TCP, DTLS and TACACS+ ports, their"
-                        + " connection pools and certificates change with a restart, as the NAS entries using them"
-                        + " do; nothing was reloaded");
+            if (was != null && now == null) {
+                continue; // removed: its listeners close with their connections
+            }
+            if (!pools(was).equals(pools(now)) || !tls(was).equals(tls(now))) {
+                throw new ConfigException("virtual-server." + name + ": the connection pools of its RadSec, TCP,"
+                        + " DTLS and TACACS+ listeners and their certificates change with a restart (a new pool:"
+                        + " a first listener of a kind, or a new virtual server with one); nothing was reloaded");
             }
         }
         if (!streamEntries.isEmpty()) { // their open connections would be decided by another virtual server
@@ -121,11 +121,6 @@ final class ServerReload {
             }
         }
         return next;
-    }
-
-    /** A virtual server's RadSec, TCP and DTLS ports, the same for one without them and one that is not there. */
-    private static Map<PortKind, Integer> peerPorts(VirtualServers.VirtualServer v) {
-        return v == null || v.index() == 0 ? Map.of() : v.peerPorts(); // default's are the transports' own
     }
 
     /** A virtual server's own TLS settings, the same for one without them and one that is not there. */
@@ -297,6 +292,12 @@ final class ServerReload {
             udpAgent.virtualServersChanged(next); // sockets opened, moved and closed when the agents next receive
             if (authAgent != null) {
                 authAgent.virtualServersChanged(next);
+            }
+            if (radsecAgent != null) { // V5: RadSec, TCP and DTLS listeners the same way
+                radsecAgent.virtualServersChanged(next);
+            }
+            if (tacacsAgent != null) {
+                tacacsAgent.virtualServersChanged(next);
             }
             retire(retired, retireGrace);
             String summary = "NAS entries: " + fresh.clients().size() + " (were " + before + ")"

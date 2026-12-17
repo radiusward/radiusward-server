@@ -10,6 +10,7 @@ import io.qameta.allure.Epic;
 import io.qameta.allure.Feature;
 import io.radiusward.common.config.Config;
 import io.radiusward.radius.codec.RadiusCode;
+import io.radiusward.testing.Await;
 import io.radiusward.testing.TestPki;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -156,20 +157,46 @@ class VirtualServerStreamsIT {
                     .as("nothing reloaded: venue still harbour's")
                     .isEqualTo(RadiusCode.ACCESS_ACCEPT);
 
-            Map<String, String> rehosted = new HashMap<>(settings);
-            rehosted.put("virtual-server.harbour.listen.host", "0.0.0.0");
-            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(rehosted))))
-                    .as("its listeners stay on the address they bound: a change is refused, not half done")
-                    .hasMessageContaining("change with a restart");
+            // V5: a reload moves harbour's TCP port; the old one accepts until it is closed, then closes its
+            // connections
+            RadsecAgent agent = radius.radsecAgent();
+            long acceptedBefore = agent.getTcp(RadsecAgent.Counter.CONNECTIONS_ACCEPTED);
+            try (java.net.Socket held = new java.net.Socket("127.0.0.1", harbourTcp)) {
+                Await.until(
+                        Duration.ofSeconds(10),
+                        "hotel's connection on harbour's old port accepted",
+                        () -> agent.getTcp(RadsecAgent.Counter.CONNECTIONS_ACCEPTED) == acceptedBefore + 1);
+                int newTcp = io.radiusward.testing.Ports.freePort();
+                Map<String, String> moved = new HashMap<>(settings);
+                moved.put("virtual-server.harbour.tcp.auth.port", Integer.toString(newTcp));
+                radius.reload(Config.of(moved));
+                Await.until(
+                        Duration.ofSeconds(10),
+                        "harbour's TCP listener moved",
+                        () -> radius.streamPort("harbour", "tcp-auth") == newTcp);
+                assertThat(tcp(newTcp, "guest-1", "lounge-pass", HOTEL))
+                        .as("the new port: harbour's entry and store")
+                        .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+                assertThat(tcp(harbourTcp, "guest-1", "lounge-pass", HOTEL))
+                        .as("the old port still serves devices not moved yet")
+                        .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+                assertThat(radius.stateJson()).contains("\"draining\":\"" + harbourTcp + "\"");
+                assertThat(api(radius, "/harbour"))
+                        .contains("{\"socket\":\"auth\",\"transport\":\"tcp\",\"port\":" + harbourTcp
+                                + ",\"state\":\"draining\"}");
 
-            Map<String, String> moved = new HashMap<>(settings);
-            moved.put("virtual-server.harbour.tcp.auth.port", Integer.toString(io.radiusward.testing.Ports.freePort()));
-            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(moved))))
-                    .hasMessageContaining(
-                            "DTLS and TACACS+ ports, their connection pools and certificates change with a restart");
-            assertThat(tcp(harbourTcp, "guest-1", "lounge-pass", HOTEL))
-                    .as("nothing reloaded")
-                    .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+                assertThat(radius.closePort("harbour", harbourTcp)).isTrue();
+                held.setSoTimeout(10_000);
+                assertThat(held.getInputStream().read())
+                        .as("closing the old port closes the connections it accepted")
+                        .isEqualTo(-1);
+                assertThat(org.assertj.core.api.Assertions.catchThrowable(
+                                () -> tcp(harbourTcp, "guest-1", "lounge-pass", HOTEL)))
+                        .as("the old port is gone: connecting is refused")
+                        .hasRootCauseInstanceOf(java.net.ConnectException.class);
+                assertThat(tcp(newTcp, "guest-1", "lounge-pass", HOTEL)).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+                assertThat(radius.stateJson()).doesNotContain("\"draining\":\"" + harbourTcp + "\"");
+            }
         }
     }
 
@@ -313,11 +340,26 @@ class VirtualServerStreamsIT {
                     .isEqualTo(-1);
             assertThat(radius.stateJson()).contains("\"dtls\":{\"port\":" + harbour + ",\"state\":\"listening\"}");
 
+            // V5: moved by a reload; the old socket answers until it is closed
+            int newDtls = io.radiusward.testing.Ports.freePort();
             Map<String, String> moved = new HashMap<>(settings);
-            moved.put("virtual-server.harbour.dtls.port", Integer.toString(io.radiusward.testing.Ports.freePort()));
-            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(moved))))
-                    .hasMessageContaining(
-                            "DTLS and TACACS+ ports, their connection pools and certificates change with a restart");
+            moved.put("virtual-server.harbour.dtls.port", Integer.toString(newDtls));
+            radius.reload(Config.of(moved));
+            Await.until(
+                    Duration.ofSeconds(10),
+                    "harbour's DTLS socket moved",
+                    () -> radius.streamPort("harbour", "dtls") == newDtls);
+            assertThat(dtls(newDtls, "venue-1", "guest-1", "lounge-pass")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+            assertThat(dtls(harbour, "venue-1", "guest-1", "lounge-pass"))
+                    .as("still draining")
+                    .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+            assertThat(radius.closePort("harbour", harbour)).isTrue();
+            Await.until(
+                    Duration.ofSeconds(10),
+                    "the old DTLS socket closed",
+                    () -> radius.streamPorts().stream().noneMatch(p -> p.port() == harbour));
+            assertThat(dtls(harbour, "venue-1", "guest-1", "lounge-pass")).isEqualTo(-1);
+            assertThat(dtls(newDtls, "venue-1", "guest-1", "lounge-pass")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
         }
     }
 
@@ -384,17 +426,53 @@ class VirtualServerStreamsIT {
 
             assertThat(radius.stateJson())
                     .contains("\"tacacs\":{\"tlsPort\":" + harbourTls + ",\"plainPort\":" + harbourPlain);
-            Map<String, String> moved = new HashMap<>(settings);
-            moved.put(
-                    "virtual-server.harbour.tacacs.plain.port",
-                    Integer.toString(io.radiusward.testing.Ports.freePort()));
-            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(moved))))
-                    .hasMessageContaining(
-                            "DTLS and TACACS+ ports, their connection pools and certificates change with a restart");
+            // V5: moved by a reload; the old listener accepts until closed, then closes what it accepted
+            try (TacacsTestClient held = TacacsTestClient.plain(harbourPlain, "harbour-key")) {
+                assertThat(answers(held)).isTrue();
+                int newPlain = io.radiusward.testing.Ports.freePort();
+                Map<String, String> moved = new HashMap<>(settings);
+                moved.put("virtual-server.harbour.tacacs.plain.port", Integer.toString(newPlain));
+                radius.reload(Config.of(moved));
+                Await.until(
+                        Duration.ofSeconds(10),
+                        "harbour's plain TACACS+ listener moved",
+                        () -> radius.streamPort("harbour", "tacacs-plain") == newPlain);
+                try (TacacsTestClient moving = TacacsTestClient.plain(newPlain, "harbour-key")) {
+                    assertThat(accounted(moving)).isTrue();
+                }
+                assertThat(answers(held))
+                        .as("a connection on the draining port goes on")
+                        .isTrue();
+                assertThat(radius.closePort("harbour", harbourPlain)).isTrue();
+                Await.until(
+                        Duration.ofSeconds(10),
+                        "the old listener and its connection closed",
+                        () -> radius.streamPorts().stream().noneMatch(p -> p.port() == harbourPlain));
+                assertThat(answers(held)).as("closed with its listener").isFalse();
+            }
         }
     }
 
     /** Whether one accounting request is answered with a reply that reads (ERROR here: no cluster). */
+    private static int nextSession = 0x3000;
+
+    /**
+     * Whether one accounting record on {@code device}'s connection, left open, gets a reply: a session of its own in
+     * single-connection mode, so the connection stays for the next (RFC 8907 §4.3).
+     */
+    private static boolean answers(TacacsTestClient device) {
+        try {
+            device.send(device.acctRequest(
+                    nextSession++,
+                    io.radiusward.tacacs.codec.Tacacs.FLAG_SINGLE_CONNECT,
+                    "task_id=7",
+                    "service=shell"));
+            return device.receive() != null;
+        } catch (IOException e) {
+            return false; // closed
+        }
+    }
+
     private static boolean accounted(TacacsTestClient device) throws IOException {
         try (device) {
             device.send(device.acctRequest(0x2002, 0, "task_id=7", "service=shell"));
@@ -474,6 +552,8 @@ class VirtualServerStreamsIT {
             client.send(AuthAgentTest.accessRequest(1, user, password, DtlsIT.DTLS));
             byte[] answer = client.receive(1_500);
             return answer == null ? -1 : answer[0] & 0xFF;
+        } catch (javax.net.ssl.SSLException e) {
+            return -1; // no handshake: nothing listens there
         }
     }
 
@@ -485,5 +565,25 @@ class VirtualServerStreamsIT {
     /** The answer's code to one Access-Request over RadSec with a client certificate for {@code cn}; -1 for none. */
     private static int radsec(int port, String cn, String user, String password) throws Exception {
         return Logins.radsec(port, TestPki.clientContext(pki.client(cn), pki.ca, "TLSv1.3"), user, password);
+    }
+
+    /** {@code GET /virtual-servers<path>}'s body. */
+    private static String api(RadiusServer radius, String path) throws Exception {
+        com.sun.net.httpserver.HttpServer http =
+                com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        http.createContext("/virtual-servers", new VirtualServersApi("streams-api-token-1234", radius));
+        http.start();
+        try (java.net.http.HttpClient client = java.net.http.HttpClient.newHttpClient()) {
+            return client.send(
+                            java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:"
+                                            + http.getAddress().getPort() + "/virtual-servers" + path))
+                                    .header("Authorization", "Bearer streams-api-token-1234")
+                                    .GET()
+                                    .build(),
+                            java.net.http.HttpResponse.BodyHandlers.ofString())
+                    .body();
+        } finally {
+            http.stop(0);
+        }
     }
 }
