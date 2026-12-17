@@ -181,10 +181,10 @@ radiusward_server_dtls_total{server="1",result="paused"}
 # HELP radiusward_server_dtls_associations Open DTLS associations
 # TYPE radiusward_server_dtls_associations gauge
 radiusward_server_dtls_associations{server="1"}
-# HELP radiusward_server_radsec_tls_reloads_total Changes of the RadSec certificate, key, CA or CRL files: loaded, or failed (previous kept)
+# HELP radiusward_server_radsec_tls_reloads_total Changes of the RadSec certificate, key, CA or CRL files: loaded, or failed (previous kept); by what they serve: default's (radsec) or a virtual server's own (radsec:<name>)
 # TYPE radiusward_server_radsec_tls_reloads_total counter
-radiusward_server_radsec_tls_reloads_total{server="1",result="loaded"}
-radiusward_server_radsec_tls_reloads_total{server="1",result="failed"}
+radiusward_server_radsec_tls_reloads_total{server="1",use="radsec",result="loaded"}
+radiusward_server_radsec_tls_reloads_total{server="1",use="radsec",result="failed"}
 # HELP radiusward_server_proxy_requests_total Access-Requests proxied to home servers (ADR 0037)
 # TYPE radiusward_server_proxy_requests_total counter
 radiusward_server_proxy_requests_total{server="1",home="a",result="requests"}

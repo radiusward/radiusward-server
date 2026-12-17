@@ -139,7 +139,11 @@ A record is answered SUCCESS only after the cluster committed it. A device that 
 server; a record sent again, in a new session or to another RADIUS server, is recognised and kept once. The sinks
 write them in every storage mode: PostgreSQL `tacacs_accounting` (kept for `tacacs.retention`, 90 days by default),
 `{"type":"tacacs",…}` lines in the file sink, the Kafka topic `radiusward.tacacs`
-([operations/export.md](operations/export.md)).
+([operations/export.md](operations/export.md)). Each record names the
+[virtual server](configuration.md#virtual-servers-server) whose listener its device reached: the column
+`virtual_server` (`default` for `default`'s and for records from before RADIUS servers named it), and
+`"virtual_server"` in the JSON, left out for `default`. A virtual server's TACACS+ listener over TLS can present a
+certificate of its own (`virtual-server.<name>.tacacs.tls.*`).
 
 To check a deployment end to end, send a load and compare what was acknowledged with the export:
 

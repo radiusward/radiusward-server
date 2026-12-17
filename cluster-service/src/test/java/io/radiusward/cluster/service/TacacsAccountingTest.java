@@ -49,6 +49,7 @@ class TacacsAccountingTest {
         e.putRemoteAddress(new byte[0], 0, 0);
         byte[] args = "\u000ctask_id=4321".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
         e.putArguments(args, 0, args.length);
+        e.virtualServer(""); // default's
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
 

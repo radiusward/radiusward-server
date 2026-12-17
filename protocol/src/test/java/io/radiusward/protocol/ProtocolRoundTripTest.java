@@ -102,6 +102,45 @@ class ProtocolRoundTripTest {
         assertThat(d.virtualServer()).isEmpty();
     }
 
+    /** A TACACS+ record names its virtual server from schema version 11 (ADR 0074); before, it reads as default's. */
+    @Test
+    void aTacacsRecordNamesItsVirtualServerFromVersion11() {
+        TacacsAccountingEncoder encoder = new TacacsAccountingEncoder();
+        encoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
+                .correlationId(3L)
+                .serverId(1)
+                .deviceId(7);
+        encoder.putUser(new byte[] {'e', 'v', 'e'}, 0, 3);
+        encoder.putPort(new byte[0], 0, 0);
+        encoder.putRemoteAddress(new byte[0], 0, 0);
+        encoder.putArguments(new byte[0], 0, 0);
+        encoder.virtualServer("harbour");
+        headerDecoder.wrap(buffer, 0);
+        TacacsAccountingDecoder d = new TacacsAccountingDecoder().wrapAndApplyHeader(buffer, 0, headerDecoder);
+        skipToVirtualServer(d);
+        assertThat(d.virtualServer()).isEqualTo("harbour");
+
+        MessageHeaderEncoder old = new MessageHeaderEncoder();
+        encoder.wrapAndApplyHeader(buffer, 0, old).correlationId(4L).serverId(1).deviceId(7);
+        old.version(10); // a RADIUS server before the field: no virtual server written
+        encoder.putUser(new byte[0], 0, 0);
+        encoder.putPort(new byte[0], 0, 0);
+        encoder.putRemoteAddress(new byte[0], 0, 0);
+        encoder.putArguments(new byte[0], 0, 0);
+        headerDecoder.wrap(buffer, 0);
+        TacacsAccountingDecoder v10 = new TacacsAccountingDecoder().wrapAndApplyHeader(buffer, 0, headerDecoder);
+        assertThat(v10.actingVersion()).isEqualTo(10);
+        skipToVirtualServer(v10);
+        assertThat(v10.virtualServer()).as("read as default's").isEmpty();
+    }
+
+    private static void skipToVirtualServer(TacacsAccountingDecoder d) {
+        d.skipUser();
+        d.skipPort();
+        d.skipRemoteAddress();
+        d.skipArguments();
+    }
+
     @Test
     void committedAndRejected() {
         new AccountingCommittedEncoder()

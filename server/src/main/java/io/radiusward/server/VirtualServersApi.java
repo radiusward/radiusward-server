@@ -416,7 +416,7 @@ final class VirtualServersApi implements HttpHandler {
             others(json, "auth", server.ports("auth"), v.index());
         }
         for (PortKind kind : v.peerPorts().keySet()) { // RadSec, DTLS, TACACS+, TCP (V5b–V5d), in kind order
-            stream(json, kind.apiSocket, kind.apiTransport, server.port(v, kind));
+            stream(json, kind.apiSocket, kind.apiTransport, server.port(v, kind), certificate(v, kind));
         }
         json.end();
         boolean pools = false;
@@ -495,13 +495,26 @@ final class VirtualServersApi implements HttpHandler {
     }
 
     /** A RadSec or plain TCP listener (V5b); its requests are counted with the UDP socket of their kind. */
-    private static void stream(JsonWriter json, String socket, String transport, int port) {
+    private static void stream(JsonWriter json, String socket, String transport, int port, String certificate) {
         json.object()
                 .field("socket", socket)
                 .field("transport", transport)
                 .field("port", port)
-                .field("state", port >= 0 ? "listening" : "starting")
-                .end();
+                .field("state", port >= 0 ? "listening" : "starting");
+        if (certificate != null) {
+            json.field("certificate", certificate);
+        }
+        json.end();
+    }
+
+    /** {@code own} or {@code default}: whose certificate a TLS listener presents (ADR 0074); {@code null} for plain. */
+    private static String certificate(VirtualServers.VirtualServer v, PortKind kind) {
+        String family = switch (kind) {
+            case RADSEC, DTLS -> VirtualServers.RADSEC_TLS;
+            case TACACS_TLS -> VirtualServers.TACACS_TLS;
+            default -> null;
+        };
+        return family == null ? null : v.ownCertificate(family) ? "own" : "default";
     }
 
     private static void port(JsonWriter json, String socket, int port, long requests) {

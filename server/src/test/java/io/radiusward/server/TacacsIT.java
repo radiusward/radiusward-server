@@ -398,7 +398,7 @@ class TacacsIT {
                 .contains("radiusward_server_tacacs_total{server=\"1\",transport=\"tls\",result=\"authorization\"} 1")
                 .contains("radiusward_server_tacacs_total{server=\"1\",transport=\"plain\",result=\"replies\"} 0")
                 .contains("radiusward_server_tacacs_connections{server=\"1\"}")
-                .contains("radiusward_server_tacacs_tls_reloads_total{server=\"1\",result=\"loaded\"}")
+                .contains("radiusward_server_tacacs_tls_reloads_total{server=\"1\",use=\"tacacs\",result=\"loaded\"}")
                 .contains("radiusward_tls_certificate_expiry_timestamp_seconds{server=\"1\",use=\"tacacs\"}");
     }
 

@@ -48,15 +48,20 @@ public final class VirtualServers {
      *     other ports are the transports' own keys ({@code radsec.port}, ...), not here.
      * @param pools the size of its connection pools, one for each pool its ports take slots of (ADR 0074);
      *     {@code default}'s are the transports' own keys ({@code radsec.connections}, ...), not here
+     * @param tls its own TLS settings, below {@code virtual-server.<name>.} ({@code radsec.certificate},
+     *     {@code tacacs.tls.ca}, ...): a transport with none uses {@code default}'s certificate and CAs, one with a
+     *     certificate uses only its own settings (ADR 0074). Compared by value, so a reload sees a change
      */
     public record VirtualServer(
             String name,
             int index,
             String host,
             java.util.Map<PortKind, Integer> ports,
-            java.util.Map<ConnectionPool, Integer> pools) {
+            java.util.Map<ConnectionPool, Integer> pools,
+            java.util.Map<String, String> tls) {
 
         public VirtualServer {
+            tls = java.util.Collections.unmodifiableSortedMap(new java.util.TreeMap<>(tls));
             java.util.EnumMap<PortKind, Integer> copy = new java.util.EnumMap<>(PortKind.class);
             ports.forEach((k, v) -> {
                 if (v != null && v >= 0) {
@@ -77,6 +82,21 @@ public final class VirtualServers {
         /** With pools of the default size. */
         public VirtualServer(String name, int index, String host, java.util.Map<PortKind, Integer> ports) {
             this(name, index, host, ports, java.util.Map.of());
+        }
+
+        /** Using {@code default}'s certificates. */
+        public VirtualServer(
+                String name,
+                int index,
+                String host,
+                java.util.Map<PortKind, Integer> ports,
+                java.util.Map<ConnectionPool, Integer> pools) {
+            this(name, index, host, ports, pools, java.util.Map.of());
+        }
+
+        /** Whether it has a certificate of its own for {@code family} ({@link #RADSEC_TLS}, {@link #TACACS_TLS}). */
+        public boolean ownCertificate(String family) {
+            return tls.containsKey(family + "certificate");
         }
 
         /** One on UDP ports only; {@code authPort} -1 when authentication is off. */
@@ -302,7 +322,8 @@ public final class VirtualServers {
             ports.put(PortKind.DTLS, dtlsPort);
             ports.put(PortKind.TACACS_TLS, tacacsTls);
             ports.put(PortKind.TACACS_PLAIN, tacacsPlain);
-            list.add(new VirtualServer(name, indexes.get(name), ownHost, ports, pools(config, prefix, ports)));
+            list.add(new VirtualServer(
+                    name, indexes.get(name), ownHost, ports, pools(config, prefix, ports), tls(config, prefix, ports)));
         }
         java.util.Map<String, String> tokens = new java.util.LinkedHashMap<>();
         java.util.Map<String, String> holders = new java.util.HashMap<>();
@@ -354,6 +375,74 @@ public final class VirtualServers {
             }
         }
         return pools;
+    }
+
+    /** The TLS settings of RadSec and DTLS ({@code radsec.*}) and of TACACS+ over TLS. */
+    static final String RADSEC_TLS = "radsec.";
+
+    static final String TACACS_TLS = "tacacs.tls.";
+
+    /** The TLS settings below a family's prefix a virtual server may have of its own. */
+    private static final List<String> TLS_KEYS = List.of(
+            "certificate",
+            "key",
+            "ca",
+            "revocation",
+            "crl",
+            "ocsp.url",
+            "ocsp.timeout",
+            "revocation.soft.fail",
+            "reload",
+            "session.timeout",
+            "versions");
+
+    /**
+     * A virtual server's own TLS settings (ADR 0074), as {@code radsec.certificate = ...}: a certificate needs its key
+     * and CA, every other setting needs a certificate of its own (nothing mixes with {@code default}'s), and a family
+     * needs a listener that uses it.
+     */
+    private static java.util.Map<String, String> tls(
+            Config config, String prefix, java.util.Map<PortKind, Integer> ports) {
+        java.util.Map<String, String> tls = new java.util.TreeMap<>();
+        for (String family : List.of(RADSEC_TLS, TACACS_TLS)) {
+            String first = null;
+            for (String key : TLS_KEYS) {
+                if (family.equals(TACACS_TLS) && key.equals("versions")) {
+                    continue; // TACACS+ over TLS is TLS 1.3 only (RFC 9887)
+                }
+                if (config.has(prefix + family + key)) {
+                    tls.put(family + key, config.string(prefix + family + key).trim());
+                    first = first == null ? key : first;
+                }
+            }
+            if (first == null) {
+                continue;
+            }
+            String own = prefix + family;
+            if (!tls.containsKey(family + "certificate")) {
+                throw new ConfigException(own + first + ": needs " + own + "certificate; without one this virtual"
+                        + " server uses default's certificate and settings");
+            }
+            for (String required : List.of("key", "ca")) {
+                if (!tls.containsKey(family + required)) {
+                    throw new ConfigException(own + required + ": required with " + own + "certificate: a virtual"
+                            + " server with a certificate of its own takes no TLS setting from default's");
+                }
+            }
+            boolean listens = family.equals(RADSEC_TLS)
+                    ? used(ports, PortKind.RADSEC) || used(ports, PortKind.DTLS)
+                    : used(ports, PortKind.TACACS_TLS);
+            if (!listens) {
+                throw new ConfigException(own + "certificate: no listener of its own uses it ("
+                        + (family.equals(RADSEC_TLS) ? "radsec.port, dtls.port" : "tacacs.tls.port") + ")");
+            }
+        }
+        return tls;
+    }
+
+    private static boolean used(java.util.Map<PortKind, Integer> ports, PortKind kind) {
+        Integer port = ports.get(kind);
+        return port != null && port >= 0;
     }
 
     /** TACACS+ pools together number at most {@link TacacsLink#MAX_CONNECTIONS}: a route numbers its connection. */

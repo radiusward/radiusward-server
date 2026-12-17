@@ -14,6 +14,7 @@ import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
+import java.util.List;
 import java.util.Map;
 import javax.net.ssl.SSLEngine;
 import org.agrona.DirectBuffer;
@@ -98,6 +99,9 @@ final class RadsecAgent implements Agent {
     private final Listeners listeners = new Listeners();
 
     private final VirtualServers virtualServers;
+    /** The certificates of virtual servers with their own, for RadSec and DTLS (ADR 0074). */
+    private final VirtualServerTls ownTls;
+
     private final RadsecPeers peers;
     private final DtlsServer dtls; // null without DTLS
     private Selector selector;
@@ -147,6 +151,7 @@ final class RadsecAgent implements Agent {
             VirtualServers servers) {
         this.config = config;
         this.virtualServers = servers;
+        this.ownTls = VirtualServerTls.of(servers, VirtualServers.RADSEC_TLS); // their own needs radsec.enabled too
         this.registry = registry;
         this.link = link;
         this.clientIndex = Map.copyOf(clientIndex);
@@ -166,7 +171,15 @@ final class RadsecAgent implements Agent {
         this.tasks = new HandshakeTasks(config.handshakeThreads(), connections.capacity() + associations);
         this.dtls = config.dtls().enabled()
                 ? new DtlsServer(
-                        config, registry, peers, dtlsIndex, connectedNas, connections.capacity(), tasks, servers)
+                        config,
+                        registry,
+                        peers,
+                        dtlsIndex,
+                        connectedNas,
+                        connections.capacity(),
+                        tasks,
+                        servers,
+                        this::credentialsOf)
                 : null;
     }
 
@@ -244,6 +257,22 @@ final class RadsecAgent implements Agent {
         } catch (IOException e) {
             throw new IllegalStateException("cannot bind RadSec socket " + where, e);
         }
+    }
+
+    /** The credentials virtual server {@code index}'s RadSec and DTLS listeners use: its own, or default's. */
+    TlsCredentials credentialsOf(int index) {
+        TlsCredentials own = ownTls.credentials(index);
+        return own != null ? own : config.credentials();
+    }
+
+    /** The virtual servers with RadSec and DTLS certificates of their own, by name. */
+    Map<String, TlsCredentials> ownCredentials() {
+        return ownTls.byName();
+    }
+
+    private static void reloads(PrometheusWriter w, String radiusServer, String use, TlsCredentials c) {
+        w.sample(c.reloads(), "server", radiusServer, "use", use, "result", "loaded");
+        w.sample(c.reloadFailures(), "server", radiusServer, "use", use, "result", "failed");
     }
 
     /** The RadSec and plain TCP connection slots, a range per virtual server (ADR 0074). */
@@ -414,10 +443,12 @@ final class RadsecAgent implements Agent {
             channel.configureBlocking(false);
             channel.setOption(StandardSocketOptions.TCP_NODELAY, true);
             channel.setOption(StandardSocketOptions.SO_KEEPALIVE, true);
-            SSLEngine engine = config.credentials().current().createSSLEngine();
+            int vs = listener.virtualServer();
+            SSLEngine engine = credentialsOf(vs).current().createSSLEngine(); // its listener's certificate (ADR 0074)
             engine.setUseClientMode(false);
             engine.setNeedClientAuth(true);
-            engine.setEnabledProtocols(config.versions().toArray(String[]::new));
+            List<String> versions = ownTls.versions(vs);
+            engine.setEnabledProtocols((versions == null ? config.versions() : versions).toArray(String[]::new));
             StreamConnection c = new StreamConnection(
                     index,
                     connections.generation(index),
@@ -630,9 +661,10 @@ final class RadsecAgent implements Agent {
         if (config.credentials() != null) {
             w.counter(
                     "radiusward_server_radsec_tls_reloads_total",
-                    "Changes of the RadSec certificate, key, CA or CRL files: loaded, or failed (previous kept)");
-            w.sample(config.credentials().reloads(), "server", radiusServer, "result", "loaded");
-            w.sample(config.credentials().reloadFailures(), "server", radiusServer, "result", "failed");
+                    "Changes of the RadSec certificate, key, CA or CRL files: loaded, or failed (previous kept); by what"
+                            + " they serve: default's (radsec) or a virtual server's own (radsec:<name>)");
+            reloads(w, radiusServer, "radsec", config.credentials());
+            ownTls.byName().forEach((name, c) -> reloads(w, radiusServer, "radsec:" + name, c));
         }
     }
 

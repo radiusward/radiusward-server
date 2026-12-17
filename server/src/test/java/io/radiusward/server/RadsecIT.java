@@ -524,7 +524,8 @@ class RadsecIT {
         accepted(port, TestPki.clientContext(pki.client("nas-1"), renewed.ca), "TLSv1.3");
         assertThat(radiusServer.metrics())
                 .as("the renewed certificate is served without a restart")
-                .contains("radiusward_server_radsec_tls_reloads_total{server=\"1\",result=\"loaded\"} 1");
+                .contains(
+                        "radiusward_server_radsec_tls_reloads_total{server=\"1\",use=\"radsec\",result=\"loaded\"} 1");
     }
 
     @Test

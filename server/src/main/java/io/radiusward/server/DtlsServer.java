@@ -79,6 +79,9 @@ final class DtlsServer {
     private Listeners listeners = new Listeners();
 
     private final List<Socket> sockets = new java.util.ArrayList<>();
+    /** The credentials a virtual server's socket uses: its own, or default's. */
+    private final java.util.function.IntFunction<TlsCredentials> credentialsOf;
+
     private final VirtualServers virtualServers;
     private ByteBuffer datagramIn;
     private ByteBuffer datagramOut;
@@ -99,7 +102,9 @@ final class DtlsServer {
             AtomicIntegerArray connectedNas,
             int routeOffset,
             HandshakeTasks tasks,
-            VirtualServers servers) {
+            VirtualServers servers,
+            java.util.function.IntFunction<TlsCredentials> credentialsOf) {
+        this.credentialsOf = credentialsOf;
         this.virtualServers = servers;
         this.config = config;
         this.tasks = tasks;
@@ -336,7 +341,10 @@ final class DtlsServer {
             counts.increment(Counter.CONNECTIONS_REFUSED);
             return null;
         }
-        SSLEngine engine = config.credentials().currentDtls().createSSLEngine(from.getHostString(), from.getPort());
+        SSLEngine engine = credentialsOf // its socket's virtual server's certificate (ADR 0074)
+                .apply(socket.virtualServer)
+                .currentDtls()
+                .createSSLEngine(from.getHostString(), from.getPort());
         engine.setUseClientMode(false);
         engine.setNeedClientAuth(true);
         engine.setEnabledProtocols(new String[] {"DTLSv1.2"});

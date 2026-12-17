@@ -141,6 +141,7 @@ public final class ExportJson {
         field(out, "committed_at", Instant.ofEpochMilli(r.commitTime()).toString());
         field(out, "device_id", r.deviceId());
         field(out, "server_id", r.serverId());
+        virtualServer(out, r.virtualServer()); // ADR 0074: left out for default, as for events
         field(out, "record", r.type());
         field(out, "flags", r.flags());
         field(out, "user", emptyAsNull(r.user()));

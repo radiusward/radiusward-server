@@ -283,6 +283,7 @@ public final class PostgresSink implements AccountingSink {
                 ps.setString(16, r.argument("service"));
                 ps.setString(17, r.argument("cmd"));
                 ps.setArray(18, connection.createArrayOf("text", r.arguments().toArray()));
+                ps.setString(19, r.virtualServer());
                 ps.addBatch();
             }
             ps.executeBatch();
@@ -537,8 +538,8 @@ public final class PostgresSink implements AccountingSink {
     private static final String INSERT_TACACS = """
             INSERT INTO tacacs_accounting (event_id, log_position, committed_at, device_id, server_id, record, flags,
                 user_name, port, remote_address, privilege_level, authen_method, authen_type, authen_service, task_id,
-                service, cmd, arguments)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                service, cmd, arguments, virtual_server)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (event_id) DO NOTHING""";
 
     private static final String INSERT_EVENTS = "INSERT INTO accounting_event SELECT * FROM staging_event "

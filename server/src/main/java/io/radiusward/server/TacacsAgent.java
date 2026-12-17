@@ -17,6 +17,7 @@ import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 import javax.net.ssl.SSLEngine;
 import org.agrona.concurrent.Agent;
+import org.agrona.concurrent.UnsafeBuffer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -132,6 +133,9 @@ final class TacacsAgent implements Agent {
     private final Listeners listeners = new Listeners();
 
     private final VirtualServers virtualServers;
+    /** The certificates of virtual servers with their own (ADR 0074). */
+    private final VirtualServerTls ownTls;
+
     private Selector selector;
     private volatile boolean bound;
     private long now;
@@ -168,6 +172,7 @@ final class TacacsAgent implements Agent {
             int serverId,
             VirtualServers servers) {
         this.virtualServers = servers;
+        this.ownTls = VirtualServerTls.of(servers, VirtualServers.TACACS_TLS);
         this.config = config;
         this.registry = registry;
         this.clock = clock;
@@ -197,8 +202,33 @@ final class TacacsAgent implements Agent {
                 new AtomicIntegerArray(Math.max(1, names.length)));
         this.tasks = new HandshakeTasks(config.handshakeThreads(), connections.capacity());
         this.dispatcher = new TacacsDispatcher(
-                this, config, devices, connections, link, authorizations, cluster, serverId, names, deviceIds);
+                this,
+                config,
+                devices,
+                connections,
+                link,
+                authorizations,
+                cluster,
+                serverId,
+                names,
+                deviceIds,
+                virtualServerNames(servers));
         this.packets = dispatcher::packet;
+    }
+
+    /** Each virtual server's name as a command carries it (ADR 0074), by index; {@code default}'s stays empty. */
+    private static UnsafeBuffer[] virtualServerNames(VirtualServers servers) {
+        int length = 1;
+        for (VirtualServers.VirtualServer v : servers.all()) {
+            length = Math.max(length, v.index() + 1);
+        }
+        UnsafeBuffer[] names = new UnsafeBuffer[length];
+        for (VirtualServers.VirtualServer v : servers.all()) {
+            if (v.index() > 0) {
+                names[v.index()] = new UnsafeBuffer(v.name().getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            }
+        }
+        return names;
     }
 
     @Override
@@ -403,7 +433,7 @@ final class TacacsAgent implements Agent {
             channel.setOption(StandardSocketOptions.SO_KEEPALIVE, true);
             SSLEngine engine = null;
             if (tls) {
-                engine = config.credentials().current().createSSLEngine();
+                engine = credentialsOf(listener.virtualServer()).current().createSSLEngine(); // ADR 0074
                 engine.setUseClientMode(false);
                 engine.setNeedClientAuth(true);
                 engine.setEnabledProtocols(TacacsConfig.VERSIONS.toArray(String[]::new));
@@ -514,6 +544,22 @@ final class TacacsAgent implements Agent {
         return config.credentials();
     }
 
+    /** The credentials virtual server {@code index}'s TLS listener uses: its own, or default's. */
+    TlsCredentials credentialsOf(int index) {
+        TlsCredentials own = ownTls.credentials(index);
+        return own != null ? own : config.credentials();
+    }
+
+    private static void reloads(PrometheusWriter w, String radiusServer, String use, TlsCredentials c) {
+        w.sample(c.reloads(), "server", radiusServer, "use", use, "result", "loaded");
+        w.sample(c.reloadFailures(), "server", radiusServer, "use", use, "result", "failed");
+    }
+
+    /** The virtual servers with TACACS+ certificates of their own, by name. */
+    Map<String, TlsCredentials> ownCredentials() {
+        return ownTls.byName();
+    }
+
     /** The accounting commands waiting for their commit; {@code null} without a cluster. */
     TacacsAccountingPending pending() {
         return dispatcher.pending();
@@ -541,9 +587,10 @@ final class TacacsAgent implements Agent {
         if (config.credentials() != null) {
             w.counter(
                     "radiusward_server_tacacs_tls_reloads_total",
-                    "Changes of the TACACS+ certificate, key, CA or CRL files: loaded, or failed (previous kept)");
-            w.sample(config.credentials().reloads(), "server", radiusServer, "result", "loaded");
-            w.sample(config.credentials().reloadFailures(), "server", radiusServer, "result", "failed");
+                    "Changes of the TACACS+ certificate, key, CA or CRL files: loaded, or failed (previous kept); by"
+                            + " what they serve: default's (tacacs) or a virtual server's own (tacacs:<name>)");
+            reloads(w, radiusServer, "tacacs", config.credentials());
+            ownTls.byName().forEach((name, c) -> reloads(w, radiusServer, "tacacs:" + name, c));
         }
         TacacsAuthorizations authorizations = dispatcher.authorizations();
         if (authorizations != null && authorizations.rules() != null) {

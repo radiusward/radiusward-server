@@ -24,6 +24,8 @@ import java.util.UUID;
  * @param remoteAddress where the user came from; empty when none
  * @param arguments the record's arguments in order, each {@code name=value} (mandatory) or {@code name*value}
  *     (optional): {@code task_id}, {@code start_time}, {@code elapsed_time}, {@code service}, {@code cmd}, …
+ * @param virtualServer the virtual server whose listener the device reached (ADR 0074): {@code default} for its own
+ *     and for records from before RADIUS servers named it
  */
 public record TacacsRecord(
         UUID eventId,
@@ -39,7 +41,8 @@ public record TacacsRecord(
         int authenMethod,
         int authenType,
         int authenService,
-        List<String> arguments) {
+        List<String> arguments,
+        String virtualServer) {
 
     public static final int START = 0x02;
     public static final int STOP = 0x04;
@@ -47,6 +50,41 @@ public record TacacsRecord(
 
     public TacacsRecord {
         arguments = List.copyOf(arguments);
+        virtualServer = virtualServer == null || virtualServer.isEmpty() ? "default" : virtualServer;
+    }
+
+    /** A record of {@code default}'s, as before virtual servers named theirs. */
+    public TacacsRecord(
+            UUID eventId,
+            long logPosition,
+            long commitTime,
+            int deviceId,
+            int serverId,
+            int flags,
+            String user,
+            String port,
+            String remoteAddress,
+            int privilegeLevel,
+            int authenMethod,
+            int authenType,
+            int authenService,
+            List<String> arguments) {
+        this(
+                eventId,
+                logPosition,
+                commitTime,
+                deviceId,
+                serverId,
+                flags,
+                user,
+                port,
+                remoteAddress,
+                privilegeLevel,
+                authenMethod,
+                authenType,
+                authenService,
+                arguments,
+                "default");
     }
 
     public boolean isStart() {

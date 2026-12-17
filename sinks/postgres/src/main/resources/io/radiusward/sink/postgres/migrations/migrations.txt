@@ -4,3 +4,4 @@ V3__acct_multi_session_id.sql
 V4__server_id.sql
 V5__tacacs_accounting.sql
 V6__virtual_server.sql
+V7__tacacs_virtual_server.sql

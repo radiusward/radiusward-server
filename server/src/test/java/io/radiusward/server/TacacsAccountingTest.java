@@ -321,4 +321,64 @@ class TacacsAccountingTest {
             unbound.onClose();
         }
     }
+
+    /**
+     * ADR 0074: a record names the virtual server whose listener the device reached, harbour's on its port and
+     * default's (empty) on default's, so the sinks keep each tenant's administration apart.
+     */
+    @Test
+    void aRecordNamesTheVirtualServerWhoseListenerTheDeviceReached() throws Exception {
+        io.radiusward.common.config.Config config = io.radiusward.common.config.Config.of(java.util.Map.of(
+                "tacacs.enabled", "true",
+                "tacacs.plain.port", "0",
+                "nas.local.address", "127.0.0.1",
+                "nas.local.secret", "radius-secret",
+                "nas.local.tacacs.key", KEY,
+                "virtual-server.harbour.accounting.port", "0",
+                "virtual-server.harbour.tacacs.plain.port", "0",
+                "nas.hotel.address", "127.0.0.1",
+                "nas.hotel.secret", "hotel-secret",
+                "nas.hotel.tacacs.key", "harbour-key"));
+        config = config.with(java.util.Map.of("nas.hotel.virtual-server", "harbour"));
+        VirtualServers servers = VirtualServers.from(config, "127.0.0.1", 0, -1);
+        cluster = new TacacsClusterLink();
+        agent = new TacacsAgent(
+                TacacsConfig.from(config, "127.0.0.1"),
+                NasRegistry.from(config),
+                System::nanoTime,
+                null,
+                null,
+                cluster,
+                1,
+                servers);
+        runner = new AgentRunner(new SleepingMillisIdleStrategy(1), Throwable::printStackTrace, null, agent);
+        AgentRunner.startOnThread(runner);
+        Await.until(TIMEOUT, "the TACACS+ agent bound", agent::bound);
+        int harbour = agent.localPort(servers.named("harbour").index(), false);
+        try (TacacsTestClient hotel = TacacsTestClient.plain(harbour, "harbour-key");
+                TacacsTestClient local = TacacsTestClient.plain(agent.localPort(false), KEY)) {
+            hotel.send(hotel.acctRequest(0x61, 0, "task_id=1"));
+            Await.until(TIMEOUT, "harbour's record for the cluster", () -> commandsSeen() == 1);
+            local.send(local.acctRequest(0x62, 0, "task_id=2"));
+            Await.until(TIMEOUT, "default's record for the cluster", () -> commandsSeen() == 2);
+            assertThat(seen).as("the virtual server each command names").containsExactly("harbour", "");
+        }
+    }
+
+    private final List<String> seen = new ArrayList<>();
+
+    /** Takes the commands written for the cluster off the ring, keeping the virtual server each names; how many. */
+    private int commandsSeen() {
+        MessageHeaderDecoder header = new MessageHeaderDecoder();
+        TacacsAccountingDecoder command = new TacacsAccountingDecoder();
+        cluster.toCluster.read((type, buffer, index, length) -> {
+            command.wrapAndApplyHeader(buffer, index, header);
+            command.skipUser(); // the variable fields in their order, up to the last
+            command.skipPort();
+            command.skipRemoteAddress();
+            command.skipArguments();
+            seen.add(command.virtualServer());
+        });
+        return seen.size();
+    }
 }
