@@ -147,8 +147,9 @@ Dependabot (`.github/dependabot.yml`) proposes updates of the pinned GitHub Acti
   ([ADR 0069](docs/adr/0069-kafka-sink.md)).
 - **Logging (Phase 1+):** Log4j2 async loggers; never log per packet on the hot path, never block the
   logging thread; parameterized, garbage-free calls only.
-- **Docker stays optional for development:** `./mvnw verify` and `-Pe2e` never need it; only the image,
-  compose and `-Plinux` do. Container and durability changes come with a `linux-tests` scenario.
+- **Docker stays optional for development:** `./mvnw verify` and `-Pe2e` never need it (their tests that use a
+  container skip without Docker and must run in CI, `-Dradiusward.require.docker=true`); only the image, compose and
+  `-Plinux` do. Container and durability changes come with a `linux-tests` scenario.
 - **Configuration** goes through `Config` (properties + `RADIUSWARD_*` env); document new keys in
   `docs/configuration.md`. Read values with its checked readers (`atLeast`, `integer(key, default, min, max)`, `port`,
   `positive`, `choice`, `choices`, `namesWhere`) rather than checking them by hand, so every key reports a bad value the

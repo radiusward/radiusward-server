@@ -245,6 +245,26 @@ final class ProcessCluster implements AutoCloseable {
         return radiusPorts.get(radiusServer);
     }
 
+    /**
+     * Waits until the cluster runs state version {@code version} or later: a fresh cluster activates what all its members
+     * run a few seconds after it starts (ADR 0005), and rules of later versions (session identities from 7, TACACS+
+     * records from 10) apply only from then.
+     */
+    void awaitActiveVersion(int version) {
+        // from the members' /state over HTTP: an admin client per poll would start a media driver each time
+        io.radiusward.testing.Await.until(
+                java.time.Duration.ofSeconds(60),
+                "state version " + version + " active",
+                () -> List.of("node-0", "node-1", "node-2").stream()
+                        .filter(this::running)
+                        .anyMatch(n -> number(state(n), "stateVersionActive") >= version));
+    }
+
+    /** The management port of a member or RADIUS server: {@code /state}, {@code /ready} and its APIs. */
+    int managementPort(String name) {
+        return managementPorts.get(name);
+    }
+
     String state(String name) {
         try {
             HttpResponse<String> r = http.send(

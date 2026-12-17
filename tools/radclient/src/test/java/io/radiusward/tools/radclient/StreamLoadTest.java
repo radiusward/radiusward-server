@@ -210,6 +210,133 @@ class StreamLoadTest {
         }
     }
 
+    /**
+     * A server that hangs, then dies: its connections break with requests in flight and are refused when opened again. With {@code retryOtherServer} the
+     * requests in flight on them go to the other server once their timeout passes, as a NAS fails over; none is lost.
+     */
+    @Test
+    void theRequestsOfAServerThatDiesGoToTheOtherServer() throws Exception {
+        try (StreamResponder dies = new StreamResponder(SECRET, null, 0);
+                StreamResponder stays = new StreamResponder(SECRET, null, 0)) {
+            LoadGenerator.Settings settings = LoadGenerator.Settings.builder(
+                            List.of(at(dies.address()), at(stays.address())), SECRET)
+                    .nas(2)
+                    .sessions(50)
+                    .rate(300)
+                    .duration(Duration.ofSeconds(4))
+                    .interim(Duration.ofSeconds(1))
+                    .timeout(Duration.ofMillis(500))
+                    .retries(3)
+                    .retryOtherServer(true)
+                    .stopAtEnd(true)
+                    .transport(new Transport(Transport.Kind.TCP, 1, null))
+                    .build();
+            Thread killer = new Thread(() -> {
+                try {
+                    Thread.sleep(1_500);
+                    dies.silent.set(true); // it hangs: what it gets now stays unanswered
+                    Thread.sleep(400);
+                    dies.close(); // then dies: its connections break and are refused again
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            killer.start();
+            LoadGenerator.Result r = new LoadGenerator(
+                            settings, new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8))
+                    .run();
+            killer.join();
+            assertThat(r.failed())
+                    .as("nothing lost: every request answered, by one server or the other")
+                    .isZero();
+            assertThat(r.acked()).isEqualTo(r.sent());
+            assertThat(stays.received.get())
+                    .as("the server that stays took the other's share")
+                    .isGreaterThan(dies.received.get());
+        }
+    }
+
+    /** Two servers over TCP, one connection each, a short timeout: a request goes to the other server soon. */
+    private static LoadGenerator.Settings twoServers(StreamResponder a, StreamResponder b) {
+        return LoadGenerator.Settings.builder(List.of(at(a.address()), at(b.address())), SECRET)
+                .nas(2)
+                .sessions(50)
+                .rate(300)
+                .duration(Duration.ofSeconds(4))
+                .interim(Duration.ofSeconds(1))
+                .timeout(Duration.ofMillis(500))
+                .retries(3)
+                .retryOtherServer(true)
+                .stopAtEnd(true)
+                .transport(new Transport(Transport.Kind.TCP, 1, null))
+                .build();
+    }
+
+    private static LoadGenerator.Result runWith(LoadGenerator.Settings settings, Runnable meanwhile) throws Exception {
+        Thread fault = new Thread(meanwhile);
+        fault.start();
+        LoadGenerator.Result r = new LoadGenerator(
+                        settings, new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8))
+                .run();
+        fault.join();
+        return r;
+    }
+
+    /**
+     * A server that hangs and stays up: its connection stays open but answers nothing. A request that times out there
+     * is never sent again on that connection; with {@code retryOtherServer} it goes to the other server.
+     */
+    @Test
+    void theRequestsOfAServerThatHangsAreAnsweredByTheOther() throws Exception {
+        try (StreamResponder hangs = new StreamResponder(SECRET, null, 0);
+                StreamResponder stays = new StreamResponder(SECRET, null, 0)) {
+            LoadGenerator.Result r = runWith(twoServers(hangs, stays), () -> {
+                sleep(1_500);
+                hangs.silent.set(true); // hangs, connection open, until the end of the run
+            });
+            assertThat(r.failed())
+                    .as("every request answered by the server that stays")
+                    .isZero();
+            assertThat(r.acked()).isEqualTo(r.sent());
+        }
+    }
+
+    /** Both servers die: nowhere to go, the requests wait for their own links and are given up; the run still ends. */
+    @Test
+    void withNoOtherServerUpTheRequestsAreGivenUpAndTheRunEnds() throws Exception {
+        try (StreamResponder a = new StreamResponder(SECRET, null, 0);
+                StreamResponder b = new StreamResponder(SECRET, null, 0)) {
+            LoadGenerator.Result r = runWith(twoServers(a, b), () -> {
+                sleep(1_500);
+                a.silent.set(true);
+                b.silent.set(true);
+                sleep(200);
+                close(a);
+                close(b);
+            });
+            assertThat(r.failed()).as("lost: no server left to answer").isPositive();
+            assertThat(r.acked() + r.failed())
+                    .as("each request answered or given up")
+                    .isEqualTo(r.sent());
+        }
+    }
+
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void close(StreamResponder responder) {
+        try {
+            responder.close();
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
     @Test
     void aConnectionTheServerDropsIsOpenedAgainAndItsRequestsResent() throws Exception {
         try (StreamResponder responder = new StreamResponder(SECRET, null, 40)) {

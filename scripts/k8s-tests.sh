@@ -11,7 +11,7 @@
 #   KEEP=1 scripts/k8s-tests.sh          # keep the cluster afterwards (kubectl --context kind-rw-k8s-test)
 #   SKIP_BUILD=1 scripts/k8s-tests.sh    # use an image radiusward:k8s-test that is already built
 #   scripts/k8s-tests.sh leader-kill     # only the named scenarios (baseline leader-kill member-roll server-roll
-#                                        # replace-volume restore-quorum loadbalancer; opt-in: scale)
+#                                        # virtual-server replace-volume restore-quorum loadbalancer; opt-in: scale)
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -20,7 +20,7 @@ ns=radiusward
 release=rw
 image=radiusward:k8s-test
 out="$root/testing/k8s-tests/target"
-scenarios=("${@:-baseline loadbalancer leader-kill member-roll server-roll replace-volume restore-quorum}")
+scenarios=("${@:-baseline loadbalancer leader-kill member-roll server-roll virtual-server replace-volume restore-quorum}")
 read -r -a scenarios <<<"${scenarios[*]}"
 failures=0
 # per scenario, for the JUnit XML the published test report reads (docs/plans/test-reports.md)
@@ -175,6 +175,10 @@ server:
     - {name: pods, address: 10.244.0.0/16, secret: testing123, id: 1001}
     # the client outside the cluster, by its own address only: a rewritten source address would make it unknown
     - {name: outside, address: $outside_ip/32, secret: testing123, id: 1002}
+    # the pods again, as NAS devices of the virtual server harbour, with a secret of their own (ADR 0074)
+    - {name: pods-harbour, address: 10.244.0.0/16, secret: harbour123, id: 1003, virtualServer: harbour}
+  virtualServers:
+    - {name: harbour, ports: {acct: 21813, auth: 21812}}
   auth:
     enabled: true
     stores:
@@ -200,6 +204,20 @@ start_load() {
   k run load --image="$image" --image-pull-policy=Never --restart=Never \
     --overrides='{"spec":{"securityContext":{"runAsUser":10001}}}' -- radclient load \
     --server "$(server_ip 0):1813,$(server_ip 1):1813" --retry-other-server --secret testing123 --nas 5 \
+    --duration "${seconds}s" --timeout 3s --retries 3 "$@" >/dev/null
+  until [[ "$(k get pod load -o jsonpath='{.status.phase}')" == Running ]]; do sleep 1; done
+}
+
+# start_harbour_load <seconds> [radclient load options]: the same through the virtual server harbour's own ports and
+# NAS entry (ADR 0074), Access-Requests to its own authentication port
+start_harbour_load() {
+  local seconds=$1
+  shift
+  k delete pod load --ignore-not-found --wait >/dev/null 2>&1
+  k run load --image="$image" --image-pull-policy=Never --restart=Never \
+    --overrides='{"spec":{"securityContext":{"runAsUser":10001}}}' -- radclient load \
+    --server "$(server_ip 0):21813,$(server_ip 1):21813" --retry-other-server --secret harbour123 --nas 5 \
+    --auth-server "$(server_ip 0):21812,$(server_ip 1):21812" \
     --duration "${seconds}s" --timeout 3s --retries 3 "$@" >/dev/null
   until [[ "$(k get pod load -o jsonpath='{.status.phase}')" == Running ]]; do sleep 1; done
 }
@@ -268,6 +286,24 @@ scenario_server-roll() {
   k rollout restart statefulset/"$release-radiusward-server" >/dev/null
   k rollout status statefulset/"$release-radiusward-server" --timeout=400s >/dev/null
   finish_load server-roll
+}
+
+# virtual-server: the virtual server harbour from the chart (ADR 0074): accounting and Access-Requests on its own ports
+# with its own NAS entry and secret, through both RADIUS servers while they restart in turn. Nothing lost, nothing
+# counted as from an unknown NAS: its packets are harbour's, not default's.
+scenario_virtual-server() {
+  log "virtual-server: load on harbour's own ports while both RADIUS servers restart in turn"
+  local before after
+  before=$(unknown_nas)
+  start_harbour_load 120 --sessions 500 --rate 200 --interim 10s --access-rate 20 --first-session 4000000
+  sleep 10
+  k rollout restart statefulset/"$release-radiusward-server" >/dev/null
+  k rollout status statefulset/"$release-radiusward-server" --timeout=400s >/dev/null
+  finish_load virtual-server
+  after=$(unknown_nas) # counters start again with a restarted server: more than before means unknown packets
+  if ((after > before)); then
+    fail "virtual-server: $((after - before)) packets from an unknown NAS on harbour's ports"
+  fi
 }
 
 snapshot() {
