@@ -196,7 +196,10 @@ class SqlStoreTest {
                 }
             });
             waiter.start();
-            Thread.sleep(200);
+            io.radiusward.testing.Await.until(
+                    Duration.ofSeconds(5),
+                    "the waiter blocked in borrow()",
+                    () -> waiter.getState() == Thread.State.TIMED_WAITING || waiter.getState() == Thread.State.WAITING);
             waiter.interrupt();
             waiter.join(5_000);
             assertThat(failure.get()).hasMessageContaining("interrupted waiting for a database connection");

@@ -305,14 +305,20 @@ class ProxyIT {
         assertThat(send(port, pap("f1@partner.example", "x", "aa-bb-cc-00-00-05"), Duration.ofSeconds(1)))
                 .as("a does not answer: neither does the RADIUS server")
                 .isNull();
-        Thread.sleep(800); // a is dead after proxy.dead.after without an answer
+        Await.until( // a is dead after proxy.dead.after without an answer
+                Duration.ofSeconds(5),
+                "a counted dead",
+                () -> radiusServer.metrics().contains("radiusward_server_proxy_home_alive{server=\"1\",home=\"a\"} 0"));
         byte[] request = pap("f2@partner.example", "x", "aa-bb-cc-00-00-06");
         assertForTheNas(send(port, request, Duration.ofSeconds(3)), request, RadiusCode.ACCESS_ACCEPT);
         assertThat(b.requests).as("the next one in the pool").hasSize(1);
 
         a.mode = FakeHomeServer.Mode.ACCEPT; // answers Status-Server again
         Await.until(Duration.ofSeconds(5), "a Status-Server to the home server", () -> a.statusServers.get() > 0);
-        Thread.sleep(300);
+        Await.until(
+                Duration.ofSeconds(5),
+                "a alive again on its answer",
+                () -> radiusServer.metrics().contains("radiusward_server_proxy_home_alive{server=\"1\",home=\"a\"} 1"));
         int before = a.requests.size();
         byte[] back = pap("f3@partner.example", "x", "aa-bb-cc-00-00-07");
         assertForTheNas(send(port, back, Duration.ofSeconds(3)), back, RadiusCode.ACCESS_ACCEPT);

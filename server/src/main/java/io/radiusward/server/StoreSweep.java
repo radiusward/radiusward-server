@@ -35,7 +35,9 @@ final class StoreSweep implements Runnable {
         USERS,
         DISCONNECTED,
         CHANGED,
-        UNAVAILABLE
+        UNAVAILABLE,
+        /** A sweep that ended early: the cluster did not answer, or it failed; the next one runs at the interval. */
+        FAILED
     }
 
     private final CoaConfig.Sweep config;
@@ -85,11 +87,13 @@ final class StoreSweep implements Runnable {
             try {
                 sweep();
             } catch (TimeoutException e) {
+                increment(Counter.FAILED);
                 LOG.warn("store sweep: the cluster did not answer, next sweep in {}", config.interval());
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt(); // stopping: the flag stays for whoever asked
                 return;
             } catch (RuntimeException e) {
+                increment(Counter.FAILED);
                 LOG.warn("store sweep failed", e);
             }
             long rest = config.interval().toNanos() - (System.nanoTime() - started);

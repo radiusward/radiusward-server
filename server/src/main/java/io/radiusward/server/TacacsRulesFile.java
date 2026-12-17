@@ -63,10 +63,24 @@ final class TacacsRulesFile {
         modified = seen;
         try {
             rules = TacacsRules.read(path, knownDevice);
+            reloads.incrementAndGet();
             LOG.info("TACACS+ rules reloaded: {} from {}", rules.size(), path);
         } catch (RuntimeException e) {
+            reloadFailures.incrementAndGet();
             LOG.warn("TACACS+ rules not reloaded, the previous ones stay: {}", e.getMessage());
         }
+    }
+
+    private final java.util.concurrent.atomic.AtomicLong reloads = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong reloadFailures = new java.util.concurrent.atomic.AtomicLong();
+
+    /** Changes of the file seen by its check: loaded, and refused (the previous rules kept). */
+    void writeMetrics(io.radiusward.common.management.PrometheusWriter w, String radiusServer) {
+        w.counter(
+                "radiusward_server_tacacs_rules_reloads_total",
+                "Changes of the TACACS+ rules file (tacacs.rules): loaded, or refused and the previous rules kept");
+        w.sample(reloads.get(), "server", radiusServer, "result", "loaded");
+        w.sample(reloadFailures.get(), "server", radiusServer, "result", "failed");
     }
 
     /**

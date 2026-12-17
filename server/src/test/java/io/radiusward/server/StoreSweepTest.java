@@ -437,7 +437,10 @@ class StoreSweepTest extends HandlerFixture {
         cluster.fillRing(); // the cluster client is behind: queries fail at once
         StoreSweep s = sweep(new CoaConfig.Sweep(true, Duration.ofMillis(20), 1_000_000, false), handler());
         s.start();
-        Thread.sleep(100);
+        Await.until(
+                Duration.ofSeconds(5),
+                "two sweeps ended by the cluster's timeout",
+                () -> s.get(StoreSweep.Counter.FAILED) >= 2); // and run again at the next interval
         assertThat(s.alive()).as("a timeout does not end the thread").isTrue();
         assertThat(s.get(StoreSweep.Counter.SWEEPS)).isZero();
         cluster.resume();
@@ -460,8 +463,8 @@ class StoreSweepTest extends HandlerFixture {
         // no CoA service: the sweep fails at once and the thread sleeps for the hour to the next one
         StoreSweep sweep = new StoreSweep(new CoaConfig.Sweep(true, Duration.ofHours(1), 20, false), null, null);
         sweep.start();
-        Thread.sleep(200);
-        assertThat(sweep.alive()).isTrue();
+        Await.until(Duration.ofSeconds(5), "the sweep failed", () -> sweep.get(StoreSweep.Counter.FAILED) == 1);
+        assertThat(sweep.alive()).as("waiting for the next sweep, an hour away").isTrue();
         sweep.stop();
         Await.until(Duration.ofSeconds(5), "interrupted in its wait", () -> !sweep.alive());
     }

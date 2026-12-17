@@ -12,6 +12,7 @@ import io.radiusward.eap.EapPacket;
 import io.radiusward.eap.EapTlsPeer;
 import io.radiusward.eap.MsChap;
 import io.radiusward.radius.codec.RadiusPacket;
+import io.radiusward.testing.Await;
 import io.radiusward.testing.TestPki;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -520,15 +521,23 @@ class EapTlsTest {
         TestPki renewed = new TestPki(dir, "renewed");
         java.nio.file.Files.copy(renewed.serverPem, chain, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         touch(chain, 10_000);
-        Thread.sleep(5);
+        Await.until(Duration.ofSeconds(5), "the change seen and refused", () -> {
+            credentials.current(); // looks at the files once its 1 ms interval has passed
+            return credentials.reloadFailures() >= 1;
+        });
         assertThat(credentials.current())
                 .as("a new certificate without its key")
                 .isSameAs(first);
-        assertThat(credentials.reloadFailures()).isEqualTo(1);
+        assertThat(credentials.reloadFailures())
+                .as("refused, at each look while the pair does not match")
+                .isPositive();
 
         java.nio.file.Files.copy(renewed.serverKey, key, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         touch(key, 20_000);
-        Thread.sleep(5);
+        Await.until(Duration.ofSeconds(5), "the renewed pair loaded", () -> {
+            credentials.current();
+            return credentials.reloads() == 1;
+        });
         javax.net.ssl.SSLContext second = credentials.current();
         assertThat(second).isNotSameAs(first);
         assertThat(credentials.reloads()).isEqualTo(1);
@@ -541,9 +550,11 @@ class EapTlsTest {
                 .isEqualTo(AccessHandler.ACCEPT);
         var metrics = new io.radiusward.common.management.PrometheusWriter();
         h.writeMetrics(metrics, "1");
-        assertThat(metrics.finish())
-                .contains("radiusward_server_eap_tls_reloads_total{server=\"1\",result=\"loaded\"} 1")
-                .contains("radiusward_server_eap_tls_reloads_total{server=\"1\",result=\"failed\"} 1");
+        String text = metrics.finish();
+        assertThat(text).contains("radiusward_server_eap_tls_reloads_total{server=\"1\",result=\"loaded\"} 1");
+        assertThat(MetricsText.sum(text, "radiusward_server_eap_tls_reloads_total", "result=\"failed\""))
+                .as("the refused change counted")
+                .isPositive();
         assertThat(h.metrics().eapOutcome("tls", "succeeded")).isEqualTo(1);
         assertThat(h.eapTls().notAfterMillis())
                 .as("the renewed certificate's expiry, for the alert")

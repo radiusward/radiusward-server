@@ -69,6 +69,9 @@ public final class DynamicClients implements AutoCloseable {
     private volatile Int2ObjectHashMap<Entry> found = new Int2ObjectHashMap<>();
     private volatile Int2ObjectHashMap<Long> missing = new Int2ObjectHashMap<>();
     private final Thread thread;
+    /** The clock of the entries' lifetimes, as {@link #find}'s callers read it; tests move it. */
+    private final java.util.function.LongSupplier clockMillis;
+
     private volatile boolean closed;
 
     /**
@@ -76,6 +79,18 @@ public final class DynamicClients implements AutoCloseable {
      * @param max entries held at once; beyond it no more are added until some expire
      */
     DynamicClients(List<int[]> networks, Source source, Duration lifetime, Duration negativeTtl, int max) {
+        this(networks, source, lifetime, negativeTtl, max, System::currentTimeMillis);
+    }
+
+    /** As above with the clock entries are stamped and expired by. */
+    DynamicClients(
+            List<int[]> networks,
+            Source source,
+            Duration lifetime,
+            Duration negativeTtl,
+            int max,
+            java.util.function.LongSupplier clockMillis) {
+        this.clockMillis = clockMillis;
         this.networks = networks.toArray(int[][]::new);
         this.source = source;
         this.lifetimeMillis = lifetime.toMillis();
@@ -169,6 +184,16 @@ public final class DynamicClients implements AutoCloseable {
         return null;
     }
 
+    /** Whether the look-up thread has no address queued or in hand (tests: a look-up that was not asked for). */
+    boolean idle() {
+        return queue.isEmpty() && pending.isEmpty();
+    }
+
+    /** Whether the look-up thread waits for addresses (tests). */
+    boolean waitingForWork() {
+        return thread.getState() == Thread.State.TIMED_WAITING && queue.isEmpty();
+    }
+
     private boolean inNetworks(int address) {
         for (int[] n : networks) {
             int mask = n[1] == 0 ? 0 : -1 << (32 - n[1]);
@@ -189,7 +214,7 @@ public final class DynamicClients implements AutoCloseable {
                 return;
             }
             if (address == null) {
-                expire(System.currentTimeMillis());
+                expire(clockMillis.getAsLong());
                 continue;
             }
             try {
@@ -202,7 +227,7 @@ public final class DynamicClients implements AutoCloseable {
 
     private void lookup(int address) {
         counts.increment(Counter.LOOKUPS);
-        long now = System.currentTimeMillis();
+        long now = clockMillis.getAsLong();
         InetAddress ip = NasRegistry.inet(address);
         Row row;
         try {

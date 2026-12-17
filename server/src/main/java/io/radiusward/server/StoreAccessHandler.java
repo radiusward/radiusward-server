@@ -285,6 +285,10 @@ final class StoreAccessHandler implements AccessHandler, AutoCloseable {
     public void writeMetrics(PrometheusWriter w, String radiusServer) {
         replies.writeMetrics(w, radiusServer);
         metrics.write(w, radiusServer, stores);
+        RulesFile rules = policies.rules();
+        if (rules != null) {
+            rules.writeMetrics(w, radiusServer);
+        }
     }
 
     /** The reply items' encoder and its counters. */

@@ -10,9 +10,11 @@ import io.qameta.allure.Epic;
 import io.qameta.allure.Feature;
 import io.qameta.allure.Link;
 import io.radiusward.client.TacacsClient;
+import io.radiusward.testing.Await;
 import io.radiusward.testing.Ports;
 import io.radiusward.tools.admin.AdminClient;
 import io.radiusward.tools.radclient.TacacsLoad;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -57,15 +59,19 @@ class TacacsFailoverIT extends E2eTestBase {
         long appliedBefore = applied();
 
         TacacsLoad.Result[] result = new TacacsLoad.Result[1];
+        TacacsLoad first = load(startTime, 400);
         Thread runner = new Thread(() -> {
             try {
-                result[0] = load(startTime, 400).run();
+                result[0] = first.run();
             } catch (Exception e) {
                 throw new RuntimeException(e);
             }
         });
         runner.start();
-        Thread.sleep(4_000);
+        Await.until(Duration.ofSeconds(30), "the load under way", () -> first.acknowledgedSoFar() >= 1200);
+        assertThat(runner.isAlive())
+                .as("the fault comes under load, not after it")
+                .isTrue();
         String leader = cluster.awaitLeader();
         cluster.kill(leader);
         runner.join();

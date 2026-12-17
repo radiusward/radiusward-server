@@ -91,9 +91,10 @@ class ExporterIT {
                 .start()) {
             cluster.awaitLeader();
             cluster.awaitServersConnected();
-            CompletableFuture<LoadGenerator.Result> load =
-                    CompletableFuture.supplyAsync(() -> load(cluster, Duration.ofSeconds(12)));
-            Thread.sleep(5_000);
+            LoadGenerator generator = generator(cluster, Duration.ofSeconds(12));
+            CompletableFuture<LoadGenerator.Result> load = CompletableFuture.supplyAsync(() -> run(generator));
+            Await.until(Duration.ofSeconds(30), "the load under way", () -> generator.acknowledgedSoFar() >= 5000);
+            assertThat(load).as("the fault comes under load, not after it").isNotDone();
             int exporting = awaitExporter(cluster, -1);
             cluster.stopNode(exporting);
             int next = awaitExporter(cluster, exporting);
@@ -352,34 +353,40 @@ class ExporterIT {
         return s == null || s.equals("null") ? null : s.substring(1, s.length() - 1);
     }
 
-    private static LoadGenerator.Result load(LocalCluster cluster, Duration duration) {
+    /** The load, built but not running: a test reads its progress while it runs. */
+    private static LoadGenerator generator(LocalCluster cluster, Duration duration) {
+        return new LoadGenerator(
+                LoadGenerator.Settings.builder(
+                                List.of(
+                                        new InetSocketAddress(
+                                                "127.0.0.1",
+                                                cluster.radiusServer(0).radiusPort()),
+                                        new InetSocketAddress(
+                                                "127.0.0.1",
+                                                cluster.radiusServer(1).radiusPort())),
+                                FakeNas.SECRET)
+                        .nas(10)
+                        .sessions(2000)
+                        .rate(2000)
+                        .duration(duration)
+                        .interim(Duration.ofSeconds(1))
+                        .timeout(Duration.ofSeconds(3))
+                        .retries(4)
+                        .retryOtherServer(true)
+                        .stopAtEnd(true)
+                        .build(),
+                new PrintStream(System.out));
+    }
+
+    private static LoadGenerator.Result run(LoadGenerator generator) {
         try {
-            return new LoadGenerator(
-                            LoadGenerator.Settings.builder(
-                                            List.of(
-                                                    new InetSocketAddress(
-                                                            "127.0.0.1",
-                                                            cluster.radiusServer(0)
-                                                                    .radiusPort()),
-                                                    new InetSocketAddress(
-                                                            "127.0.0.1",
-                                                            cluster.radiusServer(1)
-                                                                    .radiusPort())),
-                                            FakeNas.SECRET)
-                                    .nas(10)
-                                    .sessions(2000)
-                                    .rate(2000)
-                                    .duration(duration)
-                                    .interim(Duration.ofSeconds(1))
-                                    .timeout(Duration.ofSeconds(3))
-                                    .retries(4)
-                                    .retryOtherServer(true)
-                                    .stopAtEnd(true)
-                                    .build(),
-                            new PrintStream(System.out))
-                    .run();
+            return generator.run();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    private static LoadGenerator.Result load(LocalCluster cluster, Duration duration) {
+        return run(generator(cluster, duration));
     }
 }

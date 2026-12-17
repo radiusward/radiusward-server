@@ -29,6 +29,8 @@ final class RulesFile {
     private final Function<String, Boolean> known;
     private final LongSupplier clockMillis;
     private volatile Rules rules;
+    private final java.util.concurrent.atomic.AtomicLong reloads = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong reloadFailures = new java.util.concurrent.atomic.AtomicLong();
     private volatile long modified;
     private volatile long nextCheck;
 
@@ -81,9 +83,20 @@ final class RulesFile {
             }
             modified = m;
             rules = Rules.parse(Files.readString(path, StandardCharsets.UTF_8), known);
+            reloads.incrementAndGet();
             LOG.info("rules {} reloaded: {} rules", path, rules.rules().size());
         } catch (IOException | Rules.RuleException e) {
+            reloadFailures.incrementAndGet();
             LOG.warn("rules {}: not reloaded, the previous rules stay: {}", path, e.getMessage());
         }
+    }
+
+    /** Changes of the file loaded, and refused (the previous rules kept), since it was opened. */
+    void writeMetrics(io.radiusward.common.management.PrometheusWriter w, String radiusServer) {
+        w.counter(
+                "radiusward_server_rules_reloads_total",
+                "Changes of the authorization rules file (auth.rules): loaded, or refused and the previous rules kept");
+        w.sample(reloads.get(), "server", radiusServer, "result", "loaded");
+        w.sample(reloadFailures.get(), "server", radiusServer, "result", "failed");
     }
 }

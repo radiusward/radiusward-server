@@ -77,7 +77,7 @@ class DynamicClientsTest {
         assertThat(clients.find(0x0A020005, System.currentTimeMillis()))
                 .as("outside the networks")
                 .isNull();
-        Thread.sleep(50);
+        Await.until(Duration.ofSeconds(5), "no look-up left", clients::idle);
         assertThat(asked.get()).isEqualTo(1);
         assertThat(clients.get(DynamicClients.Counter.FOUND)).isEqualTo(1);
         assertThat(clients.size()).isEqualTo(1);
@@ -85,18 +85,19 @@ class DynamicClientsTest {
 
     @Test
     void unknownAddressesAreNotAskedForAgainBeforeTheNegativeTtl() throws Exception {
+        java.util.concurrent.atomic.AtomicLong now = new java.util.concurrent.atomic.AtomicLong(1_000_000);
         clients = new DynamicClients(
-                List.of(new int[] {NET, 16}), source(), Duration.ofHours(1), Duration.ofMillis(300), 100);
+                List.of(new int[] {NET, 16}), source(), Duration.ofHours(1), Duration.ofMillis(300), 100, now::get);
         int unknown = NET + 9;
-        clients.find(unknown, System.currentTimeMillis());
-        Thread.sleep(150);
+        clients.find(unknown, now.get());
+        Await.until(Duration.ofSeconds(5), "missing", () -> clients.get(DynamicClients.Counter.NOT_FOUND) == 1);
         for (int i = 0; i < 5; i++) {
-            assertThat(clients.find(unknown, System.currentTimeMillis())).isNull();
+            assertThat(clients.find(unknown, now.get())).isNull();
         }
         assertThat(asked.get()).as("one lookup within the negative TTL").isEqualTo(1);
-        Thread.sleep(300);
-        clients.find(unknown, System.currentTimeMillis());
-        Thread.sleep(150);
+        now.addAndGet(301); // past the negative TTL
+        clients.find(unknown, now.get());
+        Await.until(Duration.ofSeconds(5), "missing again", () -> clients.get(DynamicClients.Counter.NOT_FOUND) == 2);
         assertThat(asked.get()).as("asked again after it").isEqualTo(2);
         assertThat(clients.get(DynamicClients.Counter.NOT_FOUND)).isEqualTo(2);
     }
@@ -136,7 +137,7 @@ class DynamicClientsTest {
         assertThat(await(NET + 1)).isNotNull();
         clients.find(NET + 2, System.currentTimeMillis());
         Await.until(Duration.ofSeconds(5), "asked.get() == 2", () -> asked.get() == 2);
-        Thread.sleep(50);
+        Await.until(Duration.ofSeconds(5), "the look-up of " + (NET + 2) + " done", clients::idle);
         assertThat(clients.find(NET + 2, System.currentTimeMillis()))
                 .as("nas.dynamic.max reached")
                 .isNull();
@@ -338,18 +339,19 @@ class DynamicClientsTest {
 
     @Test
     void aFullTableDropsOnlyWhatIsPastItsTime() throws Exception {
+        java.util.concurrent.atomic.AtomicLong now = new java.util.concurrent.atomic.AtomicLong(1_000_000);
         clients = new DynamicClients(
-                List.of(new int[] {NET, 16}), source(), Duration.ofMillis(300), Duration.ofMillis(300), 2);
-        clients.find(NET + 1, System.currentTimeMillis());
-        clients.find(NET + 9, System.currentTimeMillis()); // not in the source
+                List.of(new int[] {NET, 16}), source(), Duration.ofMillis(300), Duration.ofMillis(300), 2, now::get);
+        clients.find(NET + 1, now.get());
+        clients.find(NET + 9, now.get()); // not in the source
         Await.until(
                 Duration.ofSeconds(5),
                 "clients.get(DynamicClients.Counter.FOUND) == 1 && clients.get(DynamicClients.Counter.NOT_FOUND) == 1",
                 () -> clients.get(DynamicClients.Counter.FOUND) == 1
                         && clients.get(DynamicClients.Counter.NOT_FOUND) == 1);
-        Thread.sleep(400); // the first entry and miss are past their time
-        clients.find(NET + 2, System.currentTimeMillis());
-        clients.find(0x0A010109, System.currentTimeMillis()); // 10.1.1.9: not in the source either
+        now.addAndGet(400); // the first entry and miss are past their time
+        clients.find(NET + 2, now.get());
+        clients.find(0x0A010109, now.get()); // 10.1.1.9: not in the source either
         Await.until(
                 Duration.ofSeconds(5),
                 "clients.get(DynamicClients.Counter.FOUND) == 2 && clients.get(DynamicClients.Counter.NOT_FOUND) == 2",
@@ -357,21 +359,21 @@ class DynamicClientsTest {
                         && clients.get(DynamicClients.Counter.NOT_FOUND) == 2);
         assertThat(clients.size()).isEqualTo(2);
 
-        clients.find(NET + 3, System.currentTimeMillis()); // full: makes room
+        clients.find(NET + 3, now.get()); // full: makes room
         Await.until(
                 Duration.ofSeconds(5),
                 "clients.get(DynamicClients.Counter.FOUND) == 3",
                 () -> clients.get(DynamicClients.Counter.FOUND) == 3);
         assertThat(clients.get(DynamicClients.Counter.EXPIRED)).isEqualTo(1);
         assertThat(clients.size()).isEqualTo(2);
-        assertThat(clients.find(NET + 2, System.currentTimeMillis()))
+        assertThat(clients.find(NET + 2, now.get()))
                 .as("the younger entry is kept")
                 .isNotNull();
         int before = asked.get();
-        clients.find(0x0A010109, System.currentTimeMillis());
-        clients.find(NET + 9, System.currentTimeMillis());
+        clients.find(0x0A010109, now.get());
+        clients.find(NET + 9, now.get());
         Await.until(Duration.ofSeconds(5), "asked.get() == before + 1", () -> asked.get() == before + 1);
-        Thread.sleep(50);
+        Await.until(Duration.ofSeconds(5), "no look-up left", clients::idle);
         assertThat(asked.get())
                 .as("the old miss is asked for again, the young one is still kept")
                 .isEqualTo(before + 1);
@@ -430,12 +432,9 @@ class DynamicClientsTest {
     void closingInterruptsTheWaitingLookUpThread() throws Exception {
         DynamicClients waiting = new DynamicClients(
                 List.of(new int[] {NET, 16}), source(), Duration.ofMinutes(1), Duration.ofMinutes(1), 1);
-        Thread.sleep(100); // the thread waits for addresses to look up
+        Await.until(Duration.ofSeconds(5), "the thread waits for addresses", waiting::waitingForWork);
         waiting.close();
-        long deadline = System.nanoTime() + 2_000_000_000L;
-        while (waiting.alive() && System.nanoTime() < deadline) {
-            Thread.sleep(10);
-        }
+        Await.until(Duration.ofMillis(900), "stopped by the interrupt, not after its 1 s poll", () -> !waiting.alive());
         assertThat(waiting.alive())
                 .as("stopped by the interrupt, not after its 1 s poll")
                 .isFalse();

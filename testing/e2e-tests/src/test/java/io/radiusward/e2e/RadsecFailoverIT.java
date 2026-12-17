@@ -11,6 +11,7 @@ import io.qameta.allure.Feature;
 import io.qameta.allure.Link;
 import io.radiusward.client.RadiusClient;
 import io.radiusward.protocol.SessionStatus;
+import io.radiusward.testing.Await;
 import io.radiusward.testing.Ports;
 import io.radiusward.testing.TestPki;
 import io.radiusward.tools.admin.AdminClient;
@@ -92,7 +93,11 @@ class RadsecFailoverIT extends E2eTestBase {
             }
         });
         runner.start();
-        Thread.sleep(10_000);
+        // 500 Starts, then about 100 a second (sessions / interim): some 6 s in
+        Await.until(Duration.ofSeconds(30), "the load under way", () -> load.acknowledgedSoFar() >= 1_000);
+        assertThat(runner.isAlive())
+                .as("the fault comes under load, not after it")
+                .isTrue();
         cluster.kill("server-a");
         runner.join();
 

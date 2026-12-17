@@ -225,7 +225,17 @@ public final class LoadGenerator {
     /** {@link Settings#nasAttributes} wrapped once, copied into each request. */
     private final List<UnsafeBuffer> nasAttributes;
 
-    private long acked;
+    /** Written by the run's one thread, read by others while it runs ({@link #acknowledgedSoFar}). */
+    private final java.util.concurrent.atomic.AtomicLong acked = new java.util.concurrent.atomic.AtomicLong();
+
+    /**
+     * Accounting-Responses received so far, while the run goes on: for a test that injects a fault once the load is
+     * under way, instead of after a fixed time.
+     */
+    public long acknowledgedSoFar() {
+        return acked.get();
+    }
+
     private long failed;
     private final List<Long> latencies = new ArrayList<>();
 
@@ -359,7 +369,7 @@ public final class LoadGenerator {
 
                 ports.receive((r, answer, latency) -> {
                     latencies.add(latency);
-                    acked++;
+                    acked.incrementAndGet();
                     record(log, r, true, latency);
                 });
                 ports.expire(System.nanoTime(), r -> {
@@ -379,7 +389,7 @@ public final class LoadGenerator {
         long[] sorted = latencies.stream().mapToLong(Long::longValue).sorted().toArray();
         Result result = new Result(
                 sent,
-                acked,
+                acked.get(),
                 failed,
                 retransmissions,
                 RequestPort.percentile(sorted, 50),

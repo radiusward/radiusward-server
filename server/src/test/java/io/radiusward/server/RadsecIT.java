@@ -509,7 +509,18 @@ class RadsecIT {
                 java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 10_000);
         Files.setLastModifiedTime(chain, later);
         Files.setLastModifiedTime(key, later);
-        Thread.sleep(200);
+        javax.net.ssl.SSLContext trustsTheRenewed = TestPki.clientContext(pki.client("nas-1"), renewed.ca);
+        Await.until(
+                Duration.ofSeconds(10),
+                "the renewed certificate served",
+                () -> { // a connection makes it look
+                    try {
+                        accepted(port, trustsTheRenewed, "TLSv1.3");
+                        return true;
+                    } catch (Exception | AssertionError e) {
+                        return false; // still the old certificate: its CA is not the renewed one's
+                    }
+                });
         accepted(port, TestPki.clientContext(pki.client("nas-1"), renewed.ca), "TLSv1.3");
         assertThat(radiusServer.metrics())
                 .as("the renewed certificate is served without a restart")

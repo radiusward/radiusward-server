@@ -545,6 +545,10 @@ final class TacacsAgent implements Agent {
             w.sample(config.credentials().reloads(), "server", radiusServer, "result", "loaded");
             w.sample(config.credentials().reloadFailures(), "server", radiusServer, "result", "failed");
         }
+        TacacsAuthorizations authorizations = dispatcher.authorizations();
+        if (authorizations != null && authorizations.rules() != null) {
+            authorizations.rules().writeMetrics(w, radiusServer);
+        }
     }
 
     @Override
