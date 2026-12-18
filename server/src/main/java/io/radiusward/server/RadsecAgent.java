@@ -18,7 +18,6 @@ import java.util.List;
 import java.util.Map;
 import javax.net.ssl.SSLEngine;
 import org.agrona.DirectBuffer;
-import org.agrona.concurrent.Agent;
 import org.agrona.concurrent.MessageHandler;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -40,7 +39,7 @@ import org.apache.logging.log4j.Logger;
  * accounting: connections without TLS, bound to the NAS entry of their address when accepted (it must allow TCP),
  * signed with the entry's own secret; a packet of the other port's kind is discarded.
  */
-final class RadsecAgent implements Agent {
+final class RadsecAgent extends StreamAgentCore {
 
     private static final Logger LOG = LogManager.getLogger(RadsecAgent.class);
     private static final long HOUSEKEEPING_INTERVAL_NS = 100_000_000L;
@@ -95,13 +94,10 @@ final class RadsecAgent implements Agent {
     private final ByteBuffer reply = ByteBuffer.allocate(RadiusPacket.MAX_LENGTH);
 
     /** RadSec, plain TCP and DTLS listeners, default's and every virtual server's (ADR 0074, V5b, V5c). */
-    private final Listeners listeners = new Listeners();
-
     private final VirtualServers virtualServers;
     /** The certificates of virtual servers with their own, for RadSec and DTLS (ADR 0074). */
-    private volatile VirtualServerTls ownTls; // replaced by a reload (S3); read once per accepted connection
-
     private final RadsecPeers peers;
+
     private final DtlsServer dtls; // null without DTLS
     private final java.util.Set<PortKind> kinds;
     private Selector selector;
@@ -258,7 +254,7 @@ final class RadsecAgent implements Agent {
             dtls.closeSocket(l);
             return;
         }
-        for (int i = 0; i < connections.capacity(); i++) {
+        for (int i = 0; i < connections.used(); i++) {
             StreamConnection c = connections.get(i);
             if (c != null && c.listener == l) {
                 close(c);
@@ -278,28 +274,30 @@ final class RadsecAgent implements Agent {
         listeners.plan(servers);
     }
 
-    /** Closes a port a virtual server moved away from, with its connections; done when the agent next works. */
-    void closePort(int virtualServer, int port) {
-        listeners.close(virtualServer, port);
-    }
-
-    /** The listeners of the virtual servers and their state, for {@code /state} and the API; any thread. */
-    List<Listeners.Port> ports() {
-        return listeners.ports();
-    }
-
-    /** The credentials virtual server {@code index}'s RadSec and DTLS listeners use: its own, or default's. */
-    TlsCredentials credentialsOf(int index) {
-        TlsCredentials own = ownTls.credentials(index);
-        return own != null ? own : config.credentials();
-    }
-
     /** The stream entries in use, as a reload builds the next from. */
     StreamClients entries() {
         return link.entries();
     }
 
     /** The next stream entries from a reloaded configuration, on the transports this server runs (S4). */
+    @Override
+    ReloadPart reloadPart(io.radiusward.common.config.Config raw, NasRegistry fresh, VirtualServers next) {
+        StreamClients entries = nextEntries(raw, fresh); // S4: indexes kept, new entries after them
+        VirtualServerTls tls = VirtualServerTls.of(next, VirtualServers.RADSEC_TLS, ownTls()); // fails before changes
+        return new ReloadPart() {
+            @Override
+            public void tables() {
+                entries(entries);
+            }
+
+            @Override
+            public void sockets() { // V5: RadSec, TCP and DTLS listeners, certificates first (S3)
+                ownTls(tls);
+                virtualServersChanged(next);
+            }
+        };
+    }
+
     StreamClients nextEntries(io.radiusward.common.config.Config raw, NasRegistry fresh) {
         return StreamClients.of(
                 fresh,
@@ -328,7 +326,7 @@ final class RadsecAgent implements Agent {
 
     /** Closes what entries a reload removed, moved or rebound had open, on the agent's thread. */
     private void closeEntries(java.util.Set<Integer> indexes) {
-        for (int i = 0; i < connections.capacity(); i++) {
+        for (int i = 0; i < connections.used(); i++) {
             StreamConnection c = connections.get(i);
             if (c != null && c.nas >= 0 && indexes.contains(c.nas)) {
                 c.counters.increment(Counter.CLOSED_BY_RELOAD);
@@ -338,29 +336,6 @@ final class RadsecAgent implements Agent {
         if (dtls != null) {
             dtls.closeEntries(indexes);
         }
-    }
-
-    /** The certificates of virtual servers with their own, as a reload builds the next from. */
-    VirtualServerTls ownTls() {
-        return ownTls;
-    }
-
-    /**
-     * A reload's certificates of virtual servers with their own (S3), before its listeners change: new connections
-     * and associations take them, open ones keep their sessions.
-     */
-    void ownTls(VirtualServerTls next) {
-        this.ownTls = next;
-    }
-
-    /** The virtual servers with RadSec and DTLS certificates of their own, by name. */
-    Map<String, TlsCredentials> ownCredentials() {
-        return ownTls.byName();
-    }
-
-    private static void reloads(PrometheusWriter w, String radiusServer, String use, TlsCredentials c) {
-        w.sample(c.reloads(), "server", radiusServer, "use", use, "result", "loaded");
-        w.sample(c.reloadFailures(), "server", radiusServer, "use", use, "result", "failed");
     }
 
     /** The RadSec and plain TCP connection slots, a range per virtual server (ADR 0074). */
@@ -566,6 +541,7 @@ final class RadsecAgent implements Agent {
                 engine.beginHandshake();
                 c.key = channel.register(selector, SelectionKey.OP_READ, c);
                 connections.open(index, c);
+                listener.accepted();
             } catch (IOException | RuntimeException e) {
                 increment(Counter.CONNECTIONS_REFUSED);
                 LOG.debug("RadSec connection not set up: {}", e.toString());
@@ -611,6 +587,7 @@ final class RadsecAgent implements Agent {
                 c.listener = listener;
                 c.key = channel.register(selector, SelectionKey.OP_READ, c);
                 connections.open(index, c);
+                listener.accepted();
             } catch (IOException | RuntimeException e) {
                 tcpCounts.increment(Counter.CONNECTIONS_REFUSED);
                 LOG.debug("RADIUS over TCP connection not set up: {}", e.toString());
@@ -647,7 +624,7 @@ final class RadsecAgent implements Agent {
     /** A CoA or Disconnect-Request for a NAS: to its first established connection (RFC 6614 §2.5). */
     private void onCoa(int msgTypeId, DirectBuffer buffer, int index, int length) {
         int nas = buffer.getInt(index);
-        for (int i = 0; i < connections.capacity(); i++) {
+        for (int i = 0; i < connections.used(); i++) {
             StreamConnection c = connections.get(i);
             if (c != null && c.nas == nas) {
                 reply.clear();
@@ -701,7 +678,7 @@ final class RadsecAgent implements Agent {
     private void housekeeping() {
         long handshake = config.handshakeTimeout().toNanos();
         long idle = config.idleTimeout().toNanos();
-        for (int i = 0; i < connections.capacity(); i++) {
+        for (int i = 0; i < connections.used(); i++) {
             StreamConnection c = connections.get(i);
             if (c == null) {
                 continue;
@@ -719,6 +696,9 @@ final class RadsecAgent implements Agent {
     private void close(StreamConnection c) {
         if (!connections.close(c.index, c, c.generation, c.nas)) {
             return;
+        }
+        if (c.listener != null) {
+            c.listener.released();
         }
         c.counters.increment(Counter.CONNECTIONS_CLOSED);
         try {
@@ -757,6 +737,11 @@ final class RadsecAgent implements Agent {
     }
 
     /** The server certificate of RadSec and DTLS; {@code null} without one. */
+    @Override
+    TlsCredentials defaultCredentials() {
+        return config.credentials();
+    }
+
     TlsCredentials credentials() {
         return config.credentials();
     }
@@ -789,7 +774,7 @@ final class RadsecAgent implements Agent {
     @Override
     public void onClose() {
         tasks.close();
-        for (int i = 0; i < connections.capacity(); i++) {
+        for (int i = 0; i < connections.used(); i++) {
             StreamConnection c = connections.get(i);
             if (c != null) {
                 close(c);
@@ -804,17 +789,6 @@ final class RadsecAgent implements Agent {
             }
         }
         quietly(selector);
-    }
-
-    private static void quietly(java.io.Closeable c) {
-        if (c == null) {
-            return;
-        }
-        try {
-            c.close();
-        } catch (IOException | RuntimeException e) {
-            LOG.warn("closing the RadSec selector: {}", e.toString());
-        }
     }
 
     @Override

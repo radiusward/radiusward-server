@@ -121,10 +121,38 @@ final class VirtualServerHandlers implements AccessHandler, AutoCloseable {
         }
     }
 
-    /** {@code default}'s series only: a virtual server's own stores would repeat its labels. */
+    private volatile VirtualServerDirectory directory;
+
+    /** Who each index is: the name a virtual server's own stores' metrics carry. */
+    void directory(VirtualServerDirectory directory) {
+        this.directory = directory;
+    }
+
+    /**
+     * {@code default}'s series, and the store look-ups of every virtual server with stores of its own in the same
+     * families, labelled {@code virtual_server}: a tenant's store that fails shows. A removed one's are left out.
+     */
     @Override
     public void writeMetrics(PrometheusWriter w, String radiusServer) {
-        table.byVirtualServer[0].writeMetrics(w, radiusServer);
+        Table t = table;
+        AccessHandler first = t.byVirtualServer[0];
+        java.util.SortedMap<String, java.util.SortedMap<String, StoreLookups>> own = new java.util.TreeMap<>();
+        VirtualServerDirectory d = directory;
+        if (d != null) {
+            VirtualServerDirectory.Table names = d.table();
+            for (int i = 1; i < t.byVirtualServer.length; i++) {
+                AccessHandler h = t.byVirtualServer[i];
+                VirtualServerDirectory.Entry e = names.entry(i);
+                if (h != first && h instanceof StoreAccessHandler s && e.index() == i && !e.removed()) {
+                    own.put(e.name(), s.metrics().lookups());
+                }
+            }
+        }
+        if (first instanceof StoreAccessHandler s) {
+            s.writeMetrics(w, radiusServer, own);
+        } else {
+            first.writeMetrics(w, radiusServer);
+        }
     }
 
     /** Closes the virtual servers' own handlers; {@code default}'s is the RADIUS server's to close. */

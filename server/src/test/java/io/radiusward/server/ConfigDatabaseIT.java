@@ -247,6 +247,7 @@ class ConfigDatabaseIT {
                                     + " {\"accounting.port\": 0, \"auth.port\": 0, \"catch-all.address\": \"127.0.0.1/32\"}}",
                             null);
                     assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+                    assertThat(created.body()).as("its ports bound").doesNotContain("failedPorts");
                     String secret = field(created.body(), "secret");
                     assertThat(secret).hasSize(32);
                     try (Connection c = connect();
@@ -355,6 +356,29 @@ class ConfigDatabaseIT {
                             .isEqualTo(204);
                     assertThat(get(client, base + "/harbour").statusCode()).isEqualTo(404);
                     assertThat(decide(harbour, second)).isEqualTo(-1);
+
+                    // a port no configuration knows is busy (another program has it): stored and applied, and the
+                    // answer says which port did not bind and why
+                    try (java.net.DatagramSocket other =
+                            new java.net.DatagramSocket(new java.net.InetSocketAddress("127.0.0.1", 0))) {
+                        var busy = send(
+                                client,
+                                "POST",
+                                base,
+                                "{\"name\": \"marina\", \"settings\": {\"accounting.port\": " + other.getLocalPort()
+                                        + ", \"auth.port\": 0}}",
+                                null);
+                        assertThat(busy.statusCode()).as(busy.body()).isEqualTo(201);
+                        assertThat(busy.body())
+                                .contains("\"applied\":true")
+                                .contains("\"failedPorts\":[{\"socket\":\"accounting\",\"transport\":\"udp\","
+                                        + "\"port\":" + other.getLocalPort() + ",\"error\":\"cannot bind")
+                                .doesNotContain("\"socket\":\"auth\"");
+                        assertThat(radius.stateJson())
+                                .as("/state says so too, with the reason")
+                                .contains("\"accounting\":{\"port\":-1,\"state\":\"failed\"")
+                                .contains("\"failed\":\"cannot bind");
+                    }
                 } finally {
                     http.stop(0);
                 }

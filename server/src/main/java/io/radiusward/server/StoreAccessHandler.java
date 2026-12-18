@@ -283,8 +283,16 @@ final class StoreAccessHandler implements AccessHandler, AutoCloseable {
 
     @Override
     public void writeMetrics(PrometheusWriter w, String radiusServer) {
+        writeMetrics(w, radiusServer, new java.util.TreeMap<>());
+    }
+
+    /** As above, with the store look-ups of virtual servers with stores of their own, by name. */
+    void writeMetrics(
+            PrometheusWriter w,
+            String radiusServer,
+            java.util.SortedMap<String, java.util.SortedMap<String, StoreLookups>> own) {
         replies.writeMetrics(w, radiusServer);
-        metrics.write(w, radiusServer, stores);
+        metrics.write(w, radiusServer, stores, own);
         RulesFile rules = policies.rules();
         if (rules != null) {
             rules.writeMetrics(w, radiusServer);

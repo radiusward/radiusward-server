@@ -233,7 +233,7 @@ class VirtualServerStreamsIT {
                 assertThat(radius.stateJson()).contains("\"draining\":\"" + harbourTcp + "\"");
                 assertThat(api(radius, "/harbour"))
                         .contains("{\"socket\":\"auth\",\"transport\":\"tcp\",\"port\":" + harbourTcp
-                                + ",\"state\":\"draining\"}");
+                                + ",\"state\":\"draining\",\"connections\":1}"); // hotel's, held open
 
                 assertThat(radius.closePort("harbour", harbourTcp)).isTrue();
                 held.setSoTimeout(10_000);

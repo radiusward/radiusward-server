@@ -59,7 +59,19 @@ final class StoreLookups {
 
     /** Both families for every store, in name order. */
     static void write(PrometheusWriter w, String radiusServer, java.util.SortedMap<String, StoreLookups> stores) {
-        if (stores.isEmpty()) {
+        write(w, radiusServer, stores, new java.util.TreeMap<>());
+    }
+
+    /**
+     * {@code default}'s stores, then each virtual server's own (ADR 0074) in the same families with a
+     * {@code virtual_server} label; {@code default}'s carry none, as before.
+     */
+    static void write(
+            PrometheusWriter w,
+            String radiusServer,
+            java.util.SortedMap<String, StoreLookups> stores,
+            java.util.SortedMap<String, java.util.SortedMap<String, StoreLookups>> own) {
+        if (stores.isEmpty() && own.values().stream().allMatch(java.util.Map::isEmpty)) {
             return;
         }
         w.counter("radiusward_server_store_lookups_total", "Identity store look-ups by result (cache hits excluded)");
@@ -68,8 +80,16 @@ final class StoreLookups {
                 w.sample(s.result(r), "server", radiusServer, "store", name, "result", RESULTS[r]);
             }
         });
+        own.forEach((vs, lookups) -> lookups.forEach((name, s) -> {
+            for (int r = 0; r < RESULTS.length; r++) {
+                w.sample(
+                        s.result(r), "server", radiusServer, "virtual_server", vs, "store", name, "result", RESULTS[r]);
+            }
+        }));
         w.family("radiusward_server_store_lookup_seconds", "histogram", "How long identity store look-ups took");
         stores.forEach(
                 (name, s) -> w.histogram(BOUNDS, s.cumulative(), s.seconds(), "server", radiusServer, "store", name));
+        own.forEach((vs, lookups) -> lookups.forEach((name, s) -> w.histogram(
+                BOUNDS, s.cumulative(), s.seconds(), "server", radiusServer, "virtual_server", vs, "store", name)));
     }
 }

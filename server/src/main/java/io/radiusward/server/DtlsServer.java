@@ -491,7 +491,7 @@ final class DtlsServer {
      * @param offset where the packet starts in {@code buffer}
      */
     boolean coa(int nas, DirectBuffer buffer, int offset, int length) {
-        for (int i = 0; i < associations.capacity(); i++) {
+        for (int i = 0; i < associations.used(); i++) {
             Association a = associations.get(i);
             if (a != null && a.nas == nas) {
                 reply.clear();
@@ -513,7 +513,7 @@ final class DtlsServer {
     void housekeeping(long time, long handshakeTimeout) {
         now = time;
         long idle = config.dtls().idleTimeout().toNanos();
-        for (int i = 0; i < associations.capacity(); i++) {
+        for (int i = 0; i < associations.used(); i++) {
             Association a = associations.get(i);
             if (a == null) {
                 continue;
@@ -531,7 +531,7 @@ final class DtlsServer {
 
     /** Closes the associations of entries a reload removed, moved or rebound (S4), on the agent's thread. */
     void closeEntries(java.util.Set<Integer> indexes) {
-        for (int i = 0; i < associations.capacity(); i++) {
+        for (int i = 0; i < associations.used(); i++) {
             Association a = associations.get(i);
             if (a != null && a.nas >= 0 && indexes.contains(a.nas)) {
                 counts.increment(Counter.CLOSED_BY_RELOAD);
@@ -573,7 +573,7 @@ final class DtlsServer {
 
     /** Closes every association (with a close_notify) and the socket. */
     void close() throws IOException {
-        for (int i = 0; i < associations.capacity(); i++) {
+        for (int i = 0; i < associations.used(); i++) {
             Association a = associations.get(i);
             if (a != null) {
                 close(a);

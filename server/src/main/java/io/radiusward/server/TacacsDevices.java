@@ -5,7 +5,6 @@
 package io.radiusward.server;
 
 import io.radiusward.common.config.ConfigException;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -26,7 +25,7 @@ import java.util.TreeSet;
 final class TacacsDevices {
 
     /** The most indexes given since start, removed ones included: the size of the arrays that count by index. */
-    static final int MAX = 0xFFFF;
+    static final int MAX = StableIndexes.MAX;
 
     static final TacacsDevices NONE = new TacacsDevices(
             new String[0],
@@ -36,7 +35,7 @@ final class TacacsDevices {
             new int[0],
             Map.of(),
             Map.of(),
-            Map.of(),
+            StableIndexes.NONE,
             new PeerSlots.CertificateOnly(Map.of()));
 
     private final String[] names;
@@ -49,7 +48,7 @@ final class TacacsDevices {
     private final Map<String, Integer> tls;
     private final Map<String, Integer> plain;
     /** Every name ever given an index, removed ones too: never given another. */
-    private final Map<String, Integer> byName;
+    private final StableIndexes indexes;
 
     private final PeerSlots.CertificateOnly byCertificate;
 
@@ -61,7 +60,7 @@ final class TacacsDevices {
             int[] virtualServerOf,
             Map<String, Integer> tls,
             Map<String, Integer> plain,
-            Map<String, Integer> byName,
+            StableIndexes indexes,
             PeerSlots.CertificateOnly byCertificate) {
         this.names = names;
         this.devices = devices;
@@ -70,7 +69,7 @@ final class TacacsDevices {
         this.virtualServerOf = virtualServerOf;
         this.tls = tls;
         this.plain = plain;
-        this.byName = byName;
+        this.indexes = indexes;
         this.byCertificate = byCertificate;
     }
 
@@ -82,35 +81,23 @@ final class TacacsDevices {
     static TacacsDevices of(NasRegistry registry, Map<String, TacacsConfig.Device> configured, TacacsDevices previous) {
         Map<String, NasClient> entries = new HashMap<>();
         registry.clients().forEach(c -> entries.put(c.name(), c));
-        int size = previous.names.length;
-        for (String name : configured.keySet()) {
-            if (!previous.byName.containsKey(name)) {
-                size++;
+        for (String name : new TreeMap<>(configured).keySet()) { // before any index is given
+            if (!entries.containsKey(name)) {
+                throw new ConfigException("nas." + name + ".tacacs: no such NAS entry");
             }
         }
-        if (size > MAX) {
-            throw new ConfigException("nas: more than " + MAX + " TACACS+ devices given an index since start, removed"
-                    + " ones included; restart the RADIUS server to number them again");
-        }
+        StableIndexes indexes = StableIndexes.of(configured.keySet(), previous.indexes, "TACACS+ devices");
+        int size = indexes.size();
         String[] names = new String[size];
         TacacsConfig.Device[] devices = new TacacsConfig.Device[size];
         NasClient[] clients = new NasClient[size];
         int[] nasIds = new int[size];
         int[] virtualServerOf = new int[size];
-        Map<String, Integer> byName = new HashMap<>(previous.byName);
         Map<String, Integer> tls = new TreeMap<>();
         Map<String, Integer> plain = new TreeMap<>();
-        int next = previous.names.length;
         for (Map.Entry<String, TacacsConfig.Device> e : new TreeMap<>(configured).entrySet()) {
             NasClient nas = entries.get(e.getKey());
-            if (nas == null) {
-                throw new ConfigException("nas." + e.getKey() + ".tacacs: no such NAS entry");
-            }
-            Integer index = byName.get(e.getKey());
-            if (index == null) {
-                index = next++;
-                byName.put(e.getKey(), index);
-            }
+            int index = indexes.index(e.getKey());
             names[index] = e.getKey();
             devices[index] = e.getValue();
             clients[index] = nas;
@@ -131,7 +118,7 @@ final class TacacsDevices {
                 virtualServerOf,
                 Map.copyOf(tls),
                 Map.copyOf(plain),
-                Map.copyOf(byName),
+                indexes,
                 PeerSlots.certificateOnly(registry, tls));
     }
 
@@ -148,11 +135,7 @@ final class TacacsDevices {
             }
             NasClient was = previous.clients[i];
             NasClient now = i < clients.length ? clients[i] : null;
-            if (now == null
-                    || virtualServerOf[i] != previous.virtualServerOf[i]
-                    || was.network() != now.network()
-                    || was.prefixLength() != now.prefixLength()
-                    || !Arrays.equals(was.network6(), now.network6())
+            if (StableIndexes.movedOrGone(was, previous.virtualServerOf[i], now, now == null ? -1 : virtualServerOf[i])
                     || !Objects.equals(devices[i], previous.devices[i])) {
                 closing.add(i);
             }

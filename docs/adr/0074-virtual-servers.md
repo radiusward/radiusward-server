@@ -201,6 +201,22 @@ A review of virtual servers found, and this change fixes, with a test each:
 - Settings read at start only (`default`'s listeners and pools, which transports run, an existing virtual server's
   proxy settings) were accepted by a reload and ignored: a reload that changes one is refused (`RestartOnly`).
 
+The rest of that review, in a second change:
+- Ports the configuration cannot see: a reload that gives a virtual server a port another one still drains is
+  refused; a port that failed to bind is tried again every 10 seconds, not only on the next reload; an API write
+  answers which of its ports do not listen (`failedPorts`), and `/state` says `failed` with the reason.
+- Loops over the open peers (CoA, housekeeping, closing) stop at the highest slot taken since start, not at the
+  65,535 slots of the table: free slots are reused lowest first, so that stays near the most peers ever open.
+- For operators: closing a port answers `409` for one it listens on, `404` for one it does not have; a draining port
+  shows its `requests` (UDP) or `connections`; Access-Request results and a virtual server's own store look-ups have
+  metrics per virtual server; a reload says what it changed.
+- Code shared rather than repeated, each with its own tests: `StableIndexes` (indexes kept across reloads, behind the
+  stream entries and the TACACS+ devices), `PortPlan` (what a reload does to one port, UDP and stream alike; a
+  failed `port = 0` is now retried in its place on UDP too rather than taking a new slot), `StreamAgentCore`
+  (listeners and certificates of the RadSec and TACACS+ agents), `ReloadPart` (what each stream agent takes from a
+  reload, built at the check, put in use at the commit) and `RadiusServer.PortReport` (one port model for `/state`,
+  the API and closing a port).
+
 ## Consequences
 - Each virtual server needs its ports opened: a firewall rule and, on Kubernetes, the Service's ports (the chart's
   values list them). More sockets per server; a few per virtual server.

@@ -43,8 +43,17 @@ final class AuthMetrics {
         return eapOutcomes.get(EapConfig.type(method) * EAP_OUTCOMES.size() + EAP_OUTCOMES.indexOf(outcome));
     }
 
-    void write(PrometheusWriter w, String radiusServer, AuthStores stores) {
-        StoreLookups.write(w, radiusServer, new TreeMap<>(lookups));
+    /** The store look-ups by store name, as they are now. */
+    java.util.SortedMap<String, StoreLookups> lookups() {
+        return new TreeMap<>(lookups);
+    }
+
+    void write(
+            PrometheusWriter w,
+            String radiusServer,
+            AuthStores stores,
+            java.util.SortedMap<String, java.util.SortedMap<String, StoreLookups>> own) {
+        StoreLookups.write(w, radiusServer, new TreeMap<>(lookups), own);
         if (!stores.eap().methods().isEmpty()) {
             w.counter(
                     "radiusward_server_eap_total",

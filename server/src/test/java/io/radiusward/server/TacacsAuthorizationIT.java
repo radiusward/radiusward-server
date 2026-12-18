@@ -290,7 +290,7 @@ class TacacsAuthorizationIT {
             assertThat(client.authorize("eve", "service=shell", "cmd=").passed())
                     .as("not checked for changes")
                     .isFalse();
-            assertThat(radiusServer.reload(config)).endsWith("TACACS+ rules: 3");
+            assertThat(radiusServer.reload(config)).endsWith("TACACS+ rules: 3; nothing changed");
             assertThat(client.authorize("eve", "service=shell", "cmd=").passed())
                     .isTrue();
 

@@ -157,6 +157,9 @@ final class ServerAssembly {
         VirtualServerStats virtualServerStats = new VirtualServerStats(VirtualServers.MAX); // grows with reloads
         // who each virtual server is, for the agent, the workers and CoA alike: one table, one write per reload
         VirtualServerDirectory directory = new VirtualServerDirectory(virtualServers);
+        if (byVirtualServer != null) {
+            byVirtualServer.directory(directory); // names its own stores' metrics
+        }
         udp.virtualServers(virtualServers, virtualServerStats, directory);
         AeronCluster.Context clusterContext = new AeronCluster.Context()
                 .aeronDirectoryName(driver.aeronDirectoryName())
@@ -218,6 +221,7 @@ final class ServerAssembly {
                                         reservations.forWorker(w), coaHolder::get, coa.simultaneousUseWait())
                                 : reservations.forWorker(w));
                 worker.virtualServers(directory); // ADR 0074: its users' keys (V3), its name logged (V4)
+                worker.virtualServerStats(virtualServerStats); // its decisions per virtual server
                 workers.add(worker);
                 runnerList.add(new AgentRunner(
                         new org.agrona.concurrent.BackoffIdleStrategy(10, 20, 1_000, 1_000_000),

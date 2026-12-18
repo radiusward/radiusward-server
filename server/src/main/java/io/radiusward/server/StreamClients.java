@@ -28,13 +28,12 @@ import java.util.TreeSet;
 final class StreamClients {
 
     /** The most indexes given since start, removed ones included: the size of the arrays that count by index. */
-    static final int MAX = 0xFFFF;
+    static final int MAX = StableIndexes.MAX;
 
     static final StreamClients NONE = new StreamClients(
             new NasClient[0],
             new int[0],
-            new String[0],
-            Map.of(),
+            StableIndexes.NONE,
             Map.of(),
             Map.of(),
             Map.of(),
@@ -47,39 +46,36 @@ final class StreamClients {
     final NasClient[] clients;
 
     private final int[] virtualServerOf;
-    /** Each index's transport and entry name, {@code radsec:venue}, to keep indexes across reloads. */
-    private final String[] keys;
+    /** Each index's transport and entry name, {@code radsec:venue}, kept across reloads. */
+    private final StableIndexes indexes;
 
     private final Map<String, Integer> radsec;
     private final Map<String, Integer> dtls;
     private final Map<String, Integer> tcp;
     private final Map<String, RadsecConfig.Client> radsecClients;
     private final Map<String, RadsecConfig.Client> dtlsClients;
-    private final Map<String, Integer> byKey;
     private final PeerSlots.CertificateOnly radsecByCertificate;
     private final PeerSlots.CertificateOnly dtlsByCertificate;
 
     private StreamClients(
             NasClient[] clients,
             int[] virtualServerOf,
-            String[] keys,
+            StableIndexes indexes,
             Map<String, Integer> radsec,
             Map<String, Integer> dtls,
             Map<String, Integer> tcp,
             Map<String, RadsecConfig.Client> radsecClients,
             Map<String, RadsecConfig.Client> dtlsClients,
-            Map<String, Integer> byKey,
             PeerSlots.CertificateOnly radsecByCertificate,
             PeerSlots.CertificateOnly dtlsByCertificate) {
         this.clients = clients;
         this.virtualServerOf = virtualServerOf;
-        this.keys = keys;
+        this.indexes = indexes;
         this.radsec = radsec;
         this.dtls = dtls;
         this.tcp = tcp;
         this.radsecClients = radsecClients;
         this.dtlsClients = dtlsClients;
-        this.byKey = byKey;
         this.radsecByCertificate =
                 radsecByCertificate != null ? radsecByCertificate : new PeerSlots.CertificateOnly(Map.of());
         this.dtlsByCertificate =
@@ -114,31 +110,14 @@ final class StreamClients {
         }
         add(wanted, byName, plain, "tcp");
 
-        int size = previous.clients.length;
-        for (String key : wanted.keySet()) {
-            if (!previous.byKey.containsKey(key)) {
-                size++;
-            }
-        }
-        if (size > MAX) {
-            throw new ConfigException("nas: more than " + MAX + " RadSec, DTLS and TCP entries given an index since"
-                    + " start, removed ones included; restart the RADIUS server to number them again");
-        }
-        NasClient[] clients = new NasClient[size];
-        int[] virtualServerOf = new int[size];
-        String[] keys = Arrays.copyOf(previous.keys, size);
-        Map<String, Integer> byKey = new HashMap<>(previous.byKey); // removed ones too: never given again
-        int next = previous.clients.length;
+        StableIndexes indexes = StableIndexes.of(wanted.keySet(), previous.indexes, "RadSec, DTLS and TCP entries");
+        NasClient[] clients = new NasClient[indexes.size()];
+        int[] virtualServerOf = new int[indexes.size()];
         Map<String, Integer> radsec = new TreeMap<>();
         Map<String, Integer> dtls = new TreeMap<>();
         Map<String, Integer> tcp = new TreeMap<>();
         for (Map.Entry<String, NasClient> e : wanted.entrySet()) {
-            Integer index = byKey.get(e.getKey());
-            if (index == null) {
-                index = next++;
-                byKey.put(e.getKey(), index);
-                keys[index] = e.getKey();
-            }
+            int index = indexes.index(e.getKey());
             clients[index] = e.getValue();
             virtualServerOf[index] = registry.virtualServerOf(e.getValue());
             String transport = e.getKey().substring(0, e.getKey().indexOf(':'));
@@ -153,13 +132,12 @@ final class StreamClients {
         return new StreamClients(
                 clients,
                 virtualServerOf,
-                keys,
+                indexes,
                 Map.copyOf(radsec),
                 Map.copyOf(dtls),
                 Map.copyOf(tcp),
                 Map.copyOf(radsecAllowed),
                 Map.copyOf(dtlsAllowed),
-                Map.copyOf(byKey),
                 PeerSlots.certificateOnly(registry, radsecAllowed),
                 PeerSlots.certificateOnly(registry, dtlsAllowed));
     }
@@ -193,9 +171,7 @@ final class StreamClients {
                 continue;
             }
             NasClient now = i < clients.length ? clients[i] : null;
-            if (now == null
-                    || virtualServerOf[i] != previous.virtualServerOf[i]
-                    || !sameAddresses(was, now)
+            if (StableIndexes.movedOrGone(was, previous.virtualServerOf[i], now, now == null ? -1 : virtualServerOf[i])
                     || !Objects.equals(identity(previous, i), identity(this, i))) {
                 closing.add(i);
             }
@@ -203,15 +179,9 @@ final class StreamClients {
         return closing;
     }
 
-    private static boolean sameAddresses(NasClient a, NasClient b) {
-        return a.network() == b.network()
-                && a.prefixLength() == b.prefixLength()
-                && Arrays.equals(a.network6(), b.network6());
-    }
-
     /** The client certificate identity index {@code i} needs, {@code null} for any or none. */
     private static String identity(StreamClients t, int i) {
-        String key = t.keys[i];
+        String key = t.indexes.key(i);
         String name = key.substring(key.indexOf(':') + 1);
         RadsecConfig.Client c = key.startsWith("radsec:")
                 ? t.radsecClients.get(name)

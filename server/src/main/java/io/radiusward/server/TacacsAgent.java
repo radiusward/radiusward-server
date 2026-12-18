@@ -12,10 +12,8 @@ import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
-import java.util.Map;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 import javax.net.ssl.SSLEngine;
-import org.agrona.concurrent.Agent;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -34,7 +32,7 @@ import org.apache.logging.log4j.Logger;
  * <p>The agent owns the sockets and the connections: listeners, accepting, the TLS handshake and binding a device,
  * slots, housekeeping and closing. What a packet is and where it goes is the {@link TacacsDispatcher}'s.
  */
-final class TacacsAgent implements Agent {
+final class TacacsAgent extends StreamAgentCore {
 
     private static final Logger LOG = LogManager.getLogger(TacacsAgent.class);
     private static final long HOUSEKEEPING_INTERVAL_NS = 100_000_000L;
@@ -130,13 +128,10 @@ final class TacacsAgent implements Agent {
     private final TacacsConnection.Packets packets;
 
     /** TACACS+ listeners over TLS and plain, default's and every virtual server's (ADR 0074, V5d). */
-    private final Listeners listeners = new Listeners();
-
     private final VirtualServers virtualServers;
     /** The certificates of virtual servers with their own (ADR 0074). */
-    private volatile VirtualServerTls ownTls; // replaced by a reload (S3)
-
     private Selector selector;
+
     private volatile boolean bound;
     private long now;
     private long nextHousekeeping;
@@ -482,6 +477,7 @@ final class TacacsAgent implements Agent {
                 c.listener = listener;
                 c.key = channel.register(selector, SelectionKey.OP_READ, c);
                 connections.open(slot, c);
+                listener.accepted();
             } catch (IOException | RuntimeException e) {
                 counts.increment(Counter.CONNECTIONS_REFUSED);
                 LOG.debug("TACACS+ connection not set up: {}", e.toString());
@@ -528,7 +524,7 @@ final class TacacsAgent implements Agent {
     private void housekeeping() {
         long handshake = config.handshakeTimeout().toNanos();
         long idle = config.idleTimeout().toNanos();
-        for (int i = 0; i < connections.capacity(); i++) {
+        for (int i = 0; i < connections.used(); i++) {
             TacacsConnection c = connections.get(i);
             if (c == null) {
                 continue;
@@ -545,6 +541,9 @@ final class TacacsAgent implements Agent {
     private void close(TacacsConnection c) {
         if (!connections.close(c.index, c, c.generation, c.device)) {
             return;
+        }
+        if (c.listener != null) {
+            c.listener.released();
         }
         dispatcher.forget(c); // a late commit finds the connection gone
         c.counters.increment(Counter.CONNECTIONS_CLOSED);
@@ -587,7 +586,7 @@ final class TacacsAgent implements Agent {
 
     /** Closes the connections a closing listener accepted (V5). */
     private void closeAccepted(Listeners.Listener l) {
-        for (int i = 0; i < connections.capacity(); i++) {
+        for (int i = 0; i < connections.used(); i++) {
             TacacsConnection c = connections.get(i);
             if (c != null && c.listener == l) {
                 close(c);
@@ -601,6 +600,24 @@ final class TacacsAgent implements Agent {
     }
 
     /** The next devices from a reloaded configuration, indexes kept (S4b). */
+    @Override
+    ReloadPart reloadPart(io.radiusward.common.config.Config raw, NasRegistry fresh, VirtualServers next) {
+        TacacsDevices devices = nextDevices(raw, fresh); // S4b
+        VirtualServerTls tls = VirtualServerTls.of(next, VirtualServers.TACACS_TLS, ownTls());
+        return new ReloadPart() {
+            @Override
+            public void tables() {
+                devices(devices);
+            }
+
+            @Override
+            public void sockets() {
+                ownTls(tls);
+                virtualServersChanged(next);
+            }
+        };
+    }
+
     TacacsDevices nextDevices(io.radiusward.common.config.Config raw, NasRegistry fresh) {
         return TacacsDevices.of(fresh, TacacsConfig.devices(raw), devices());
     }
@@ -625,7 +642,7 @@ final class TacacsAgent implements Agent {
 
     /** Closes the connections of devices a reload removed, moved or changed, on the agent's thread. */
     private void closeDevices(java.util.Set<Integer> indexes) {
-        for (int i = 0; i < connections.capacity(); i++) {
+        for (int i = 0; i < connections.used(); i++) {
             TacacsConnection c = connections.get(i);
             if (c != null && c.device >= 0 && indexes.contains(c.device)) {
                 c.counters.increment(Counter.CLOSED_BY_RELOAD);
@@ -641,45 +658,14 @@ final class TacacsAgent implements Agent {
         listeners.plan(servers);
     }
 
-    /** Closes a port a virtual server moved away from, with its connections; done when the agent next works. */
-    void closePort(int virtualServer, int port) {
-        listeners.close(virtualServer, port);
-    }
-
-    /** The listeners of the virtual servers and their state, for {@code /state} and the API; any thread. */
-    java.util.List<Listeners.Port> ports() {
-        return listeners.ports();
-    }
-
     /** The server certificate of TACACS+ over TLS; {@code null} without one. */
-    TlsCredentials credentials() {
+    @Override
+    TlsCredentials defaultCredentials() {
         return config.credentials();
     }
 
-    /** The credentials virtual server {@code index}'s TLS listener uses: its own, or default's. */
-    TlsCredentials credentialsOf(int index) {
-        TlsCredentials own = ownTls.credentials(index);
-        return own != null ? own : config.credentials();
-    }
-
-    private static void reloads(PrometheusWriter w, String radiusServer, String use, TlsCredentials c) {
-        w.sample(c.reloads(), "server", radiusServer, "use", use, "result", "loaded");
-        w.sample(c.reloadFailures(), "server", radiusServer, "use", use, "result", "failed");
-    }
-
-    /** The certificates of virtual servers with their own, as a reload builds the next from. */
-    VirtualServerTls ownTls() {
-        return ownTls;
-    }
-
-    /** A reload's certificates of virtual servers with their own (S3); new connections take them. */
-    void ownTls(VirtualServerTls next) {
-        this.ownTls = next;
-    }
-
-    /** The virtual servers with TACACS+ certificates of their own, by name. */
-    Map<String, TlsCredentials> ownCredentials() {
-        return ownTls.byName();
+    TlsCredentials credentials() {
+        return config.credentials();
     }
 
     /** The accounting commands waiting for their commit; {@code null} without a cluster. */
@@ -723,7 +709,7 @@ final class TacacsAgent implements Agent {
     @Override
     public void onClose() {
         tasks.close();
-        for (int i = 0; i < connections.capacity(); i++) {
+        for (int i = 0; i < connections.used(); i++) {
             TacacsConnection c = connections.get(i);
             if (c != null) {
                 close(c);
@@ -742,13 +728,5 @@ final class TacacsAgent implements Agent {
     @Override
     public String roleName() {
         return "tacacs-agent";
-    }
-
-    private static void quietly(java.io.Closeable c) {
-        try {
-            c.close();
-        } catch (IOException e) {
-            // closing anyway
-        }
     }
 }

@@ -286,4 +286,40 @@ class VirtualServerReloadIT {
             assertThat(closed.get()).as("not closed yet").isZero();
         }
     }
+
+    /**
+     * A port another virtual server is still draining cannot be bound: a reload that gives it away is refused with
+     * what to close, and accepted once it is closed.
+     */
+    @Test
+    void aPortStillDrainingIsNotGivenToAnotherVirtualServer() throws Exception {
+        int first = io.radiusward.testing.Ports.freePort();
+        int second = io.radiusward.testing.Ports.freePort();
+        Map<String, String> settings = base();
+        settings.put("virtual-server.harbour.accounting.port", Integer.toString(first));
+        try (RadiusServer radius = start(settings)) {
+            settings.put("virtual-server.harbour.accounting.port", Integer.toString(second));
+            radius.reload(Config.of(settings));
+            Await.until(Duration.ofSeconds(5), "harbour moved", () -> radius.accountingPort("harbour") == second);
+
+            Map<String, String> marina = new HashMap<>(settings);
+            marina.put("virtual-server.marina.accounting.port", Integer.toString(first));
+            marina.put("virtual-server.marina.auth.port", "0");
+            assertThat(catchThrowable(() -> radius.reload(Config.of(marina))))
+                    .hasMessageContaining("virtual-server.marina.accounting.port: UDP port " + first
+                            + " is still draining for virtual server harbour")
+                    .hasMessageContaining("POST /virtual-servers/harbour/ports/" + first + "/close");
+            assertThat(radius.virtualServers().named("marina"))
+                    .as("nothing reloaded")
+                    .isNull();
+
+            assertThat(radius.closePort("harbour", first)).isTrue();
+            Await.until(
+                    Duration.ofSeconds(5),
+                    "harbour's old port closed",
+                    () -> radius.ports("accounting").stream().noneMatch(p -> p.port() == first));
+            radius.reload(Config.of(marina));
+            Await.until(Duration.ofSeconds(5), "marina on it", () -> radius.accountingPort("marina") == first);
+        }
+    }
 }
