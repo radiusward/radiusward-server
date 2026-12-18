@@ -56,25 +56,103 @@ are passed as environment variables from Secrets and referenced as `${env:...}`;
 mounted from Secrets. A change of the RADIUS servers' configuration or Secret restarts them one at a time; a change of the
 members' configuration rolls the members.
 
+Every value the chart reads is below. `values.schema.json` describes them all: `helm install`, `upgrade`, `template`
+and `lint` refuse a key the chart does not know (a misspelled one would otherwise be ignored without a word) and a
+value of the wrong type or outside its range. Top-level keys of your own (`global`, a parent chart's) are left alone.
+
+**General**
+
 | Value | Default | Meaning |
 |---|---|---|
+| `image.repository`, `.tag`, `.pullPolicy` | `ghcr.io/radiusward/radiusward-server`, the chart's `appVersion`, `IfNotPresent` | the image of members, RADIUS servers and the backup |
+| `imagePullSecrets` | `[]` | Secrets to pull the images with (`- name: …`) |
 | `profile` | `small` | JVM sizes and resources: members 1 CPU / 1.5 Gi (`small`), 2 / 4 Gi, 4 / 11 Gi; RADIUS servers 1 / 768 Mi, 2 / 1.25 Gi, 4 / 2.25 Gi. Requests equal limits |
-| `node.persistence.size` / `.storageClass` | `100Gi` / default | one volume per member |
+| `clusterDomain` | `cluster.local` | the cluster's DNS domain, in the members' addresses |
+| `securityContext.runAsUser`, `.runAsGroup`, `.fsGroup` | `10001` | the user and group every pod runs as, and the group that owns the volumes |
+
+**Cluster members** (`node.*`)
+
+| Value | Default | Meaning |
+|---|---|---|
+| `node.replicas` | `3` | fixed: the cluster is three members (ADR 0062) |
+| `node.basePort` | `9000` | `cluster.base.port`: the first of each member's ports, also what the RADIUS servers and the backup connect to |
 | `node.leaderHeartbeatTimeout` | `1500ms` | measured on Kubernetes without NAS retransmissions (ADR 0062) |
+| `node.electionTimeout` | `500ms` | how long an election waits for votes |
+| `node.seedTimeout` | `20s` | a member starting on an empty volume is first seeded from the others ([below](#replacing-a-members-volume)); `0s`: off |
+| `node.terminationGracePeriodSeconds` | `60` | time a member has to stop |
+| `node.persistence.size`, `.storageClass`, `.accessModes` | `100Gi`, the cluster's default, `[ReadWriteOnce]` | one volume per member; use a class that honours fsync |
+| `node.resources` | the profile's | overrides the profile's requests and limits |
+| `node.shmSize` | the profile's | overrides the profile's `/dev/shm` size (an in-memory emptyDir, charged to the pod's memory) |
 | `node.antiAffinity`, `server.antiAffinity` | `hard` | one member (server) per node; `soft` or `none` for small test clusters |
 | `node.zoneSpread` | `false` | also spread members over zones |
-| `node.export.postgres.*` | off | the PostgreSQL sink; password from `existingSecret` or `password` |
-| `node.export.kafka.*` | off | the Kafka sink, a plug-in copied in by an init container ([below](#kafka-export)) |
+| `node.nodeSelector`, `.tolerations`, `.podAnnotations` | none | placement and annotations of the members' pods |
+| `node.config` | `{}` | more properties for the members, e.g. `snapshot.interval: 1h` |
+| `node.extraEnv` | `[]` | more environment variables for the members' containers |
+
+**Export** (`node.export.*`)
+
+| Value | Default | Meaning |
+|---|---|---|
+| `node.export.postgres.enabled`, `.url`, `.user` | off, —, `radiusward` | the PostgreSQL sink ([export.md](export.md)) and where it writes |
+| `node.export.postgres.password`, `.existingSecret`, `.existingSecretKey` | —, —, `password` | its password: given here (the chart makes a Secret), or read from a Secret of your own |
+| `node.export.postgres.mode` | `sessions` | `sessions` or `sessions+events` |
+| `node.export.postgres.radacctView` | `false` | also the read-only `radacct` view over the sessions |
+| `node.export.kafka.enabled`, `.bootstrapServers`, `.mode`, `.createTopics` | off, —, `sessions`, `false` | the Kafka sink, a plug-in copied in by an init container ([below](#kafka-export)) |
+| `node.export.kafka.jaasExistingSecret`, `.jaasExistingSecretKey` | —, `jaas` | a Secret with the SASL JAAS line |
+| `node.export.kafka.config` | `{}` | more `sink.kafka.*` keys |
+| `node.export.kafka.image.repository`, `.tag` | `ghcr.io/radiusward/radiusward-sink-kafka`, the chart's `appVersion` | the plug-in's image |
+
+**Backup** (`backup.*`, [below](#backup-and-a-lost-quorum))
+
+| Value | Default | Meaning |
+|---|---|---|
+| `backup.enabled` | `true` | a continuous backup outside the cluster (ADR 0065) |
+| `backup.port` | `9900` | the first of its four ports |
+| `backup.source` | `follower` | which member it copies from: `follower` (spares the leader), `leader` or `any` |
+| `backup.interval` | `30m` | how often it fetches a newer snapshot |
+| `backup.persistence.size`, `.storageClass`, `.accessModes` | `100Gi`, the cluster's default, `[ReadWriteOnce]` | its volume; in another failure domain than the members' where you can |
+| `backup.resources` | 250m CPU, 768Mi | its requests and limits |
+| `backup.nodeSelector`, `.tolerations` | none | its placement |
+
+**RADIUS servers** (`server.*`)
+
+| Value | Default | Meaning |
+|---|---|---|
+| `server.replicas` | `2` | how many RADIUS servers, each with a Service of its own |
+| `server.terminationGracePeriodSeconds` | `30` | time a RADIUS server has to stop |
+| `server.minReadySeconds` | `10` | a restarted RADIUS server serves this long before the next one restarts |
+| `server.shutdownDrain` | `5s` | after SIGTERM: not ready but still answering for this long, so the Service stops sending first |
+| `server.resources`, `.shmSize` | the profile's | override the profile's |
+| `server.nodeSelector`, `.tolerations`, `.podAnnotations` | none | placement and annotations of the RADIUS servers' pods |
+| `server.ports.auth`, `.acct` | `1812`, `1813` | `default`'s authentication and accounting ports |
+| `server.service.type`, `.externalTrafficPolicy` | `LoadBalancer`, `Local` | the per-server Services; `Local` keeps the NAS source address, which NAS entries are matched by |
+| `server.service.annotations`, `.loadBalancerSourceRanges` | none | for every per-server Service: annotations, and the source ranges the load balancer admits |
+| `server.service.perServer` | `{}` | by pod index (`"0"`, `"1"`, …): a fixed `loadBalancerIP` and `annotations` of its own |
+| `server.sharedService.enabled`, `.type`, `.externalTrafficPolicy`, `.annotations` | off, `LoadBalancer`, `Local`, none | one Service for all RADIUS servers, for small setups: a failed node's NAS wait until Kubernetes notices ([below](#nas-configuration-two-radius-servers)) |
 | `server.nas[]` | — | `name`, `address` (address or CIDR), `secret` or `existingSecret`/`existingSecretKey`, `vendor`, `id`, `virtualServer`; for TACACS+ `tacacs`, `tacacsIdentity`, `tacacsKey` or `tacacsKeyExistingSecret`/`tacacsKeyExistingSecretKey` |
 | `server.virtualServers[]` | — | [virtual servers](../configuration.md#virtual-servers-server): `name`, `host`, `ports` (`acct`, `auth` with `server.auth.enabled`, optional `radsec`, `dtls`, `tcpAuth` and `tcpAcct`, `tacacsTls`, `tacacsPlain`), `tls` (certificates of its own: `radsecExistingSecret` for its RadSec and DTLS listeners, `tacacsExistingSecret` for TACACS+ over TLS, each a Secret with `tls.crt`, `tls.key` and `ca.crt`, mounted under `/etc/radiusward/tls/vs/<name>/`; refused without a listener that presents it; a renewed Secret is picked up without a restart, as `default`'s) and `config` (more `virtual-server.<name>.*` keys). Their ports join the Services (named `vs<n>-acct`, `vs<n>-auth`, …), the pods and the network policy; NAS entries join one with `server.nas[].virtualServer`. The chart writes `server.exposed.ports` from the same list, so a port missing from the Service, added through `server.config`, shows up as `notExposed` |
-| `server.auth.stores[]` | — | `file` (`users` or a Secret with the users file), `sql` (`url`, `user`, password Secret); `chap`, `mschap` |
+| `server.auth.enabled` | `false` | authentication; needs at least one store |
+| `server.auth.stores[]` | — | `file` (`users` or a Secret with the users file), `sql` (`url`, `user`, `password` or `existingSecret`/`existingSecretKey`); `chap`, `mschap` |
 | `server.auth.eap.methods`, `.tls.existingSecret` | — | EAP methods and the server certificate Secret (`tls.crt`, `tls.key`, `ca.crt`) |
-| `server.radsec.enabled`, `.existingSecret` | off | RadSec on 2083/tcp with that certificate Secret |
-| `server.coa.enabled` | off | CoA and Disconnect (3799/udp) |
+| `server.coa.enabled`, `.port` | off, `3799` | CoA and Disconnect (UDP) |
+| `server.radsec.enabled`, `.port`, `.existingSecret` | off, `2083`, — | RadSec with that certificate Secret (`tls.crt`, `tls.key`, `ca.crt`) |
 | `server.tacacs.enabled`, `.tls.existingSecret`, `.rules` | off | TACACS+ ([tacacs.md](../tacacs.md)): the Services publish 300/tcp (TLS, with that certificate Secret) and 49/tcp (plain, when a NAS entry has a key) to the container's 3300 and 4949, so no capability is needed; the rules in a ConfigMap of their own, reloaded without a restart. NAS entries add `tacacs`, `tacacsIdentity`, `tacacsKey` or `tacacsKeyExistingSecret` |
-| `server.service.type` / `.perServer` | `LoadBalancer` / — | per-server Service type; fixed addresses per pod index (`loadBalancerIP`, annotations) |
-| `server.minReadySeconds` | `10` | a restarted RADIUS server serves this long before the next one restarts |
-| `metrics.*` | annotations on | `prometheus.io/*` annotations; PodMonitor, PrometheusRule and dashboards for the Prometheus Operator and Grafana sidecar |
+| `server.tacacs.tls.port`, `.tls.containerPort`, `.plain.port`, `.plain.containerPort` | `300`, `3300`, `49`, `4949` | the ports the Services publish and the unprivileged ones the container listens on |
+| `server.tacacs.existingRulesConfigMap` | — | a ConfigMap of your own with the key `tacacs.rules`, instead of `rules` |
+| `server.config` | `{}` | more properties for the RADIUS servers |
+| `server.extraEnv` | `[]` | more environment variables for their containers |
+
+**Network policy and monitoring**
+
+| Value | Default | Meaning |
+|---|---|---|
+| `networkPolicy.enabled` | `false` | NetworkPolicies for members, RADIUS servers and the backup |
+| `networkPolicy.monitoringNamespaceSelector` | the namespace `monitoring` | which namespaces may reach the management port (metrics, `/ready`, the APIs) |
+| `networkPolicy.radiusClientCIDRs` | `[]` (anywhere) | the networks RADIUS clients may come from |
+| `metrics.podAnnotations` | `true` | `prometheus.io/scrape`, `/port`, `/path` on the pods |
+| `metrics.serviceMonitor.enabled`, `.interval`, `.labels` | off, `15s`, none | a PodMonitor for members and RADIUS servers (Prometheus Operator) |
+| `metrics.prometheusRule.enabled`, `.labels` | off, none | the alerts of `deploy/monitoring/alerts.yml` as a PrometheusRule |
+| `metrics.dashboards.enabled`, `.labels`, `.annotations` | off, `grafana_dashboard: "1"`, none | the dashboards as ConfigMaps for the Grafana sidecar |
 
 ## Kafka export
 
@@ -173,3 +251,8 @@ artifact) and takes about 25 minutes; `KEEP=1` keeps the cluster, and scenario n
 leader-kill member-roll server-roll virtual-server replace-volume restore-quorum`) run a subset. `scripts/k8s-tests.sh scale` (opt-in, ~10 min)
 puts 500k sessions and Access-Requests through both RADIUS servers while it kills the leader, cuts a member off with a
 NetworkPolicy and drains a node to completion once every member is ready ([Phase 4 report](../plans/phase-4.md#phase-4-report)).
+
+In every build, without a cluster: CI lints the chart and validates what it renders against the Kubernetes schemas
+(defaults, and everything on), `MonitoringConfigTest` keeps the chart's copies of the alerts and dashboards equal to
+`deploy/monitoring`, and `ChartValuesTest` fails when a value of `values.yaml` has no entry in `values.schema.json`
+or is not named in this guide.
