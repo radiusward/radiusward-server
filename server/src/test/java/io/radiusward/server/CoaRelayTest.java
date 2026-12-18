@@ -101,6 +101,14 @@ class CoaRelayTest {
                 "pool.q.servers", "o",
                 "realm.other.name", "other.example",
                 "realm.other.pool", "q"));
+        java.nio.file.Path ca = java.nio.file.Files.createTempFile("coa-relay-ca", ".pem");
+        ca.toFile().deleteOnExit();
+        settings.putAll(Map.of( // every other realm goes to home server h's pool; one is found in DNS instead
+                "realm.any.name", "*",
+                "realm.any.pool", "p",
+                "realm.roam.name", "roam.example",
+                "realm.roam.discover", "true",
+                "proxy.discovery.tls.ca", ca.toString()));
         relay = new CoaRelay(ProxyConfig.from(Config.of(settings)), coa, "127.0.0.1");
         relay.start();
     }
@@ -306,6 +314,23 @@ class CoaRelayTest {
         assertThat(atNas).as("nothing was sent to the NAS").isEmpty();
         assertThat(relay.get(CoaRelay.Counter.NOT_ITS_USER)).isEqualTo(2);
         assertThat(relay.get(CoaRelay.Counter.NO_USER)).isEqualTo(1);
+
+        byte[] found = request(24, HOME_SECRET, "kim@roam.example"); // a realm whose home servers DNS names
+        send(found);
+        p = verified(answer(DynamicAuthorization.COA_ACK, atNas), found);
+        assertThat(p.code()).as("no configured home server serves it").isEqualTo(DynamicAuthorization.COA_NAK);
+        assertThat(attribute(p, ERROR_CAUSE)).containsExactly(0, 0, 1, (byte) 245);
+        assertThat(atNas).isEmpty();
+        assertThat(relay.get(CoaRelay.Counter.NOT_ITS_USER)).isEqualTo(3);
+
+        byte[] anyOther = request(25, HOME_SECRET, "lee@elsewhere.example"); // realm *: its pool
+        send(anyOther);
+        assertThat(verified(answer(DynamicAuthorization.COA_ACK, atNas), anyOther)
+                        .code())
+                .as("the realm for every other name is proxied to its pool")
+                .isEqualTo(DynamicAuthorization.COA_ACK);
+        assertThat(atNas).hasSize(1);
+        atNas.clear();
 
         byte[] own = request(23, HOME_SECRET, "ERIN@Partner.Example"); // its realm, in any case
         send(own);

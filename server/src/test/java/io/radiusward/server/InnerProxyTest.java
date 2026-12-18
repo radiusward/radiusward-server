@@ -59,6 +59,22 @@ class InnerProxyTest {
                 .isNull();
     }
 
+    /** An inner identity no User-Name attribute holds (253 bytes) is rejected, not an exception in the worker. */
+    @Test
+    void aUserNameNoAttributeHoldsIsRejectedWithoutAskingTheHomeServer() {
+        InnerProxy p = new InnerProxy(ProxyConfig.from(Config.of(ProxyConfigTest.base())));
+        String tooLong = "a".repeat(254) + "@partner.example"; // too long with its realm stripped too
+        assertThat(p.password(tooLong, new byte[8]).inner().code()).isEqualTo(AccessHandler.REJECT);
+        assertThat(p.chap(tooLong, 1, new byte[16], new byte[16]).inner().code())
+                .isEqualTo(AccessHandler.REJECT);
+        assertThat(p.msChapV2(tooLong, new EapMethod.MsChapV2(new byte[8], new byte[24], new byte[16], new byte[16], 1))
+                        .inner()
+                        .code())
+                .as("MS-CHAPv2 sends the name as it is, realm and all")
+                .isEqualTo(AccessHandler.REJECT);
+        assertThat(p.get(InnerProxy.Counter.REQUESTS)).as("nothing was sent").isZero();
+    }
+
     @Test
     void aPasswordNoUserPasswordHoldsIsRejectedWithoutAskingTheHomeServer() {
         InnerProxy p = new InnerProxy(ProxyConfig.from(Config.of(ProxyConfigTest.base())));

@@ -92,6 +92,20 @@ class EapSimTest {
         }
     }
 
+    /** A Challenge response whose AT_MAC is cut short fails the conversation; it once threw in the worker. */
+    @Test
+    void aChallengeResponseWithATruncatedMacFails() {
+        String identity = "1" + IMSI;
+        EapAkaTest.Side side = new EapAkaTest.Side();
+        EapSim sim = new EapSim(identity);
+        SimMessage request = SimMessage.parse(sim.start(1, credentials(side)).request());
+        EapMethod.Step challenge = sim.process(1, new Sim(identity).start(request, false, 1), credentials(side));
+        assertThat(challenge.done()).isFalse();
+        byte[] truncated = {EapSim.CHALLENGE, 0, 0, SimMessage.AT_MAC, 1, 0, 0}; // AT_MAC of 4 bytes, not 20
+        EapMethod.Step step = sim.process(2, truncated, credentials(side));
+        assertThat(step.done() && !step.success() && !step.unavailable()).isTrue();
+    }
+
     @Test
     void wrongKeysVersionsAndMissingPartsFail() {
         String identity = "1" + IMSI;

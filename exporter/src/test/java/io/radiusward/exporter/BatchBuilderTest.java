@@ -480,4 +480,37 @@ class BatchBuilderTest {
         assertThat(s.lastReceivedAt()).isEqualTo(1_780_000_300_000L);
         assertThat(s.sessionTime()).isEqualTo(300);
     }
+
+    /**
+     * State version 12: an Interim without progress is a duplicate, so nothing is exported for it, but the session
+     * was seen. When it later idles out it ends at that Interim, not at its last change.
+     */
+    @Test
+    void anInterimWithoutProgressExportsNothingAndIsWhereAnIdleSessionEnds() {
+        BatchBuilder builder = new BatchBuilder("pg", true);
+        StateMachineReplica replica = replica(builder, 0);
+        for (int m = 0; m < 3; m++) {
+            replica.machine().reportMemberVersion(m, AccountingStateMachine.STATE_VERSION, 3, false);
+        }
+        assertThat(replica.machine().atLeast(12)).isTrue();
+        long t = 1_780_000_000_000L;
+        command(replica, 1, AccountingStateMachine.STATUS_START, 0, t);
+        command(replica, 1, AccountingStateMachine.STATUS_INTERIM, 300, t + 300_000);
+        builder.take(1);
+
+        long again = t + 3_600_000; // an hour later, the same counters
+        command(replica, 1, AccountingStateMachine.STATUS_INTERIM, 300, again);
+        Batch duplicate = builder.take(1);
+        assertThat(duplicate.events()).as("a duplicate: no event").isEmpty();
+        assertThat(duplicate.sessions()).as("and no session row").isEmpty();
+
+        assertThat(replica.machine().sweep(t + 300_000 + 7_200_000 + 1_000))
+                .as("two hours after its last change, one after it was last reported")
+                .isZero();
+        assertThat(replica.machine().sweep(again + 7_200_000 + 1_000)).isEqualTo(1);
+        SessionSnapshot s = session(builder.take(1), 1);
+        assertThat(s.closeCause()).isEqualTo(SessionSnapshot.CloseCause.IDLE_TIMEOUT);
+        assertThat(s.stoppedAt()).as("its last Interim").isEqualTo(again);
+        assertThat(s.sessionTime()).as("its progress as last applied").isEqualTo(300);
+    }
 }

@@ -162,6 +162,11 @@ final class PasswordCheck {
         if (chars == null || chars.length > 14) {
             return false;
         }
+        if (chars.length == 0) {
+            // The LM hash of no password, AAD3B435B51404EEAAD3B435B51404EE, is what a directory stores when it keeps
+            // no LM hash for an account: it is not that account's password.
+            return false;
+        }
         byte[] key = new byte[14];
         for (int i = 0; i < chars.length; i++) {
             char c = Character.toUpperCase(chars[i]);

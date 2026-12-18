@@ -42,9 +42,11 @@ public final class AccountingStateMachine {
      * devices of sessions, {@code AuthReservation} (simultaneous use); 7 identifying attributes and first event of
      * sessions; 8 SIM sequence numbers (ADR 0061); 9 at most {@link #SWEEP_MAX_IDLE} idle sessions closed per sweep
      * (ADR 0072); 10 TACACS+ accounting records (ADR 0070); 11 a sweep over its limit closes the idle sessions with
-     * the smallest keys, not those in the lowest slots, which a member restored from a snapshot numbers differently.
+     * the smallest keys, not those in the lowest slots, which a member restored from a snapshot numbers differently;
+     * 12 an Interim without progress still counts as the session seen, so a session reported with the same counters
+     * and no times does not idle out.
      */
-    public static final int STATE_VERSION = 11;
+    public static final int STATE_VERSION = 12;
 
     /** {@link #tacacsAccounting} before state version 10 is active: nothing recorded, nothing changed. */
     public static final int TACACS_UNSUPPORTED = -1;
@@ -340,6 +342,15 @@ public final class AccountingStateMachine {
                     eventTimestamp ^ (inputOctets * 31) ^ outputOctets);
         } else if (outcome == Outcomes.DUPLICATE) {
             duplicates++;
+            if (statusType == STATUS_INTERIM && atLeast(12)) {
+                // No progress (the same counters, no Acct-Session-Time or Event-Timestamp to tell it apart), but the
+                // NAS reports the session: it is not idle. Nothing else of it changes, and nothing is exported.
+                int slot = store.find(sessionHi, sessionLo);
+                if (slot >= 0 && store.state(slot) == SessionStore.ACTIVE) {
+                    store.lastSeen(slot, seconds(now));
+                    digest = mix(digest, 0x1d_000cL, sessionHi, sessionLo, seconds(now));
+                }
+            }
         } else if (outcome == Outcomes.STALE) {
             stale++;
         } else {

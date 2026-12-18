@@ -96,6 +96,9 @@ public final class SimMessage {
             }
             attributes.put(type, Arrays.copyOfRange(data, at + 2, at + length));
             if (type == AT_MAC) {
+                if (length != 20) {
+                    return null; // two reserved bytes and the 16 of the MAC: nothing else is one
+                }
                 mac = at + 4;
             }
             at += length;

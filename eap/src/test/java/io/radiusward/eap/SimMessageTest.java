@@ -135,4 +135,28 @@ class SimMessageTest {
                 .as("no AT_MAC at all")
                 .isFalse();
     }
+
+    /**
+     * AT_MAC is 20 bytes: two reserved and the 16 of the MAC. A shorter one at the end of a message left the MAC's
+     * place past the data, and verifying it threw instead of failing.
+     */
+    @Test
+    void anAtMacOfAnotherLengthIsMalformed() {
+        byte[] shortMac = {11, 0, 0, SimMessage.AT_MAC, 1, 0, 0}; // subtype, reserved, then AT_MAC of 4 bytes
+        assertThat(SimMessage.parse(shortMac)).isNull();
+        byte[] longMac = new byte[3 + 24];
+        longMac[0] = 11;
+        longMac[3] = SimMessage.AT_MAC;
+        longMac[4] = 6;
+        assertThat(SimMessage.parse(longMac)).isNull();
+        byte[] rightMac = new byte[3 + 20];
+        rightMac[0] = 11;
+        rightMac[3] = SimMessage.AT_MAC;
+        rightMac[4] = 5;
+        SimMessage m = SimMessage.parse(rightMac);
+        assertThat(m).isNotNull();
+        assertThat(SimMessage.verify(rightMac, m, 2, 1, EapPacket.TYPE_AKA, new byte[16], null))
+                .as("a MAC of zeros: verified, and wrong")
+                .isFalse();
+    }
 }

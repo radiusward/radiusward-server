@@ -83,3 +83,16 @@ counted along that list, at most up to the limit being checked.
 The index on the session key stays an `int[]` on the heap. At 2M sessions the state needs ~60 MB of heap and ~460 MB
 off-heap for member and replica together (`StateFootprintIT`).
 
+## Correction (2026-12-18): an Interim without progress is still the session seen, state version 12
+Only an applied event moved a session's last-seen time. An Interim with the same session time, event timestamp and
+octets as the stored one is a DUPLICATE, and for a retransmission that is all it is. But a NAS that sends neither
+Acct-Session-Time nor Event-Timestamp reports a session without traffic with the same counters every time: every
+Interim was a duplicate, last-seen stayed at the last change, and the session was closed by the idle timeout while
+its NAS still reported it, with a closure row for the sinks.
+
+From state version 12 a duplicate Interim of an active session sets its last-seen time (and enters the digest);
+nothing else of the session changes, it stays a DUPLICATE for the RADIUS server and nothing is exported for it. A
+retransmission does the same, seconds after its original, which changes nothing that matters. A stopped session is
+not touched. The rule before stays behind `atLeast(12)`. Tests: `BoundedSweepTest` (reported for three hours without
+progress: not closed at version 12, closed at 11; no longer reported: closed one idle timeout after its last
+Interim).
