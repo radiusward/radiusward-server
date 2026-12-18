@@ -40,7 +40,10 @@ final class TotpFactor {
     private final OnceLogger once;
     private final ConcurrentHashMap<String, Pending> challenges = new ConcurrentHashMap<>();
     /** The last time step used per user: a code is accepted once. */
-    private final ConcurrentHashMap<String, Long> usedSteps = new ConcurrentHashMap<>();
+    private final org.agrona.collections.Object2LongHashMap<String> usedSteps =
+            new org.agrona.collections.Object2LongHashMap<>(NO_STEP); // guarded by itself: the workers share it
+
+    private static final long NO_STEP = Long.MIN_VALUE;
 
     TotpFactor(LongSupplier clockMillis, SecureRandom random, OnceLogger once) {
         this.clockMillis = clockMillis;
@@ -127,18 +130,18 @@ final class TotpFactor {
             StoreAccessHandler.because(context, "wrong TOTP code", "");
             return false;
         }
-        boolean[] fresh = {false};
-        usedSteps.compute(userName, (u, last) -> {
-            if (last != null && last >= step) {
-                return last;
+        boolean fresh;
+        synchronized (usedSteps) { // a worker's thread, which may wait: checked and recorded as one step
+            long last = usedSteps.getValue(userName);
+            fresh = last == NO_STEP || last < step;
+            if (fresh) {
+                usedSteps.put(userName, step);
             }
-            fresh[0] = true;
-            return step;
-        });
-        if (!fresh[0]) {
+        }
+        if (!fresh) {
             StoreAccessHandler.because(context, "TOTP code already used", "");
         }
-        return fresh[0];
+        return fresh;
     }
 
     /** Asks for the code: an Access-Challenge with a fresh State and the prompt. */

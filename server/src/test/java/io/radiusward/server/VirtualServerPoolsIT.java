@@ -124,7 +124,7 @@ class VirtualServerPoolsIT {
             VirtualServers.VirtualServer harbour = radius.virtualServers().named("harbour");
             VirtualServers.VirtualServer marina = radius.virtualServers().named("marina");
             int harbourTcp = radius.streamPort("harbour", "tcp-auth");
-            assertThat(radius.pool(harbour, ConnectionPool.STREAMS)).isEqualTo(new RadiusServer.Pool(2, 0, 0));
+            assertThat(radius.pool(harbour, ConnectionPool.STREAMS)).isEqualTo(new ServerPorts.Pool(2, 0, 0));
             assertThat(radius.pool(marina, ConnectionPool.STREAMS).size())
                     .as("not set: the default size")
                     .isEqualTo(ConnectionPool.DEFAULT_SIZE);
@@ -142,7 +142,7 @@ class VirtualServerPoolsIT {
             third.connect(new InetSocketAddress("127.0.0.1", harbourTcp));
             third.setSoTimeout(5_000);
             assertThat(third.getInputStream().read()).as("closed by the server").isEqualTo(-1);
-            assertThat(radius.pool(harbour, ConnectionPool.STREAMS)).isEqualTo(new RadiusServer.Pool(2, 2, 1));
+            assertThat(radius.pool(harbour, ConnectionPool.STREAMS)).isEqualTo(new ServerPorts.Pool(2, 2, 1));
             assertThat(radsec(radius.streamPort("harbour", "radsec"), "venue-1", "nemo", "arctangent"))
                     .as("RadSec shares harbour's full pool")
                     .isEqualTo(-1);
@@ -200,7 +200,7 @@ class VirtualServerPoolsIT {
                 radius.reload(Config.of(shrunk));
                 assertThat(radius.pool(harbour, ConnectionPool.STREAMS))
                         .as("shrunk below its open connections: they stay")
-                        .extracting(RadiusServer.Pool::size, RadiusServer.Pool::open)
+                        .extracting(ServerPorts.Pool::size, ServerPorts.Pool::open)
                         .containsExactly(1, 3);
                 long refused = radius.pool(harbour, ConnectionPool.STREAMS).refused();
                 sixth.connect(new InetSocketAddress("127.0.0.1", harbourTcp));
@@ -274,7 +274,7 @@ class VirtualServerPoolsIT {
                 assertThat(held.receive(5_000))
                         .as("the first association is made")
                         .isNotNull();
-                assertThat(radius.pool(harbour, ConnectionPool.DTLS)).isEqualTo(new RadiusServer.Pool(1, 1, 0));
+                assertThat(radius.pool(harbour, ConnectionPool.DTLS)).isEqualTo(new ServerPorts.Pool(1, 1, 0));
 
                 assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> open.add(new DtlsClient(
                                 harbourDtls, TestPki.clientContext(pki.client("venue-1"), pki.ca, "DTLS")))))
@@ -322,7 +322,7 @@ class VirtualServerPoolsIT {
             assertThat(agent.getDtls(RadsecAgent.Counter.CONNECTIONS_ACCEPTED)).isEqualTo(accepted);
             assertThat(radius.pool(marina, ConnectionPool.DTLS))
                     .as("its pool, empty")
-                    .isEqualTo(new RadiusServer.Pool(2, 0, 0));
+                    .isEqualTo(new ServerPorts.Pool(2, 0, 0));
         }
     }
 
@@ -365,7 +365,7 @@ class VirtualServerPoolsIT {
             assertThat(refused.getInputStream().read())
                     .as("closed by the server")
                     .isEqualTo(-1);
-            assertThat(radius.pool(harbour, ConnectionPool.TACACS)).isEqualTo(new RadiusServer.Pool(1, 1, 1));
+            assertThat(radius.pool(harbour, ConnectionPool.TACACS)).isEqualTo(new ServerPorts.Pool(1, 1, 1));
 
             try (TacacsTestClient local = TacacsTestClient.plain(radius.tacacsPort(false), "default-key")) {
                 local.send(local.acctRequest(0x2002, 0, "task_id=7", "service=shell"));

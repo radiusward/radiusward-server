@@ -94,9 +94,9 @@ final class VirtualServersApi implements HttpHandler {
                 return;
             }
             int port = Integer.parseInt(close.group(2));
-            RadiusServer.PortClose result = scope.reaches(name)
+            ServerPorts.PortClose result = scope.reaches(name)
                     ? server.closeDrainingPort(name, port)
-                    : RadiusServer.PortClose.NO_SUCH_VIRTUAL_SERVER;
+                    : ServerPorts.PortClose.NO_SUCH_VIRTUAL_SERVER;
             switch (result) {
                 case NO_SUCH_VIRTUAL_SERVER -> {
                     HttpJson.error(exchange, 404, "no such virtual server");
@@ -400,10 +400,10 @@ final class VirtualServersApi implements HttpHandler {
 
     /** Why virtual server {@code index}'s {@code kind} port {@code want} failed to bind; {@code null} if it did not. */
     private String failure(int index, PortKind kind, int want) {
-        for (RadiusServer.PortReport p : server.portReports()) {
+        for (ServerPorts.PortReport p : server.portReports()) {
             if (p.virtualServer() == index
                     && p.kind() == kind
-                    && p.state() == RadiusServer.PortState.FAILED
+                    && p.state() == ServerPorts.PortState.FAILED
                     && (p.port() == want || !kind.protocol.equals("udp"))) { // a stream kind fails one port at a time
                 return p.error();
             }
@@ -526,9 +526,9 @@ final class VirtualServersApi implements HttpHandler {
      * Virtual server {@code index}'s {@code kind} ports other than the one it listens on: draining (with the requests
      * or connections still there, which tell whether NAS clients have moved over) and failed (with why).
      */
-    private static void others(JsonWriter json, PortKind kind, List<RadiusServer.PortReport> reports, int index) {
-        for (RadiusServer.PortReport p : reports) {
-            if (p.virtualServer() != index || p.kind() != kind || p.state() == RadiusServer.PortState.LISTENING) {
+    private static void others(JsonWriter json, PortKind kind, List<ServerPorts.PortReport> reports, int index) {
+        for (ServerPorts.PortReport p : reports) {
+            if (p.virtualServer() != index || p.kind() != kind || p.state() == ServerPorts.PortState.LISTENING) {
                 continue;
             }
             json.object()
@@ -536,7 +536,7 @@ final class VirtualServersApi implements HttpHandler {
                     .field("transport", kind.apiTransport)
                     .field("port", p.port())
                     .field("state", p.state().name().toLowerCase(java.util.Locale.ROOT));
-            if (p.state() == RadiusServer.PortState.DRAINING) {
+            if (p.state() == ServerPorts.PortState.DRAINING) {
                 if (kind == PortKind.ACCOUNTING || kind == PortKind.AUTH) {
                     json.field("requests", p.requests()); // rising: NAS clients still send there
                 } else if (kind != PortKind.DTLS) { // DTLS associations are not counted by listener
@@ -557,7 +557,7 @@ final class VirtualServersApi implements HttpHandler {
                 .field("source", server.source(v.name())) // file or database (V6a)
                 .field("host", v.host())
                 .array("ports");
-        List<RadiusServer.PortReport> reports = server.portReports();
+        List<ServerPorts.PortReport> reports = server.portReports();
         port(json, "accounting", server.accountingPort(v.name()), stats.accounting(v.index()));
         others(json, PortKind.ACCOUNTING, reports, v.index());
         if (v.authPort() >= 0) {
@@ -571,7 +571,7 @@ final class VirtualServersApi implements HttpHandler {
         json.end();
         boolean pools = false;
         for (ConnectionPool p : ConnectionPool.values()) { // its own connection pools (ADR 0074)
-            RadiusServer.Pool pool = server.pool(v, p);
+            ServerPorts.Pool pool = server.pool(v, p);
             if (pool != null) {
                 if (!pools) {
                     json.array("pools");
