@@ -169,7 +169,8 @@ final class ServerAssembly {
                 ? new ClusterReservations(
                         auth.workers(), config.serverId(), auth.reservationTimeout(), auth.reservationTtl())
                 : null;
-        ClusterClientAgent client = new ClusterClientAgent(clusterContext, toCluster, fromCluster, stats, reservations);
+        ClusterClientAgent client = new ClusterClientAgent(
+                clusterContext, toCluster, fromCluster, stats, reservations, config.answerTimeout());
         AuthStats authStats = new AuthStats();
         AuthAgent authAgent = null;
         java.util.List<AgentRunner> runnerList = new java.util.ArrayList<>();

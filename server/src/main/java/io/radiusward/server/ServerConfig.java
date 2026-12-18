@@ -31,7 +31,48 @@ public record ServerConfig(
         String idleStrategy,
         String aeronDir,
         Path dictionaryDir,
-        Duration debugResponseDelay) {
+        Duration debugResponseDelay,
+        Duration answerTimeout) {
+
+    /** With the default answer timeout ({@code server.cluster.answer.timeout}). */
+    public ServerConfig(
+            int serverId,
+            String listenHost,
+            int listenPort,
+            int socketReceiveBuffer,
+            List<String> clusterMembers,
+            int clusterBasePort,
+            String egressHost,
+            Profile profile,
+            int pendingCapacity,
+            Duration pendingTimeout,
+            Duration resubmitAfter,
+            Duration responseCacheTtl,
+            boolean dedicatedThreads,
+            String idleStrategy,
+            String aeronDir,
+            Path dictionaryDir,
+            Duration debugResponseDelay) {
+        this(
+                serverId,
+                listenHost,
+                listenPort,
+                socketReceiveBuffer,
+                clusterMembers,
+                clusterBasePort,
+                egressHost,
+                profile,
+                pendingCapacity,
+                pendingTimeout,
+                resubmitAfter,
+                responseCacheTtl,
+                dedicatedThreads,
+                idleStrategy,
+                aeronDir,
+                dictionaryDir,
+                debugResponseDelay,
+                ClusterClientAgent.ANSWER_TIMEOUT);
+    }
 
     public static ServerConfig from(Config config) {
         Profile profile = config.enumValue("profile", Profile.class, Profile.SMALL);
@@ -70,6 +111,7 @@ public record ServerConfig(
                                                 + ProcessHandle.current().pid())
                                 .getPath()),
                 Files.isDirectory(dictionaryDir) ? dictionaryDir : null,
-                delay);
+                delay,
+                config.positive("server.cluster.answer.timeout", ClusterClientAgent.ANSWER_TIMEOUT));
     }
 }

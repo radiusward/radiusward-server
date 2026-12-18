@@ -31,6 +31,7 @@ radiusward_server_packets_total{server="1",result="responses_sent"}
 radiusward_server_packets_total{server="1",result="send_failed"}
 radiusward_server_packets_total{server="1",result="cluster_connects"}
 radiusward_server_packets_total{server="1",result="cluster_disconnects"}
+radiusward_server_packets_total{server="1",result="cluster_unanswered"}
 # HELP radiusward_server_pending_requests Requests waiting for a commit
 # TYPE radiusward_server_pending_requests gauge
 radiusward_server_pending_requests{server="1"}

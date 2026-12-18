@@ -93,6 +93,7 @@ data directory of the member `cluster.node.id`.
 | `server.idle.strategy` | profile: `backoff-100us` (small, standard), `busy-spin` (large) | how the RADIUS server threads wait when idle: `sleep-1ms` \| `backoff-1ms` \| `backoff-100us` \| `busy-spin`; trades CPU for latency (measurements in [testing/strategy.md](testing/strategy.md#latency-in-containers-phase-2)) |
 | `server.pending.capacity` | profile (small: 16,384) | requests in flight; beyond it packets are dropped |
 | `server.pending.timeout` | `5s` | forget a request with no commit (the next retransmit is submitted again) |
+| `server.cluster.answer.timeout` | `5s` | commands waiting this long without a word from the cluster (no reply, no new leader) drop the cluster session and connect again, their requests submitted anew: the cluster closed the session without telling, as when a leader restarts as the same member before the others notice. Above a failover (heartbeat and election) |
 | `server.shutdown.drain` | `0s` | after SIGTERM, report not ready (`/ready`) and keep answering this long before closing, so a load balancer stops sending first; the Helm chart sets `5s` ([ADR 0062](adr/0062-members-and-gateways-on-kubernetes.md)) |
 | `server.retransmit.resubmit.after` | `1s` | a retransmit of a request pending longer than this is resubmitted ([ADR 0011](adr/0011-gateway-pipeline.md)) |
 | `server.response.cache.ttl` | `30s` | how long committed requests are answered from the cache |
