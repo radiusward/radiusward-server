@@ -92,6 +92,52 @@ class LogPurgeIT {
             cluster.awaitConverged();
             assertThat(cluster.node(follower).stats().applied())
                     .isEqualTo(cluster.awaitLeader().stats().applied());
+
+            // Why a purge keeps the snapshot an exporter would load (ADR 0014, the correction): the recording log
+            // still lists a purged snapshot, and the archive refuses it. An exporter that picked it could not start.
+            ClusterNode leader = cluster.awaitLeader();
+            java.io.File clusterDir = new java.io.File(leader.config().dataDir(), "cluster");
+            long[] oldest = {-1, Long.MAX_VALUE};
+            long[] latest = {-1, -1};
+            try (io.aeron.cluster.RecordingLog log = new io.aeron.cluster.RecordingLog(clusterDir, false)) {
+                for (io.aeron.cluster.RecordingLog.Entry e : log.entries()) {
+                    if (e.isValid && e.type == io.aeron.cluster.RecordingLog.ENTRY_TYPE_SNAPSHOT && e.serviceId == 0) {
+                        if (e.logPosition < oldest[1]) {
+                            oldest[0] = e.recordingId;
+                            oldest[1] = e.logPosition;
+                        }
+                        if (e.logPosition > latest[1]) {
+                            latest[0] = e.recordingId;
+                            latest[1] = e.logPosition;
+                        }
+                    }
+                }
+            }
+            assertThat(oldest[0])
+                    .as("the first snapshot is still listed")
+                    .isNotNegative()
+                    .isNotEqualTo(latest[0]);
+            try (io.aeron.Aeron aeron = io.aeron.Aeron.connect(new io.aeron.Aeron.Context()
+                            .aeronDirectoryName(leader.config().aeronDir()));
+                    io.aeron.archive.client.AeronArchive archive = io.aeron.archive.client.AeronArchive.connect(
+                            new io.aeron.archive.client.AeronArchive.Context()
+                                    .aeron(aeron)
+                                    .controlRequestChannel("aeron:ipc?term-length=64k")
+                                    .controlRequestStreamId(
+                                            io.aeron.archive.client.AeronArchive.Configuration.localControlStreamId())
+                                    .controlResponseChannel("aeron:ipc?term-length=64k"))) {
+                assertThat(archive.getStopPosition(latest[0]))
+                        .as("the latest snapshot is there")
+                        .isPositive();
+                Await.until(Duration.ofSeconds(30), "the first snapshot's recording purged", () -> {
+                    try {
+                        archive.getStopPosition(oldest[0]);
+                        return false;
+                    } catch (io.aeron.archive.client.ArchiveException e) {
+                        return true;
+                    }
+                });
+            }
         }
     }
 

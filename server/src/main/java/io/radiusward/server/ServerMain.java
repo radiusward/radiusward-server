@@ -110,7 +110,8 @@ public final class ServerMain {
                 management.handle("/reload", new ReloadApi(reloadToken, reload));
             }
             ApiTokens configTokens = ApiTokens.of(
-                    "config.api.token", config.string("config.api.token", ""), radiusServer.virtualServers());
+                            "config.api.token", config.string("config.api.token", ""), radiusServer.virtualServers())
+                    .validWhile(radiusServer::ofTheFile);
             if (management != null && configTokens.any()) { // ADR 0074; a virtual server's token sees itself (V4c)
                 management.handle("/virtual-servers", new VirtualServersApi(configTokens, radiusServer));
             }

@@ -781,14 +781,14 @@ final class RadsecAgent extends StreamAgentCore {
                 close(c);
             }
         }
-        listeners.closeAll(); // each on its own: after a start that failed midway, whatever was opened
-        if (dtls != null) {
+        if (dtls != null) { // before the listeners, its sockets among them: a close_notify needs its socket open
             try {
                 dtls.close();
             } catch (IOException | RuntimeException e) {
                 LOG.warn("closing the DTLS sockets: {}", e.toString());
             }
         }
+        listeners.closeAll(); // each on its own: after a start that failed midway, whatever was opened
         quietly(selector);
     }
 

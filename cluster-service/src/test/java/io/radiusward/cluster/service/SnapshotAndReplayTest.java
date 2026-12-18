@@ -220,4 +220,131 @@ class SnapshotAndReplayTest {
         messages.remove(1); // lose a session chunk
         assertThatThrownBy(() -> restore(messages)).hasMessageContaining("snapshot incomplete");
     }
+
+    /**
+     * A store as a long-running member has it: sessions with free slots between them filling whole chunks exactly,
+     * more exact keys than one chunk holds, and reservations with expired ones between the live. A member restored
+     * from its snapshot holds the same and goes on the same.
+     */
+    @Test
+    void fullChunksFreeSlotsAndReservationHolesSurviveASnapshot() {
+        AccountingStateMachine original = new AccountingStateMachine(AccountingStateMachine.Settings.defaults(100_000));
+        for (int m = 0; m < 3; m++) {
+            original.reportMemberVersion(m, AccountingStateMachine.STATE_VERSION, 3, false);
+        }
+        long early = 1_000_000;
+        long late = early + 3_600_000;
+        int kept =
+                3 * SnapshotCodec.SESSIONS_PER_CHUNK; // exactly three chunks of sessions once the early ones are gone
+        for (long i = 1; i <= 2L * kept; i++) { // every other one early: free slots between the ones that stay
+            long at = i % 2 == 0 ? late : early;
+            MachineEvents.apply(
+                    original, i, ~i, i, 1, 7, AccountingStateMachine.STATUS_START, 0, 0, at / 1000, 0, 0, at);
+        }
+        int reservations = SnapshotCodec.RESERVATIONS_PER_CHUNK + 40;
+        for (int i = 0; i < reservations; i++) { // every third one short-lived: holes once the sweep has run
+            long ttl = i % 3 == 0 ? 1_000 : 36_000_000;
+            assertThat(original.reserve(50_000L + i, 60_000L + i, 1, ttl, late))
+                    .isEqualTo(AccountingStateMachine.RESERVATION_GRANTED);
+        }
+        long sweep = early + 7_200_000 + 1_000; // the early sessions idle out, the short reservations end
+        assertThat(original.sweep(sweep)).isEqualTo(kept);
+        assertThat(original.store().size()).isEqualTo(kept);
+        for (int i = 0;
+                i < 2 * SnapshotCodec.KEYS_PER_CHUNK + 5;
+                i++) { // exact keys only, still in their window: two chunks and a few
+            MachineEvents.apply(
+                    original,
+                    0,
+                    0,
+                    900_000L + i,
+                    13,
+                    1_000 + i,
+                    AccountingStateMachine.STATUS_ACCOUNTING_ON,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    sweep);
+        }
+        assertThat(original.window().size()).isGreaterThan(2 * SnapshotCodec.KEYS_PER_CHUNK);
+
+        assertThat(original.store().highWater()).as("free slots below it").isEqualTo(2 * kept);
+        assertThat(original.reservations().size())
+                .isLessThan(reservations)
+                .isGreaterThan(SnapshotCodec.RESERVATIONS_PER_CHUNK / 2);
+
+        List<byte[]> messages = snapshot(original);
+        AccountingStateMachine restored = new AccountingStateMachine(AccountingStateMachine.Settings.defaults(100_000));
+        SnapshotCodec codec = new SnapshotCodec();
+        for (byte[] m : messages) {
+            assertThat(codec.complete())
+                    .as("not complete before its last message")
+                    .isFalse();
+            codec.onMessage(restored, new UnsafeBuffer(m), 0, m.length);
+        }
+        assertThat(codec.complete()).isTrue();
+
+        assertThat(restored.digest()).isEqualTo(original.digest());
+        assertThat(restored.store().size()).isEqualTo(kept);
+        assertThat(restored.store().activeCount()).isEqualTo(original.store().activeCount());
+        assertThat(restored.window().size()).isEqualTo(original.window().size());
+        assertThat(restored.reservations().size())
+                .isEqualTo(original.reservations().size());
+        assertThat(restored.atLeast(AccountingStateMachine.STATE_VERSION)).isTrue();
+
+        // both go on alike: known and gone sessions, a known exact key, live and ended reservations, a later sweep
+        long now = sweep + 10_000;
+        for (AccountingStateMachine sm : List.of(original, restored)) {
+            assertThat(MachineEvents.apply(
+                            sm, 2, ~2L, 2, 1, 7, AccountingStateMachine.STATUS_START, 0, 0, late / 1000, 0, 0, now))
+                    .as("a session that stayed")
+                    .isEqualTo(Outcomes.DUPLICATE);
+            assertThat(MachineEvents.apply(
+                            sm,
+                            0,
+                            0,
+                            900_000L,
+                            13,
+                            1_000,
+                            AccountingStateMachine.STATUS_ACCOUNTING_ON,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            now))
+                    .as("an exact key of the first chunk")
+                    .isEqualTo(Outcomes.DUPLICATE);
+            assertThat(MachineEvents.apply(
+                            sm,
+                            0,
+                            0,
+                            900_000L + 2 * SnapshotCodec.KEYS_PER_CHUNK + 4,
+                            13,
+                            1_000 + 2 * SnapshotCodec.KEYS_PER_CHUNK + 4,
+                            AccountingStateMachine.STATUS_ACCOUNTING_ON,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            now))
+                    .as("and of the last, partial one")
+                    .isEqualTo(Outcomes.DUPLICATE);
+            assertThat(sm.reserve(50_001L, 70_000L, 1, 60_000, now))
+                    .as("a live reservation still holds the user's one place")
+                    .isEqualTo(AccountingStateMachine.RESERVATION_DENIED);
+            assertThat(sm.reserve(50_000L, 70_000L, 1, 60_000, now))
+                    .as("an ended one does not")
+                    .isEqualTo(AccountingStateMachine.RESERVATION_GRANTED);
+            assertThat(sm.sweep(late + 7_200_000 + 1_000))
+                    .as("the rest idle out")
+                    .isEqualTo(kept);
+        }
+        assertThat(restored.digest()).isEqualTo(original.digest());
+        assertThat(restored.reservations().size())
+                .isEqualTo(original.reservations().size());
+    }
 }

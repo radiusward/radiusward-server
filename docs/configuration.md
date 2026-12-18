@@ -207,7 +207,9 @@ nas.harbour-aps.virtual-server = harbour-guests
   `default`), and `virtual_server` in the JSON of the file and Kafka sinks (only for one other than `default`).
 - **Its own API token** (`virtual-server.<name>.api.token`), for a venue's portal or an operator of one virtual
   server, works next to `coa.api.token`, `trace.api.token` and `config.api.token`, which keep reaching everything;
-  an API is offered when any of its tokens is set. With it: CoA and Disconnect by user only for its users
+  an API is offered when any of its tokens is set. The token is read at start; once a reload has removed its
+  virtual server it reaches nothing, also when a virtual server of that name comes from the configuration database.
+  With it: CoA and Disconnect by user only for its users
   (`virtual-server=` defaults to it; another's is a 403), by NAS entry and session only for its entries; trace
   conditions that match only requests on its ports, and only its own conditions listed and removed;
   `GET /virtual-servers` lists only itself, and another's name is a 404.

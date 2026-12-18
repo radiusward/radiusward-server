@@ -382,6 +382,21 @@ class DtlsIT {
         assertThat(agent().getDtls(RadsecAgent.Counter.RESTARTED)).isEqualTo(1);
     }
 
+    /** A NAS is told when the server stops, so it reconnects at once instead of waiting out its own timers. */
+    @Test
+    void stoppingTheServerClosesItsAssociationsWithACloseNotify() throws Exception {
+        int port = start(Map.of());
+        try (DtlsClient client = connect(port, "nas-1")) {
+            byte[] first = AuthAgentTest.accessRequest(1, "arctangent", true, false, DTLS);
+            client.send(first);
+            AuthAgentTest.assertSignedReplyTo(client.receive(), first, RadiusCode.ACCESS_ACCEPT, DTLS);
+            radiusServer.close();
+            radiusServer = null;
+            assertThat(client.receive(3_000)).isNull();
+            assertThat(client.closedByServer()).as("a close_notify arrived").isTrue();
+        }
+    }
+
     /** A DTLS ClientHello as a NAS starting a handshake sends it. */
     private byte[] clientHello() throws Exception {
         javax.net.ssl.SSLEngine e =

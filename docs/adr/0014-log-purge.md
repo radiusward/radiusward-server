@@ -54,3 +54,19 @@ may run the regulator instead, as long as its policy also retains data above the
 ## Consequences
 - Phase 1–2: the log grows without bound (~15 GB/h/node at worst-case load); local dev clears `.local/`.
 - Phase 3 adds export checkpoints, then purging, with tests for restart and member catch-up after purge.
+
+## Correction (2026-12-18): the bound for a lagging sink is its snapshot, not its checkpoint
+The log was purged below `min(second-latest snapshot, slowest required sink checkpoint, slowest member)`, and every
+snapshot recording older than the second-latest was deleted. But an exporter that takes a sink over (a restart, the
+lease moving) does not start at the checkpoint: it loads the latest snapshot at or below it and reads the log from
+that snapshot on (ADR 0017). With a required sink more than two snapshots behind, that snapshot had been deleted and
+the log between it and the checkpoint purged; the new owner could not start and only a resync got the sink going.
+
+- The sink's bound is now **the latest snapshot at or below its checkpoint**: that snapshot recording and the log from
+  it are kept, as are all later ones. With no snapshot at or below the checkpoint the exporter reads from the log's
+  start, so nothing is purged. The members' bounds are unchanged. `LogPurger.bounds` decides it; `LogPurgerTest`
+  covers a sink far behind, one behind every snapshot, a checkpoint exactly at a snapshot and a slow member.
+- Disk use for a sink that is far behind grows by up to one snapshot interval of log and the snapshots since; the lag
+  policy (`maxLag`, block or detach) still limits how far a required sink may fall.
+- `LogPurgeIT` shows the two facts this rests on: after a purge the recording log still lists the first snapshot,
+  and the archive refuses its recording (`ArchiveException`), so an exporter that picked it could not start.

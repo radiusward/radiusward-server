@@ -319,6 +319,7 @@ final class ServerAssembly {
         CoaService coaService = null;
         StoreSweep sweep = null;
         CoaApi coaApi = null;
+        ApiTokens coaTokens = null;
         CoaRelay coaRelay = null;
         if (dynamic != null) {
             coaService = new CoaService(coa, registry, queries, dynamic, dictionary, link, radsecAgent);
@@ -341,7 +342,7 @@ final class ServerAssembly {
                 sweep.start();
                 started.onFailure(sweep::stop);
             }
-            ApiTokens coaTokens = ApiTokens.of("coa.api.token", coa.token() == null ? "" : coa.token(), virtualServers);
+            coaTokens = ApiTokens.of("coa.api.token", coa.token() == null ? "" : coa.token(), virtualServers);
             if (coaTokens.any()) { // coa.api.token, or a virtual server's own (ADR 0074, V4c)
                 coaApi = new CoaApi(coaService, coaTokens);
                 started.onFailure(coaApi::close);
@@ -383,6 +384,9 @@ final class ServerAssembly {
                 byVirtualServer,
                 ownHandlers,
                 directory));
+        if (coaTokens != null) {
+            coaTokens.validWhile(radiusServer::ofTheFile); // a removed virtual server's own token reaches nothing
+        }
         LOG.info(
                 "RADIUS server {} started: {} NAS, cluster {}, {} threads",
                 config.serverId(),

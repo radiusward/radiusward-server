@@ -105,8 +105,8 @@ SIM sequence numbers — in the cluster: [ADR 0020](adr/0020-authentication-path
   `radacct`, plus a `radacct` view), optional `accounting_event` history; `COPY` into staging and `ON CONFLICT`
   in one transaction per batch with an epoch-fenced checkpoint.
 - Lag policy per sink: `required` + `maxLag` (default 4 h) → `block` (`EXPORT_LAG`, no new ACKs) or `detach`.
-- **Log purge** on every member after snapshots, below the second-latest snapshot, the slowest required sink and
-  the slowest member ([ADR 0014](adr/0014-log-purge.md)).
+- **Log purge** on every member after snapshots, below the second-latest snapshot, the snapshot under the slowest
+  required sink's checkpoint and the slowest member ([ADR 0014](adr/0014-log-purge.md)).
 - Metrics on `/metrics` ([monitoring.md](operations/monitoring.md)); operations in [export.md](operations/export.md).
 
 ## Threading model

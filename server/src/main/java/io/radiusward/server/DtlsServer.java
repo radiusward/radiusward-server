@@ -592,6 +592,9 @@ final class DtlsServer {
         a.socket.byAddress.remove(a.remote, a);
         a.socket.restarting.remove(a.remote, a);
         counts.increment(Counter.CONNECTIONS_CLOSED);
+        if (a.tasksPending) {
+            return; // a handshake thread holds its engine's lock: closing it here would wait for that task (OCSP)
+        }
         try {
             a.engine.closeOutbound();
             datagramOut.clear();

@@ -107,6 +107,63 @@ class DynamicAuthorizationTest {
         assertThat(sender.get(DynamicAuthorization.Counter.ACK)).isEqualTo(1);
     }
 
+    /**
+     * Two NAS on one address, each with its own port and secret: identifiers are taken in turn and are unique per
+     * destination only, so after 256 requests one to the second NAS carries the identifier of one still waiting for
+     * the first. The second's answer belongs to its request, not to the first's.
+     */
+    @Test
+    void anAnswerFromOneOfTwoNasOnAnAddressCompletesItsOwnRequest() throws Exception {
+        byte[] otherSecret = "another-nas-secret".getBytes(StandardCharsets.US_ASCII);
+        sender.onClose();
+        sender = new DynamicAuthorization( // answers are waited for long enough for 256 requests to go out
+                new CoaConfig(true, Duration.ofSeconds(30), 0, null, Map.of()), "127.0.0.1", null);
+        sender.onStart();
+        try (DatagramChannel other = DatagramChannel.open().bind(new InetSocketAddress("127.0.0.1", 0));
+                DatagramChannel silent = DatagramChannel.open().bind(new InetSocketAddress("127.0.0.1", 0))) {
+            other.configureBlocking(false);
+            CompletableFuture<DynamicAuthorization.Result> first =
+                    sender.send(DynamicAuthorization.DISCONNECT_REQUEST, IDENTITY, nasAddress, SECRET);
+            for (int i = 0; i < 255; i++) { // a bulk disconnect elsewhere takes every other identifier in turn
+                sender.send(
+                        DynamicAuthorization.DISCONNECT_REQUEST,
+                        IDENTITY,
+                        (InetSocketAddress) silent.getLocalAddress(),
+                        SECRET);
+            }
+            CompletableFuture<DynamicAuthorization.Result> second = sender.send(
+                    DynamicAuthorization.DISCONNECT_REQUEST,
+                    IDENTITY,
+                    (InetSocketAddress) other.getLocalAddress(),
+                    otherSecret);
+            Received atFirst = receive();
+            ByteBuffer in = ByteBuffer.allocate(4096);
+            InetSocketAddress from = null;
+            for (int i = 0; i < 100 && from == null; i++) {
+                sender.doWork();
+                in.clear();
+                from = (InetSocketAddress) other.receive(in);
+                Thread.sleep(2);
+            }
+            byte[] atOther = Arrays.copyOf(in.array(), in.position());
+            assertThat(atOther[1]).as("the same identifier to both").isEqualTo(atFirst.bytes()[1]);
+
+            other.send(
+                    ByteBuffer.wrap(PacketBuilder.reply(DynamicAuthorization.DISCONNECT_ACK, atOther)
+                            .secret(otherSecret)
+                            .build()),
+                    from);
+            assertThat(await(second)).isEqualTo(new DynamicAuthorization.Result(DynamicAuthorization.Outcome.ACK, 0));
+            assertThat(first.isDone())
+                    .as("the first still waits for its own NAS")
+                    .isFalse();
+            answer(atFirst, DynamicAuthorization.DISCONNECT_NAK, 503, SECRET);
+            assertThat(await(first)).isEqualTo(new DynamicAuthorization.Result(DynamicAuthorization.Outcome.NAK, 503));
+            assertThat(sender.get(DynamicAuthorization.Counter.INVALID_RESPONSES))
+                    .isZero();
+        }
+    }
+
     @Test
     void coaRefusedWithItsErrorCause() throws Exception {
         CompletableFuture<DynamicAuthorization.Result> f =

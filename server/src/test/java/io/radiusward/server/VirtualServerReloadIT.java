@@ -256,10 +256,16 @@ class VirtualServerReloadIT {
                 "virtual-server.harbour.auth.store.own.type", "counted"));
         try (RadiusServer radius = start(settings)) {
             radius.retireGrace(Duration.ofMillis(100));
+            assertThat(radius.ofTheFile("harbour"))
+                    .as("its own API token stands for it")
+                    .isTrue();
             settings.keySet().removeIf(k -> k.startsWith("virtual-server.harbour."));
             radius.reload(Config.of(settings));
             Await.until(Duration.ofSeconds(5), "harbour's store closed", () -> closed.get() == 1);
             assertThat(radius.virtualServers().named("harbour")).isNull();
+            assertThat(radius.ofTheFile("harbour"))
+                    .as("removed: its own API token, read at start, reaches nothing any more")
+                    .isFalse();
         }
     }
 

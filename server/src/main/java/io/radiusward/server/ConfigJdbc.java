@@ -141,28 +141,39 @@ final class ConfigJdbc implements ConfigStore {
 
     /** Runs {@code work} in one transaction, connecting again next time if it fails. */
     private <T> T transaction(SqlWork<T> work) throws SQLException {
-        Connection c = connection();
-        c.setAutoCommit(false);
+        return transaction(connection(), work, this::close);
+    }
+
+    /**
+     * Runs {@code work} on {@code c} in one transaction. A fault before or in the commit rolls back, drops the
+     * connection ({@code drop}) and is thrown. Once the commit has succeeded the result stands: a connection that
+     * then fails to go back to auto-commit is dropped too, but the write happened and is reported as such (reporting
+     * it as failed made the caller try again and find a version conflict with its own write).
+     */
+    static <T> T transaction(Connection c, SqlWork<T> work, Runnable drop) throws SQLException {
+        T result;
         try {
-            T result = work.run(c);
+            c.setAutoCommit(false);
+            result = work.run(c);
             c.commit();
-            return result;
         } catch (SQLException | RuntimeException e) {
             try {
                 c.rollback();
             } catch (SQLException ignored) {
-                // the connection is replaced below
+                // the connection is dropped below
             }
-            close();
+            drop.run();
             throw e;
-        } finally {
-            if (connection != null) {
-                connection.setAutoCommit(true);
-            }
         }
+        try {
+            c.setAutoCommit(true);
+        } catch (SQLException e) {
+            drop.run(); // committed; the next call connects again
+        }
+        return result;
     }
 
-    private interface SqlWork<T> {
+    interface SqlWork<T> {
         T run(Connection c) throws SQLException;
     }
 
