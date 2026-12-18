@@ -208,10 +208,15 @@ abstract class StreamPeer implements EngineLoop.Stream {
         return netOut.position() == 0;
     }
 
-    /** Closes the connection: TLS's close_notify first, best effort, then the socket. */
+    /**
+     * Closes the connection: TLS's close_notify first, best effort, then the socket. Not while its handshake tasks
+     * run on a handshake thread: a task holds the engine's lock for as long as it takes (an OCSP or CRL answer), and
+     * closing the engine here would hold up the agent, and every other connection with it, for that long. A handshake
+     * that has not finished has no one to notify anyway.
+     */
     final void shut() throws IOException {
         try {
-            if (engine != null) {
+            if (engine != null && !tasksPending) {
                 engine.closeOutbound();
                 netOut.clear();
                 engine.wrap(EngineLoop.EMPTY, netOut);

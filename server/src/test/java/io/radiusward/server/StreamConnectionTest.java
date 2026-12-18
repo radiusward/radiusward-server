@@ -181,6 +181,13 @@ class StreamConnectionTest {
                     .as("the socket is not read meanwhile")
                     .isZero();
             assertThat(c.read(0)).isTrue();
+            for (int turn = 0; turn < 5; turn++) { // offered again each time the agent works, the ring still full
+                assertThat(c.resumeDispatch(0)).isTrue();
+                assertThat(c.paused).isTrue();
+            }
+            assertThat(counters.get(RadsecAgent.Counter.PAUSED))
+                    .as("one pause, however long it lasts")
+                    .isEqualTo(1);
 
             assertThat(link.toAccounting.read((type, buffer, index, length) -> {}, filled))
                     .isEqualTo(filled);
@@ -193,6 +200,40 @@ class StreamConnectionTest {
                         (type, buffer, index, length) -> identifiers.add(buffer.getByte(index + 13) & 0xFF));
             }
             assertThat(identifiers).as("nothing dropped").containsExactly(9);
+        }
+    }
+
+    /**
+     * While a connection's handshake tasks run on a handshake thread, that thread holds the engine's lock (for an
+     * OCSP answer, seconds). Closing the connection must not touch the engine then, or the agent waits with it.
+     */
+    @Test
+    void closingWhileHandshakeTasksRunLeavesTheEngineAlone() throws Exception {
+        TestPki pki = new TestPki(dir, "shut");
+        SSLContext serverContext = TestPki.clientContext(pki.server, pki.ca);
+        try (java.net.Socket client = new java.net.Socket()) {
+            client.connect(listener.getLocalAddress());
+            SSLEngine engine = serverContext.createSSLEngine();
+            engine.setUseClientMode(false);
+            StreamConnection busy = connection(engine, PortKind.RADSEC);
+            busy.tasksPending = true;
+            busy.shut();
+            assertThat(engine.isOutboundDone())
+                    .as("not closed here: its lock is a handshake thread's")
+                    .isFalse();
+            assertThat(busy.channel.isOpen()).isFalse();
+            assertThat(busy.key.isValid()).isFalse();
+        }
+        try (java.net.Socket client = new java.net.Socket()) {
+            client.connect(listener.getLocalAddress());
+            SSLEngine engine = serverContext.createSSLEngine();
+            engine.setUseClientMode(false);
+            StreamConnection idle = connection(engine, PortKind.RADSEC);
+            idle.shut();
+            assertThat(engine.isOutboundDone())
+                    .as("no tasks running: closed with a close_notify")
+                    .isTrue();
+            assertThat(idle.channel.isOpen()).isFalse();
         }
     }
 

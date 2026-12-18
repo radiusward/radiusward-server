@@ -478,7 +478,8 @@ public final class RadiusServer implements AutoCloseable {
         for (AccessWorker worker : workers) {
             worker.tracer(tracer);
         }
-        ApiTokens tokens = ApiTokens.of("trace.api.token", raw.string("trace.api.token", ""), virtualServers);
+        ApiTokens tokens = ApiTokens.of("trace.api.token", raw.string("trace.api.token", ""), virtualServers)
+                .validWhile(this::ofTheFile);
         return tokens.any() ? tracer.api(tokens) : null; // or a virtual server's own token (ADR 0074, V4c)
     }
 
@@ -547,6 +548,11 @@ public final class RadiusServer implements AutoCloseable {
     }
 
     /** Where virtual server {@code name} is defined: {@code file} ({@code default} too) or {@code database}. */
+    /** Whether {@code name} is a virtual server of the file now: what its own API token, a file setting, stands for. */
+    boolean ofTheFile(String name) {
+        return virtualServers.named(name) != null && source(name).equals("file");
+    }
+
     public String source(String name) {
         ConfigDatabase database = configDatabase;
         return database != null && database.names().contains(name) ? "database" : "file";

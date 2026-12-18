@@ -33,12 +33,15 @@ class ConfigDatabaseWritesTest {
         long sequence = 10;
 
         @Override
-        public List<ConfigRow> read() {
+        public List<ConfigRow> read() throws java.sql.SQLException {
+            down();
             return List.copyOf(rows.values());
         }
 
         @Override
-        public long create(String name, Map<String, String> settings, String by, byte[] sealed) {
+        public long create(String name, Map<String, String> settings, String by, byte[] sealed)
+                throws java.sql.SQLException {
+            down();
             if (rows.containsKey(name)) {
                 return -1;
             }
@@ -48,7 +51,14 @@ class ConfigDatabaseWritesTest {
 
         @Override
         public long replace(
-                String name, Map<String, String> settings, long expected, String by, byte[] sealed, boolean drop) {
+                String name, Map<String, String> settings, long expected, String by, byte[] sealed, boolean drop)
+                throws java.sql.SQLException {
+            down();
+            Runnable first = beforeReplace;
+            beforeReplace = null;
+            if (first != null) {
+                first.run(); // another server's write, between this one's read and its change
+            }
             ConfigRow r = rows.get(name);
             if (r == null) {
                 return -2;
@@ -71,7 +81,8 @@ class ConfigDatabaseWritesTest {
         }
 
         @Override
-        public long delete(String name, long expected) {
+        public long delete(String name, long expected) throws java.sql.SQLException {
+            down();
             ConfigRow r = rows.get(name);
             if (r == null) {
                 return -2;
@@ -84,7 +95,8 @@ class ConfigDatabaseWritesTest {
         }
 
         @Override
-        public Rotation rotate(String name, byte[] sealed, Instant until, Instant now) {
+        public Rotation rotate(String name, byte[] sealed, Instant until, Instant now) throws java.sql.SQLException {
+            down();
             Runnable first = beforeRotate;
             beforeRotate = null;
             if (first != null) {
@@ -104,8 +116,22 @@ class ConfigDatabaseWritesTest {
         /** Runs once inside the next {@link #rotate}, before it looks at the row. */
         Runnable beforeRotate;
 
+        /** Runs once inside the next {@link #replace}, before it looks at the row. */
+        Runnable beforeReplace;
+
+        /** While set, every read and write fails with it: the database is unreachable. */
+        volatile java.sql.SQLException unreachable;
+
+        private void down() throws java.sql.SQLException {
+            java.sql.SQLException e = unreachable;
+            if (e != null) {
+                throw e;
+            }
+        }
+
         @Override
-        public boolean endOverlap(String name) {
+        public boolean endOverlap(String name) throws java.sql.SQLException {
+            down();
             ConfigRow r = rows.get(name);
             if (r == null || r.secret() == null) {
                 return false;
@@ -417,6 +443,80 @@ class ConfigDatabaseWritesTest {
             assertThat(store.rows.get("harbour").previous())
                     .as("the secret devices still use is kept for its overlap")
                     .isEqualTo(original);
+        }
+    }
+
+    /**
+     * Each write while the database cannot be reached is a 503 that names no host or user, changes nothing here, and
+     * works again once it is back.
+     */
+    @Test
+    void everyWriteIsA503WhileTheDatabaseIsUnreachableAndNothingChanges() throws Exception {
+        try (ConfigDatabase db = started(seal)) {
+            long version = db.writes()
+                    .create("harbour", Map.of("accounting.port", "21813", "catch-all.address", "10.0.0.0/24"), "t")
+                    .version();
+            int reloaded = reloads.size();
+            memory.unreachable = new java.sql.SQLException("connection to db-7.internal:5432 refused for user radius");
+
+            List<ConfigWrites.Refused> refusals = List.of(
+                    refused(() -> db.writes().create("quay", Map.of("accounting.port", "21863"), "t")),
+                    refused(() -> db.writes().replace("harbour", Map.of("accounting.port", "21814"), version, "t")),
+                    refused(() -> db.writes().delete("harbour", version, "t")),
+                    refused(() -> db.writes().rotate("harbour", Duration.ofHours(1), "t")),
+                    refused(() -> db.writes().endOverlap("harbour", "t")));
+            assertThat(refusals).allSatisfy(r -> {
+                assertThat(r.status).isEqualTo(503);
+                assertThat(r.getMessage())
+                        .as("where the database is and who connects go to the log, not into the answer")
+                        .doesNotContain("db-7")
+                        .doesNotContain("radius");
+            });
+            assertThat(memory.rows).containsOnlyKeys("harbour");
+            assertThat(memory.rows.get("harbour").version()).isEqualTo(version);
+            assertThat(db.names()).as("what runs is what ran").containsExactly("harbour");
+            assertThat(reloads).as("nothing was reloaded").hasSize(reloaded);
+
+            memory.unreachable = null;
+            assertThat(db.writes()
+                            .replace("harbour", Map.of("accounting.port", "21814"), version, "t")
+                            .version())
+                    .isGreaterThan(version);
+        }
+    }
+
+    /** Another server changes or deletes the row after this one read it and before it writes: no lost update. */
+    @Test
+    void aRowChangedOrDeletedBetweenTheReadAndTheWriteIsNotOverwritten() throws Exception {
+        try (ConfigDatabase db = started(seal)) {
+            long version = db.writes()
+                    .create("harbour", Map.of("accounting.port", "21813"), "t")
+                    .version();
+            memory.beforeReplace = () -> {
+                ConfigRow r = memory.rows.get("harbour");
+                memory.rows.put(
+                        "harbour",
+                        new ConfigRow(
+                                "harbour",
+                                Map.of("accounting.port", "21899"),
+                                r.version() + 100,
+                                null,
+                                null,
+                                null,
+                                null));
+            };
+            ConfigWrites.Refused changed =
+                    refused(() -> db.writes().replace("harbour", Map.of("accounting.port", "21814"), version, "t"));
+            assertThat(changed.status).isEqualTo(412);
+            assertThat(changed.getMessage()).contains("changed meanwhile");
+            assertThat(memory.rows.get("harbour").settings()).containsEntry("accounting.port", "21899");
+
+            long now = memory.rows.get("harbour").version();
+            memory.beforeReplace = () -> memory.rows.remove("harbour");
+            assertThat(refused(() -> db.writes().replace("harbour", Map.of("accounting.port", "21814"), now, "t"))
+                            .status)
+                    .as("deleted meanwhile")
+                    .isEqualTo(404);
         }
     }
 

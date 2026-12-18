@@ -36,6 +36,8 @@ final class ApiTokens {
 
     private final byte[] full;
     private final Map<String, byte[]> scoped;
+    /** Whether a virtual server's own token still stands for it ({@link #validWhile}); always, until told. */
+    private volatile java.util.function.Predicate<String> stillItsOwn = name -> true;
 
     private ApiTokens(byte[] full, Map<String, byte[]> scoped) {
         this.full = full;
@@ -74,6 +76,16 @@ final class ApiTokens {
         return ("Bearer " + token).getBytes(StandardCharsets.UTF_8);
     }
 
+    /**
+     * A virtual server's own token comes from the file and is read at start. It reaches the virtual server only
+     * while {@code stillItsOwn} says the name is still that one: once a reload has removed it, the token reaches
+     * nothing, also when a virtual server of that name is created anew from the configuration database.
+     */
+    ApiTokens validWhile(java.util.function.Predicate<String> stillItsOwn) {
+        this.stillItsOwn = stillItsOwn;
+        return this;
+    }
+
     /** Whether any token is set: without one the API is not offered. */
     boolean any() {
         return full != null || !scoped.isEmpty();
@@ -88,7 +100,7 @@ final class ApiTokens {
             found = Scope.ALL;
         }
         for (Map.Entry<String, byte[]> e : scoped.entrySet()) {
-            if (MessageDigest.isEqual(given, e.getValue()) && found == null) {
+            if (MessageDigest.isEqual(given, e.getValue()) && found == null && stillItsOwn.test(e.getKey())) {
                 found = new Scope(e.getKey());
             }
         }

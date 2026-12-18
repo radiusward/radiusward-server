@@ -363,11 +363,10 @@ class DtlsIT {
                 "a handshake started beside the association",
                 () -> agent().getDtls(RadsecAgent.Counter.CONNECTIONS_ACCEPTED) == 2);
         before.abandon();
-        Await.until(
+        Await.until( // the timeout is counted a moment before its association is closed: wait for both
                 Duration.ofSeconds(5),
                 "the association idled out, the handshake beside it is still there",
-                () -> agent().getDtls(RadsecAgent.Counter.TIMED_OUT) == 1);
-        assertThat(agent().openAssociations()).isEqualTo(1);
+                () -> agent().getDtls(RadsecAgent.Counter.TIMED_OUT) == 1 && agent().openAssociations() == 1);
 
         DatagramSocket same = new DatagramSocket(localPort, InetAddress.getLoopbackAddress());
         try (DtlsClient after =
@@ -380,6 +379,21 @@ class DtlsIT {
                 .as("the handshake under way was used: none started anew for the address")
                 .isEqualTo(2);
         assertThat(agent().getDtls(RadsecAgent.Counter.RESTARTED)).isEqualTo(1);
+    }
+
+    /** A NAS is told when the server stops, so it reconnects at once instead of waiting out its own timers. */
+    @Test
+    void stoppingTheServerClosesItsAssociationsWithACloseNotify() throws Exception {
+        int port = start(Map.of());
+        try (DtlsClient client = connect(port, "nas-1")) {
+            byte[] first = AuthAgentTest.accessRequest(1, "arctangent", true, false, DTLS);
+            client.send(first);
+            AuthAgentTest.assertSignedReplyTo(client.receive(), first, RadiusCode.ACCESS_ACCEPT, DTLS);
+            radiusServer.close();
+            radiusServer = null;
+            assertThat(client.receive(3_000)).isNull();
+            assertThat(client.closedByServer()).as("a close_notify arrived").isTrue();
+        }
     }
 
     /** A DTLS ClientHello as a NAS starting a handshake sends it. */

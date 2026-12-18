@@ -139,6 +139,9 @@ class ConfigDatabaseIT {
                 assertThat(radius.stateJson())
                         .contains("\"harbour\":{\"source\":\"database\"")
                         .contains("\"configDatabase\":{\"rows\":1,\"applied\":1");
+                assertThat(radius.ofTheFile("harbour"))
+                        .as("the database's: no token of a file virtual server of that name reaches it")
+                        .isFalse();
 
                 // 1. its row moves its port: the new one answers (the old one drains, V5a)
                 int moved = io.radiusward.testing.Ports.freePort();
@@ -379,6 +382,52 @@ class ConfigDatabaseIT {
                                 .contains("\"accounting\":{\"port\":-1,\"state\":\"failed\"")
                                 .contains("\"failed\":\"cannot bind");
                     }
+
+                    // what is not a write of the API, or not one it can read, is said so and stores nothing
+                    assertThat(send(client, "PATCH", base + "/harbour", "{}", "1")
+                                    .statusCode())
+                            .as("no such request")
+                            .isEqualTo(405);
+                    var notJson = send(client, "POST", base, "{\"name\": \"quay\", \"settings\": {", null);
+                    assertThat(notJson.statusCode()).as(notJson.body()).isEqualTo(400);
+                    assertThat(send(
+                                            client,
+                                            "POST",
+                                            base,
+                                            "{\"name\": \"quay\", \"pad\": \"" + "x".repeat(70_000) + "\"}",
+                                            null)
+                                    .statusCode())
+                            .as("more than 64 KiB")
+                            .isEqualTo(413);
+                    var noName = send(client, "POST", base, "{\"settings\": {\"accounting.port\": 0}}", null);
+                    assertThat(noName.statusCode()).isEqualTo(422);
+                    assertThat(noName.body()).contains("\"field\":\"name\"");
+                    var settingsNoObject =
+                            send(client, "POST", base, "{\"name\": \"quay\", \"settings\": \"x\"}", null);
+                    assertThat(settingsNoObject.statusCode()).isEqualTo(422);
+                    assertThat(settingsNoObject.body()).contains("\"field\":\"settings\"");
+                    var nested = send(
+                            client,
+                            "POST",
+                            base,
+                            "{\"name\": \"quay\", \"settings\": {\"accounting.port\": {\"a\": 1}}}",
+                            null);
+                    assertThat(nested.statusCode()).isEqualTo(422);
+                    assertThat(nested.body()).contains("\"field\":\"accounting.port\"");
+                    assertThat(send(client, "PUT", base + "/harbour", "{\"settings\": {}}", null)
+                                    .statusCode())
+                            .as("a replacement names the version it read")
+                            .isEqualTo(428);
+                    assertThat(send(client, "DELETE", base + "/harbour", null, "not-a-version")
+                                    .statusCode())
+                            .isEqualTo(428);
+                    var overlap =
+                            send(client, "POST", base + "/harbour/secret/rotate", "{\"overlap\": \"soon\"}", null);
+                    assertThat(overlap.statusCode()).isEqualTo(422);
+                    assertThat(overlap.body()).contains("\"field\":\"overlap\"");
+                    assertThat(get(client, base).body())
+                            .as("none of these stored anything")
+                            .doesNotContain("\"name\":\"quay\"");
                 } finally {
                     http.stop(0);
                 }

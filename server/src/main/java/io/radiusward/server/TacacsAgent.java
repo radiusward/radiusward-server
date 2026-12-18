@@ -326,7 +326,7 @@ final class TacacsAgent extends StreamAgentCore {
         work += selector.selectNow(keyHandler); // without the selected-key set's iterator: no allocation
         work += resumeHandshakes();
         work += dispatcher.read(); // the workers' and the cluster's answers
-        for (java.util.Set<Integer> closing = deviceCloses.poll(); closing != null; closing = deviceCloses.poll()) {
+        for (ReloadCloses closing = deviceCloses.poll(); closing != null; closing = deviceCloses.poll()) {
             closeDevices(closing); // S4b: devices a reload removed, moved or changed
             work++;
         }
@@ -416,10 +416,13 @@ final class TacacsAgent extends StreamAgentCore {
         SocketChannel channel;
         while ((channel = ((ServerSocketChannel) listener.channel()).accept()) != null) {
             int device = -1;
+            long boundSerial = 0;
             if (!tls) { // bound to its device at once: the address must belong to one with a key, of its listener's
                 NasClient nas = registry.lookup(
                         listener.virtualServer(), ((InetSocketAddress) channel.getRemoteAddress()).getAddress());
-                Integer index = nas == null ? null : devices().plain().get(nas.name()); // as reloaded (S4b)
+                TacacsDevices d = devices(); // as reloaded (S4b)
+                boundSerial = d.serial;
+                Integer index = nas == null ? null : d.plain().get(nas.name());
                 if (index == null) {
                     counts.increment(Counter.NAS_REFUSED);
                     LOG.info(
@@ -486,6 +489,7 @@ final class TacacsAgent extends StreamAgentCore {
             }
             if (device >= 0) {
                 c.device = device;
+                c.boundSerial = boundSerial;
                 connections.established(device);
             }
             counts.increment(Counter.CONNECTIONS_ACCEPTED);
@@ -513,6 +517,7 @@ final class TacacsAgent extends StreamAgentCore {
             throw new RadsecPeers.Refused();
         }
         c.device = device;
+        c.boundSerial = d.serial;
         connections.established(device);
         if (c.engine.getSession().getCreationTime() < c.acceptedAt) {
             c.counters.increment(Counter.HANDSHAKES_RESUMED); // a session from an earlier connection
@@ -628,23 +633,31 @@ final class TacacsAgent extends StreamAgentCore {
      */
     void devices(TacacsDevices next) {
         java.util.Set<Integer> closing = next.closing(devices());
+        next.serial = published.incrementAndGet(); // before it is in use: whoever binds with it carries this serial
         if (link != null) {
             link.clients = next.clients; // first: a login carrying a new index finds its entry
         }
         table.set(next);
         if (!closing.isEmpty()) {
-            deviceCloses.add(closing);
+            deviceCloses.add(new ReloadCloses(closing, next.serial));
         }
     }
 
-    private final java.util.concurrent.ConcurrentLinkedQueue<java.util.Set<Integer>> deviceCloses =
+    private final java.util.concurrent.atomic.AtomicLong published = new java.util.concurrent.atomic.AtomicLong();
+
+    private final java.util.concurrent.ConcurrentLinkedQueue<ReloadCloses> deviceCloses =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
 
-    /** Closes the connections of devices a reload removed, moved or changed, on the agent's thread. */
-    private void closeDevices(java.util.Set<Integer> indexes) {
+    /**
+     * Closes the connections of devices a reload removed, moved or changed, on the agent's thread: those bound
+     * before that reload's table. One the device opened since, between the table's publication and this, was bound
+     * with the new settings and stays.
+     */
+    private void closeDevices(ReloadCloses closing) {
+        java.util.Set<Integer> indexes = closing.indexes();
         for (int i = 0; i < connections.used(); i++) {
             TacacsConnection c = connections.get(i);
-            if (c != null && c.device >= 0 && indexes.contains(c.device)) {
+            if (c != null && c.device >= 0 && indexes.contains(c.device) && c.boundSerial < closing.serial()) {
                 c.counters.increment(Counter.CLOSED_BY_RELOAD);
                 close(c);
             }

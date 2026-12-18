@@ -12,6 +12,7 @@ import io.radiusward.eap.EapPacket;
 import io.radiusward.eap.EapTlsPeer;
 import io.radiusward.eap.MsChap;
 import io.radiusward.radius.codec.RadiusPacket;
+import io.radiusward.radius.codec.attributes.Ietf;
 import io.radiusward.testing.Await;
 import io.radiusward.testing.TestPki;
 import java.nio.ByteBuffer;
@@ -764,6 +765,173 @@ class EapTlsTest {
                 tamper = a -> a;
             }
         }
+    }
+
+    /** The answer to a new conversation's TLS Start carrying {@code data}; the code it gets. */
+    private int answerTheStartWith(StoreAccessHandler h, byte[] data) {
+        assertThat(handle(h, HandlerFixture.identity(1, "alice@corp.test"), null))
+                .isEqualTo(AccessHandler.CHALLENGE);
+        EapPacket start = EapPacket.from(reply());
+        return handle(h, new EapPacket(EapPacket.CODE_RESPONSE, start.identifier(), EapTls.TYPE, data), state());
+    }
+
+    /**
+     * EAP-TLS framing a peer may get wrong, or send on purpose, before it has shown any credential: each ends the
+     * conversation with a reject, and none keeps more than the configured message size.
+     */
+    @Test
+    void malformedTlsFramingIsRejected() throws Exception {
+        StoreAccessHandler h = handler(1024, false, 65_536);
+        assertThat(answerTheStartWith(h, new byte[] {(byte) 0x80}))
+                .as("the length flag without the four bytes of the length")
+                .isEqualTo(AccessHandler.REJECT);
+        assertThat(answerTheStartWith(h, new byte[] {(byte) 0x80, 0x7F, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, 22}))
+                .as("a message announced larger than any we take")
+                .isEqualTo(AccessHandler.REJECT);
+        assertThat(answerTheStartWith(h, new byte[] {0}))
+                .as("an acknowledgement where the ClientHello belongs")
+                .isEqualTo(AccessHandler.REJECT);
+        byte[] truncated = new byte[1 + 5 + 10];
+        truncated[1] = 22; // a handshake record of 100 bytes, of which ten are there
+        truncated[2] = 3;
+        truncated[3] = 3;
+        truncated[5] = 100;
+        assertThat(answerTheStartWith(h, truncated))
+                .as("a TLS record cut short")
+                .isEqualTo(AccessHandler.REJECT);
+
+        // fragments without end and without a length: taken up to the largest message, then no further
+        byte[] fragment = new byte[1 + 1000];
+        fragment[0] = 0x40; // more fragments follow
+        int code = answerTheStartWith(h, fragment);
+        int fragments = 1;
+        while (code == AccessHandler.CHALLENGE && fragments < 200) {
+            EapPacket ack = EapPacket.from(reply());
+            assertThat(ack.data()).as("an acknowledgement, nothing else").hasSize(1);
+            code = handle(h, new EapPacket(EapPacket.CODE_RESPONSE, ack.identifier(), EapTls.TYPE, fragment), state());
+            fragments++;
+        }
+        assertThat(code).isEqualTo(AccessHandler.REJECT);
+        assertThat(fragments)
+                .as("stopped at the largest message, 65,536 bytes: not kept without bound")
+                .isBetween(60, 67);
+    }
+
+    /** A TTLS conversation whose peer sends {@code avps} as its first data inside the tunnel; its final code. */
+    private int ttlsWith(byte[] avps) throws Exception {
+        EapTlsPeer client = new EapTlsPeer(
+                TestPki.clientContext(null, pki.ca),
+                "radius.test",
+                0,
+                "TLSv1.3",
+                1024,
+                in -> in.length == 0 ? avps : null,
+                0);
+        return converse(ttls(Map.of(), Map.of(), Map.of()), "anonymous", client, Ttls.TYPE);
+    }
+
+    /**
+     * Inside the TTLS tunnel anyone with no credential at all can send anything: AVPs cut short or longer than the
+     * data, credentials without a name, a name without credentials. Each is a reject, none an exception.
+     */
+    @Test
+    void malformedAvpsInsideTheTtlsTunnelAreRejected() throws Exception {
+        store.user("carol", List.of(new AttributeItem("Cleartext-Password", ":=", "Carol-Pw")), List.of());
+        byte[] name = Ttls.avp(Ietf.USER_NAME, 0, "carol".getBytes(StandardCharsets.UTF_8));
+        byte[] password = Ttls.avp(
+                Ietf.USER_PASSWORD, 0, java.util.Arrays.copyOf("Carol-Pw".getBytes(StandardCharsets.UTF_8), 16));
+        byte[] both = new byte[name.length + password.length];
+        System.arraycopy(name, 0, both, 0, name.length);
+        System.arraycopy(password, 0, both, name.length, password.length);
+        assertThat(ttlsWith(both)).as("the well-formed pair, for comparison").isEqualTo(AccessHandler.ACCEPT);
+
+        assertThat(ttlsWith(new byte[] {0, 0, 0, 1, 0x40, 0, 0, 4}))
+                .as("an AVP shorter than its own header")
+                .isEqualTo(AccessHandler.REJECT);
+        assertThat(ttlsWith(new byte[] {0, 0, 0, 1, 0x40, 0, 0, 100, 'c', 'a', 'r', 'o'}))
+                .as("an AVP longer than the data")
+                .isEqualTo(AccessHandler.REJECT);
+        assertThat(ttlsWith(new byte[] {0, 0, 0, 1, (byte) 0xC0, 0, 0, 9, 0})) // vendor flag, no room for the vendor id
+                .as("a vendor AVP without its vendor id")
+                .isEqualTo(AccessHandler.REJECT);
+        assertThat(ttlsWith(new byte[] {0, 0, 0}))
+                .as("less than one AVP header")
+                .isEqualTo(AccessHandler.REJECT);
+        assertThat(ttlsWith(password)).as("credentials without a User-Name").isEqualTo(AccessHandler.REJECT);
+        assertThat(ttlsWith(name)).as("a User-Name without credentials").isEqualTo(AccessHandler.REJECT);
+        byte[] truncated = java.util.Arrays.copyOf(both, both.length - 3);
+        assertThat(ttlsWith(truncated)).as("the last AVP cut short").isEqualTo(AccessHandler.REJECT);
+    }
+
+    /**
+     * A PEAP conversation whose peer answers as {@link PeapPeer} would, except where {@code instead} gives another
+     * answer for what the server sent inside the tunnel ({@code null}: as usual); its final code.
+     */
+    private int peapWith(java.util.function.UnaryOperator<byte[]> instead) throws Exception {
+        PeapPeer usual = new PeapPeer("alice", "Alice-Pw");
+        EapTlsPeer client = new EapTlsPeer(
+                TestPki.clientContext(null, pki.ca),
+                "radius.test",
+                0,
+                "TLSv1.3",
+                1024,
+                in -> {
+                    byte[] other = in.length == 0 ? null : instead.apply(in);
+                    return other != null ? other : usual.apply(in);
+                },
+                0);
+        return converse(peap(), "anonymous", client, Peap.TYPE);
+    }
+
+    /** Inside the PEAP tunnel: identities, inner types and result TLVs a peer has no business sending. */
+    @Test
+    void malformedInnerEapInsideThePeapTunnelIsRejected() throws Exception {
+        store.user(
+                "alice",
+                List.of(new AttributeItem("NT-Password", ":=", HexFormatHolder.hex(MsChap.ntHash("Alice-Pw")))),
+                List.of());
+        assertThat(peapWith(in -> null)).as("the usual peer, for comparison").isEqualTo(AccessHandler.ACCEPT);
+
+        assertThat(peapWith(in -> in[0] == EapPacket.TYPE_IDENTITY ? new byte[] {EapPacket.TYPE_IDENTITY} : null))
+                .as("an empty identity")
+                .isEqualTo(AccessHandler.REJECT);
+        assertThat(peapWith(in -> in[0] == EapPacket.TYPE_IDENTITY ? new byte[] {99, 1, 2, 3} : null))
+                .as("another type where the identity is asked")
+                .isEqualTo(AccessHandler.REJECT);
+        assertThat(peapWith(in -> in[0] == EapPacket.TYPE_IDENTITY ? new byte[0] : null))
+                .as("nothing at all")
+                .isEqualTo(AccessHandler.REJECT);
+        assertThat(peapWith(in -> (in[0] & 0xFF) == Peap.MS_CHAP_V2 ? new byte[] {99, 0} : null))
+                .as("an inner type nobody offered")
+                .isEqualTo(AccessHandler.REJECT);
+        assertThat(peapWith(in -> (in[0] & 0xFF) == Peap.MS_CHAP_V2 && in[1] == 1
+                        ? new byte[] {(byte) Peap.MS_CHAP_V2, 2, in[2], 0, 6, 49}
+                        : null))
+                .as("an MS-CHAPv2 response too short to hold one")
+                .isEqualTo(AccessHandler.REJECT);
+        assertThat(peapWith(in -> {
+                    EapPacket tlv = EapPacket.parse(in);
+                    if (tlv == null || tlv.code() != EapPacket.CODE_REQUEST || tlv.type() != Peap.TLV) {
+                        return null;
+                    }
+                    byte[] failure = java.util.Arrays.copyOf(in, 11);
+                    failure[0] = EapPacket.CODE_RESPONSE;
+                    failure[3] = 11;
+                    failure[10] = 2; // Result TLV: failure
+                    return failure;
+                }))
+                .as("the peer answers our success with a failure result")
+                .isEqualTo(AccessHandler.REJECT);
+        assertThat(peapWith(in -> {
+                    EapPacket tlv = EapPacket.parse(in);
+                    if (tlv == null || tlv.code() != EapPacket.CODE_REQUEST || tlv.type() != Peap.TLV) {
+                        return null;
+                    }
+                    return new byte[] {EapPacket.CODE_RESPONSE, in[1], 0, 7, (byte) Peap.TLV, (byte) 0x80, 3
+                    }; // a TLV cut short
+                }))
+                .as("a result TLV cut short")
+                .isEqualTo(AccessHandler.REJECT);
     }
 
     @Test

@@ -172,6 +172,119 @@ class ProxyCodecTest {
                 .isEqualTo(receive);
     }
 
+    /** A home server's answer with {@code attributes} after the request of the slot went out; what the NAS gets. */
+    private int answerWith(java.util.function.Consumer<RadiusPacketEncoder> attributes) {
+        codec.request(nasRequest("alice@partner", "pw", false), partner, NAS_SECRET, HOME_SECRET, SLOT, 3, 42);
+        nasAuthenticators.putBytes(SLOT * 16, nasAuthenticator);
+        UnsafeBuffer home = new UnsafeBuffer(new byte[RadiusPacket.MAX_LENGTH]);
+        RadiusPacketEncoder enc = new RadiusPacketEncoder()
+                .wrap(home, 0)
+                .header(RadiusCode.ACCESS_ACCEPT, 42)
+                .authenticator(new byte[16]);
+        attributes.accept(enc);
+        return codec.answer(
+                wrap(home, 0, enc.finish()), RadiusCode.ACCESS_ACCEPT, 9, partner, HOME_SECRET, NAS_SECRET, SLOT);
+    }
+
+    /** RFC 2868 §3.5: Tunnel-Password is encrypted with the shared secret, so it changes hands like the MPPE keys. */
+    @Test
+    void aTunnelPasswordIsReEncryptedForTheNasAndKeepsItsTag() {
+        byte[] password = "vlan-tunnel-pw".getBytes(StandardCharsets.US_ASCII);
+        byte[][] sent = new byte[1][];
+        int out = answerWith(
+                enc -> { // after the request went out: encrypted with its authenticator, as a home server does
+                    byte[] ours = new byte[16];
+                    ourAuthenticators.getBytes(SLOT * 16, ours);
+                    byte[] salted = MsChap.encryptKey(password, HOME_SECRET, ours, new byte[] {(byte) 0x80, 7});
+                    byte[] value = new byte[1 + salted.length];
+                    value[0] = 2; // the tag
+                    System.arraycopy(salted, 0, value, 1, salted.length);
+                    sent[0] = value;
+                    enc.attribute(69, value);
+                });
+        byte[] value = sent[0];
+        assertThat(out).isPositive();
+        byte[] atNas = wrap(reply, 0, out).octets(69);
+        assertThat(atNas[0]).as("its tag").isEqualTo((byte) 2);
+        assertThat(atNas).as("no longer under the home server's secret").isNotEqualTo(value);
+        assertThat(MsChap.decryptKey(Arrays.copyOfRange(atNas, 1, atNas.length), NAS_SECRET, nasAuthenticator))
+                .as("readable with the NAS's secret and its request authenticator")
+                .isEqualTo(password);
+    }
+
+    /**
+     * Keys a home server sends malformed cannot be re-encrypted, and passing them on under the wrong secret would
+     * hand the NAS garbage keys: the answer is dropped (the NAS retransmits), never forwarded as it came.
+     */
+    @Test
+    void anAnswerWhoseKeysCannotBeReEncryptedIsDropped() {
+        ByteBuffer shortSub = ByteBuffer.allocate(4 + 3);
+        shortSub.putInt(Microsoft.VENDOR_ID)
+                .put((byte) Microsoft.MPPE_SEND_KEY)
+                .put((byte) 1)
+                .put((byte) 0);
+        assertThat(answerWith(enc -> enc.attribute(26, shortSub.array())))
+                .as("a sub-attribute shorter than its header")
+                .isEqualTo(-1);
+
+        ByteBuffer overrun = ByteBuffer.allocate(4 + 4);
+        overrun.putInt(Microsoft.VENDOR_ID)
+                .put((byte) Microsoft.MPPE_RECV_KEY)
+                .put((byte) 40)
+                .put(new byte[2]);
+        assertThat(answerWith(enc -> enc.attribute(26, overrun.array())))
+                .as("a sub-attribute longer than its attribute")
+                .isEqualTo(-1);
+
+        ByteBuffer oddKey = ByteBuffer.allocate(4 + 2 + 2 + 10); // salt and ten bytes: no multiple of 16
+        oddKey.putInt(Microsoft.VENDOR_ID)
+                .put((byte) Microsoft.MPPE_SEND_KEY)
+                .put((byte) 14)
+                .put(new byte[12]);
+        assertThat(answerWith(enc -> enc.attribute(26, oddKey.array())))
+                .as("a key that is no whole number of cipher blocks")
+                .isEqualTo(-1);
+
+        assertThat(answerWith(enc -> enc.attribute(69, new byte[] {1, (byte) 0x80, 1, 9, 9, 9})))
+                .as("a Tunnel-Password likewise")
+                .isEqualTo(-1);
+
+        ByteBuffer other = ByteBuffer.allocate(4 + 3);
+        other.putInt(9).put((byte) 1).put((byte) 1).put((byte) 0); // another vendor's: not ours to read
+        assertThat(answerWith(enc -> enc.attribute(26, other.array())))
+                .as("another vendor's attribute passes as it is")
+                .isPositive();
+    }
+
+    /** What no longer fits a RADIUS packet once our Proxy-State and Message-Authenticator are added is not sent. */
+    @Test
+    void aRequestOrAnswerThatNoLongerFitsAPacketIsDropped() {
+        UnsafeBuffer buffer = new UnsafeBuffer(new byte[RadiusPacket.MAX_LENGTH]);
+        RadiusPacketEncoder enc = new RadiusPacketEncoder()
+                .wrap(buffer, 0)
+                .header(RadiusCode.ACCESS_REQUEST, 9)
+                .authenticator(nasAuthenticator)
+                .attribute(1, "alice@partner");
+        for (int i = 0; i < 15; i++) {
+            enc.attribute(18, filled(253, 'x'));
+        }
+        enc.attribute(18, filled(216, 'x')); // 20 + 15 + 15 x 255 + 218 = 4,078 of the 4,096
+        RadiusPacket full = wrap(buffer, 0, enc.finish());
+        assertThat(full.length()).isGreaterThan(RadiusPacket.MAX_LENGTH - 28);
+        assertThat(codec.request(full, partner, NAS_SECRET, HOME_SECRET, SLOT, 3, 42))
+                .as("no room for Proxy-State and Message-Authenticator")
+                .isEqualTo(-1);
+
+        assertThat(answerWith(e -> {
+                    for (int i = 0; i < 15; i++) {
+                        e.attribute(18, filled(253, 'y'));
+                    }
+                    e.attribute(18, filled(232, 'y')); // 20 + 15 x 255 + 234 = 4,079: with our 18 it is over
+                }))
+                .as("no room for the Message-Authenticator of the NAS")
+                .isEqualTo(-1);
+    }
+
     @Test
     void anAnswerWithAnotherProxyStateKeepsIt() {
         int length =

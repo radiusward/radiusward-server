@@ -45,6 +45,8 @@ final class TacacsConnection extends StreamPeer {
 
     /** The device's index once known: after the handshake over TLS, when accepted over plain TCP; -1 before. */
     int device = -1;
+    /** The {@link TacacsDevices#serial} of the table it was bound to its device with. */
+    long boundSerial;
 
     /** The virtual server whose listener it connected to (V5d): its device is one of that virtual server's entries. */
     int virtualServer;

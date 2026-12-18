@@ -138,6 +138,8 @@ final class DtlsServer {
         long nextRetransmit;
         long retransmitInterval;
         int nas = -1;
+        /** The {@link StreamClients#serial} of the table it was bound to its NAS entry with. */
+        long boundSerial;
         /** A handshake from an established association's address: in {@link Socket#restarting} until it finishes. */
         boolean restart;
         /** Its handshake tasks run on the handshake threads; datagrams meanwhile are dropped (the NAS retransmits). */
@@ -479,6 +481,7 @@ final class DtlsServer {
                 entries.dtlsByCertificate().of(a.socket.virtualServer),
                 "DTLS",
                 counts);
+        a.boundSerial = entries.serial;
         associations.established(a.nas);
         if (a.engine.getSession().getCreationTime() < a.startedAt) {
             counts.increment(Counter.HANDSHAKES_RESUMED);
@@ -575,10 +578,11 @@ final class DtlsServer {
     }
 
     /** Closes the associations of entries a reload removed, moved or rebound (S4), on the agent's thread. */
-    void closeEntries(java.util.Set<Integer> indexes) {
+    void closeEntries(ReloadCloses closing) {
+        java.util.Set<Integer> indexes = closing.indexes();
         for (int i = 0; i < associations.used(); i++) {
             Association a = associations.get(i);
-            if (a != null && a.nas >= 0 && indexes.contains(a.nas)) {
+            if (a != null && a.nas >= 0 && indexes.contains(a.nas) && a.boundSerial < closing.serial()) {
                 counts.increment(Counter.CLOSED_BY_RELOAD);
                 close(a);
             }
@@ -592,6 +596,9 @@ final class DtlsServer {
         a.socket.byAddress.remove(a.remote, a);
         a.socket.restarting.remove(a.remote, a);
         counts.increment(Counter.CONNECTIONS_CLOSED);
+        if (a.tasksPending) {
+            return; // a handshake thread holds its engine's lock: closing it here would wait for that task (OCSP)
+        }
         try {
             a.engine.closeOutbound();
             datagramOut.clear();

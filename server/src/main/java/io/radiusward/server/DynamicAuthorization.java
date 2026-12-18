@@ -280,8 +280,10 @@ public final class DynamicAuthorization implements Agent {
             if ((code != r.code + 1 && code != r.code + 2)
                     || !authenticator.verifyResponse(
                             response, r.packet, RadiusPacket.AUTHENTICATOR_OFFSET, r.secret, false)) {
-                increment(Counter.INVALID_RESPONSES);
-                return;
+                // Not this request's answer. Another one to the same address may wait with the same identifier:
+                // they are unique per address and port, and the answer is matched by address (a NAS may answer
+                // from another port). Its authenticator tells which; invalid only if it is no request's.
+                continue;
             }
             it.remove();
             complete(r, code == r.code + 1 ? Outcome.ACK : Outcome.NAK, errorCause());

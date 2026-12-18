@@ -197,6 +197,11 @@ public final class DtlsClient implements AutoCloseable {
         return receive(5_000);
     }
 
+    /** Whether the server closed the association with a close_notify, as {@link #receive} has read it. */
+    public boolean closedByServer() {
+        return engine.isInboundDone();
+    }
+
     /** Leaves without close_notify, as a NAS that loses power does. */
     public void abandon() {
         socket.close();

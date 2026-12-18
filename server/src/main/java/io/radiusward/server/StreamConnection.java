@@ -34,6 +34,8 @@ final class StreamConnection extends StreamPeer {
 
     /** Index in {@link RadsecLink#clients} once the handshake is done and the NAS known; -1 before. */
     int nas = -1;
+    /** The {@link StreamClients#serial} of the table it was bound to its NAS entry with. */
+    long boundSerial;
 
     /** The virtual server whose listener it connected to (V5b): its NAS is one of that virtual server's entries. */
     int virtualServer;
@@ -45,6 +47,8 @@ final class StreamConnection extends StreamPeer {
      * read until {@link #resumeDispatch} hands it over, so TCP holds the NAS back and nothing is dropped.
      */
     boolean paused;
+    /** {@link #dispatch} is offering the packet that already waited ({@link #resumeDispatch}). */
+    private boolean offeredAgain;
 
     /** In the agent's list of paused connections. */
     boolean listed;
@@ -109,7 +113,12 @@ final class StreamConnection extends StreamPeer {
      */
     boolean resumeDispatch(long now) throws IOException {
         paused = false;
-        dispatch();
+        offeredAgain = true;
+        try {
+            dispatch();
+        } finally {
+            offeredAgain = false;
+        }
         if (paused) {
             return true; // still full
         }
@@ -151,7 +160,9 @@ final class StreamConnection extends StreamPeer {
                 } else if (!peers.forward(
                         route(), nas, appView, code, at, length, counters, port == PortKind.TCP_ACCOUNTING)) {
                     paused = true; // keep it: offered again by resumeDispatch, the socket unread meanwhile
-                    counters.increment(RadsecAgent.Counter.PAUSED);
+                    if (!offeredAgain) { // a pause is counted once, not each time the agent finds the ring still full
+                        counters.increment(RadsecAgent.Counter.PAUSED);
+                    }
                     break;
                 }
                 in.position(at + length);

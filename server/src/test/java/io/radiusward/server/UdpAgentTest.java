@@ -498,6 +498,72 @@ class UdpAgentTest {
         assertThat(stats.get(ServerStats.Counter.MISSING_SESSION_ID)).isEqualTo(1);
     }
 
+    /** RFC 2866 §5.1: without Acct-Status-Type there is nothing to account; dropped and counted, never answered. */
+    @Test
+    void aRequestWithoutAcctStatusTypeIsDropped() throws Exception {
+        start(config(Duration.ZERO, 16), registry(NasClient.MessageAuthenticatorPolicy.OFF));
+        send(PacketBuilder.accountingRequest(1)
+                .attribute(44, "s-no-status")
+                .secret(SECRET)
+                .build());
+        assertThat(stats.get(ServerStats.Counter.MALFORMED)).isEqualTo(1);
+        assertThat(commands()).isEmpty();
+        assertThat(receive()).isNull();
+    }
+
+    /**
+     * Proxy-State must come back in the answer, so it is kept with the pending request. More than the table holds for
+     * one request cannot be answered correctly: dropped, its slot free again for the next.
+     */
+    @Test
+    void moreProxyStateThanARequestMayCarryIsDroppedAndItsSlotFreed() throws Exception {
+        start(config(Duration.ZERO, 1), registry(NasClient.MessageAuthenticatorPolicy.OFF));
+        PacketBuilder tooMany = PacketBuilder.accountingRequest(1).uint32(40, 1).attribute(44, "s-proxied");
+        for (int used = 0; used <= PendingTable.PROXY_STATE_CAPACITY; used += 102) {
+            tooMany.attribute(33, "p".repeat(100));
+        }
+        send(tooMany.secret(SECRET).build());
+        assertThat(stats.get(ServerStats.Counter.TOO_MANY_PROXY_STATES)).isEqualTo(1);
+        assertThat(commands()).isEmpty();
+        assertThat(receive()).isNull();
+
+        send(request(2, false, "s-next", 1)); // the table has one slot: it must be free again
+        assertThat(stats.get(ServerStats.Counter.PENDING_FULL)).isZero();
+        assertThat(commands()).hasSize(1);
+    }
+
+    /**
+     * The ring to the cluster is full: the request is dropped and counted, nothing is remembered of it, so the NAS's
+     * retransmission is submitted once there is room. Never answered without a commit.
+     */
+    @Test
+    void aFullRingToTheClusterDropsTheRequestAndItsRetransmissionIsSubmitted() throws Exception {
+        start(config(Duration.ZERO, 16), registry(NasClient.MessageAuthenticatorPolicy.OFF));
+        UnsafeBuffer filler = new UnsafeBuffer(new byte[4096]);
+        int filled = 0;
+        while (toCluster.write(99, filler, 0, 4096)) {
+            filled++;
+        }
+        while (toCluster.write(99, filler, 0, 8)) {
+            filled++; // to the last bytes
+        }
+        byte[] packet = request(1, false, "s-full", 1);
+        send(packet);
+        assertThat(stats.get(ServerStats.Counter.RING_FULL)).isEqualTo(1);
+        assertThat(receive()).isNull();
+
+        assertThat(toCluster.read((type, buffer, index, length) -> {}, filled + 16))
+                .isGreaterThan(0);
+        while (toCluster.read((type, buffer, index, length) -> {}) > 0) {
+            // emptied
+        }
+        send(packet);
+        List<Command> submitted = new ArrayList<>(commands());
+        submitted.addAll(commands()); // a read stops at the ring's end, where the command wrapped to its start
+        assertThat(submitted).as("not remembered as pending: submitted now").hasSize(1);
+        assertThat(stats.get(ServerStats.Counter.RING_FULL)).isEqualTo(1);
+    }
+
     @Test
     void fullPendingTableDrops() throws Exception {
         start(config(Duration.ZERO, 1), registry(NasClient.MessageAuthenticatorPolicy.OFF));
