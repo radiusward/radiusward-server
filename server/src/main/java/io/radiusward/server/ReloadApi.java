@@ -9,8 +9,6 @@ import com.sun.net.httpserver.HttpHandler;
 import io.radiusward.common.config.ConfigException;
 import io.radiusward.common.management.JsonWriter;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.function.Supplier;
 
 /**
@@ -20,7 +18,7 @@ import java.util.function.Supplier;
  */
 final class ReloadApi implements HttpHandler {
 
-    private final byte[] token;
+    private final ApiTokens tokens;
     private final Supplier<String> reload;
 
     /**
@@ -30,14 +28,13 @@ final class ReloadApi implements HttpHandler {
         if (token.length() < 16) {
             throw new ConfigException("reload.api.token: at least 16 characters");
         }
-        this.token = ("Bearer " + token).getBytes(StandardCharsets.UTF_8);
+        this.tokens = ApiTokens.single(token);
         this.reload = reload;
     }
 
     @Override
     public void handle(HttpExchange exchange) throws IOException {
-        String auth = exchange.getRequestHeaders().getFirst("Authorization");
-        if (auth == null || !MessageDigest.isEqual(auth.getBytes(StandardCharsets.UTF_8), token)) {
+        if (tokens.scope(exchange) == null) { // as every API reads its bearer token
             HttpJson.error(exchange, 401, "missing or wrong bearer token");
             return;
         }

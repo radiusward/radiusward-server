@@ -73,7 +73,20 @@ final class ApiTokens {
     }
 
     private static byte[] bearer(String token) {
-        return ("Bearer " + token).getBytes(StandardCharsets.UTF_8);
+        return token.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static final String SCHEME = "Bearer ";
+
+    /**
+     * The token of an {@code Authorization: Bearer <token>} header; nothing for any other. The scheme's name is
+     * matched in any case (RFC 9110 §11.1), the token exactly.
+     */
+    private static byte[] given(String header) {
+        if (header == null || !header.regionMatches(true, 0, SCHEME, 0, SCHEME.length())) {
+            return new byte[0];
+        }
+        return header.substring(SCHEME.length()).trim().getBytes(StandardCharsets.UTF_8);
     }
 
     /**
@@ -93,8 +106,7 @@ final class ApiTokens {
 
     /** The scope of a request's bearer token; {@code null} when it has none of these. */
     Scope scope(HttpExchange exchange) {
-        String header = exchange.getRequestHeaders().getFirst("Authorization");
-        byte[] given = header == null ? new byte[0] : header.getBytes(StandardCharsets.UTF_8);
+        byte[] given = given(exchange.getRequestHeaders().getFirst("Authorization"));
         Scope found = null;
         if (full != null && MessageDigest.isEqual(given, full)) {
             found = Scope.ALL;

@@ -17,6 +17,7 @@ import io.radiusward.radius.codec.attributes.Microsoft;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.List;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.jupiter.api.Test;
 
@@ -107,6 +108,36 @@ class ProxyCodecTest {
         byte[] onTheWire = new byte[16];
         sent.buffer().getBytes(sent.authenticatorOffset(), onTheWire);
         assertThat(ours).as("kept to check the answer").isEqualTo(onTheWire);
+    }
+
+    /** The User-Name a stripping realm sends for {@code user}. */
+    private String strippedNameOf(String user) {
+        int length = codec.request(nasRequest(user, "pw", false), partner, NAS_SECRET, HOME_SECRET, SLOT, 3, 42);
+        assertThat(length).isPositive();
+        return sent(length).string(1);
+    }
+
+    /**
+     * The realm is what follows the last {@code @}, as it is matched ({@code ProxyConfig.realmOf}) and as the inner
+     * proxy strips it: the name before it goes on whole. A name that would be empty without its realm is sent as it
+     * came, since a User-Name of no bytes is not one.
+     */
+    @Test
+    void strippingTakesTheRealmAfterTheLastAtAndNeverLeavesAnEmptyName() {
+        assertThat(strippedNameOf("alice@partner")).isEqualTo("alice");
+        assertThat(strippedNameOf("a@b@partner")).as("only the realm goes").isEqualTo("a@b");
+        assertThat(strippedNameOf("DOM\\alice@partner"))
+                .as("with an @, the part before it stays as it is")
+                .isEqualTo("DOM\\alice");
+        assertThat(strippedNameOf("PARTNER\\alice")).as("the other form").isEqualTo("alice");
+        assertThat(strippedNameOf("@partner")).as("nothing would be left").isEqualTo("@partner");
+        assertThat(strippedNameOf("PARTNER\\")).isEqualTo("PARTNER\\");
+        for (String user :
+                List.of("alice@partner", "a@b@partner", "DOM\\alice@partner", "PARTNER\\alice", "@partner")) {
+            assertThat(strippedNameOf(user))
+                    .as("as the inner proxy strips " + user)
+                    .isEqualTo(InnerProxy.stripped(user));
+        }
     }
 
     @Test

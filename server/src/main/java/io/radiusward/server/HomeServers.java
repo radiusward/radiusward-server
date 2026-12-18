@@ -37,12 +37,19 @@ final class HomeServers {
     private final javax.net.ssl.SSLContext discoveryContext; // null without discovery
 
     HomeServers(ProxyConfig config) {
+        this(config, null);
+    }
+
+    /** @param connections each configured home server's connection instead of a real one, for tests; {@code null}: real */
+    HomeServers(ProxyConfig config, java.util.function.Function<ProxyConfig.Home, HomeConnection> connections) {
         this.config = config;
         Map<String, Integer> index = new HashMap<>();
         // in name order: the configuration's map has none, and /metrics lists them in this order
         for (ProxyConfig.Home h : new java.util.TreeMap<>(config.homes()).values()) {
             index.put(h.name(), all.size());
-            HomeState s = new HomeState(all.size(), h);
+            HomeState s = connections == null
+                    ? new HomeState(all.size(), h)
+                    : new HomeState(all.size(), h, connections.apply(h));
             all.add(s);
             if (s.tls == null) {
                 byAddress.put(s.address, s);

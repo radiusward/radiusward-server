@@ -33,17 +33,27 @@ final class HomeState {
     }
 
     HomeState(int index, ProxyConfig.Home config, javax.net.ssl.SSLContext context) {
+        this(index, config, connection(config, context));
+    }
+
+    /** @param connection its stream or DTLS connection; {@code null} over UDP. Given as it is, for tests. */
+    HomeState(int index, ProxyConfig.Home config, HomeConnection connection) {
         this.index = index;
         this.config = config;
         this.address = new InetSocketAddress(config.address(), config.port());
+        this.tls = connection;
+        java.util.Arrays.fill(slotById, -1);
+    }
+
+    private static HomeConnection connection(ProxyConfig.Home config, javax.net.ssl.SSLContext context) {
+        InetSocketAddress address = new InetSocketAddress(config.address(), config.port());
         String serverName = config.serverName() != null ? config.serverName() : config.host();
-        this.tls = switch (config.transport()) {
+        return switch (config.transport()) {
             case TLS -> new TlsClient(context, serverName, address);
             case DTLS -> new HomeDtlsClient(context, serverName, address);
             case TCP -> new HomeTcpClient(address);
             case UDP -> null;
         };
-        java.util.Arrays.fill(slotById, -1);
     }
 
     int allocateId(int slot) {

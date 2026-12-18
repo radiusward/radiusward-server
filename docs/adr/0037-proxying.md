@@ -55,7 +55,10 @@ never lets one network's secret protect another's data.
     racing a request written just before the close was noticed), each of them is sent once more on a new
     connection: the rule forbids resending on the same connection, not on a new one, and otherwise the request
     would be lost and the NAS left waiting for the whole timeout. At most once per request, so a home server that
-    keeps closing connections cannot make the proxy loop. Also for RADIUS over TCP (ADR 0055).
+    keeps closing connections cannot make the proxy loop. Also for RADIUS over TCP (ADR 0055). The same when the
+    close shows as a write that fails rather than as a read (2026-12-18: before, only the connection was closed and
+    what waited on it timed out); a write failing during that resending does not start it again, so a home server
+    that is down costs each waiting request one more try, no more.
   - Status-Server goes over the connection as well.
 - **Accounting** (milestone 5): the RADIUS server commits it in the cluster as always. A `radius` export sink
   (`sink.<name>.type = radius`, in the members) forwards the events of its `realms` to its `servers`.

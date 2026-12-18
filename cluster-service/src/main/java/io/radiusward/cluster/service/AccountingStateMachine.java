@@ -718,38 +718,6 @@ public final class AccountingStateMachine {
 
     // ---- snapshot support --------------------------------------------------------------------------
 
-    /** Restores one session from a snapshot. */
-    public void restoreSession(
-            long hi,
-            long lo,
-            int nasId,
-            byte state,
-            int statusType,
-            int flags,
-            long sessionTime,
-            long eventTimestamp,
-            long inputOctets,
-            long outputOctets,
-            int startKey,
-            int lastSeen,
-            int tombstoneUntil) {
-        restoreSession(
-                hi,
-                lo,
-                nasId,
-                state,
-                statusType,
-                flags,
-                sessionTime,
-                eventTimestamp,
-                inputOctets,
-                outputOctets,
-                startKey,
-                lastSeen,
-                tombstoneUntil,
-                0);
-    }
-
     /** Restores one session from a snapshot, with its NAS entry's idle timeout (minutes, 0 = default). */
     public void restoreSession(
             long hi,

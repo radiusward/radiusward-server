@@ -369,10 +369,10 @@ final class InnerProxy {
     static String stripped(String user) {
         int at = user.lastIndexOf('@');
         if (at >= 0) {
-            return user.substring(0, at);
+            return at > 0 ? user.substring(0, at) : user; // nothing before the @: no name without it
         }
         int backslash = user.indexOf('\\');
-        return backslash > 0 ? user.substring(backslash + 1) : user;
+        return backslash > 0 && backslash + 1 < user.length() ? user.substring(backslash + 1) : user;
     }
 
     private void increment(Counter counter) {

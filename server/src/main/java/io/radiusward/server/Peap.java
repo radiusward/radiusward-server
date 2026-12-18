@@ -80,18 +80,6 @@ final class Peap extends TlsTunnel {
     private boolean fastReconnect;
     private final boolean requireClientCertificate;
 
-    Peap(EapTlsConfig config) {
-        this(config, java.util.List.of(MS_CHAP_V2), Binding.OPTIONAL);
-    }
-
-    /**
-     * @param innerTypes the inner EAP types offered, first preferred
-     * @param binding whether crypto-binding is sent and required
-     */
-    Peap(EapTlsConfig config, java.util.List<Integer> innerTypes, Binding binding) {
-        this(config, innerTypes, binding, false);
-    }
-
     /**
      * @param clientCertificate whether the outer TLS handshake requires a client certificate of {@code auth.eap.tls.ca}
      *     ({@code auth.eap.peap.client.certificate}), before and besides the inner method
