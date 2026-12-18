@@ -205,6 +205,46 @@ class EapAkaTest {
                 .isFalse();
     }
 
+    /**
+     * The cluster cannot give a sequence number just when the USIM asks to resynchronise: the request stays
+     * unanswered, and the NAS's retransmission of the same Synchronization-Failure is tried again, not rejected as a
+     * second resynchronisation.
+     */
+    @Test
+    void aResynchronisationTheClusterCouldNotServeIsTriedAgainOnTheRetransmission() {
+        String identity = "0" + IMSI;
+        Side side = new Side();
+        EapAka aka = new EapAka(false, WLAN, identity);
+        Usim usim = new Usim(false, identity, 4096); // ahead of the cluster: it answers with AUTS
+        EapMethod.Step challenge = aka.start(1, credentials(side));
+        byte[] failure = usim.answer(1, challenge.request());
+
+        side.forced = SessionLimits.SQN_UNAVAILABLE; // the cluster does not answer in time
+        assertThat(aka.process(1, failure, credentials(side)).unavailable()).isTrue();
+
+        side.forced = 0; // it is back for the retransmission
+        EapMethod.Step again = aka.process(1, failure, credentials(side));
+        assertThat(again.unavailable()).isFalse();
+        assertThat(again.done())
+                .as("a new challenge, from the USIM's sequence number")
+                .isFalse();
+        assertThat(side.lastFloor).isEqualTo(4096);
+        assertThat(aka.process(2, usim.answer(2, again.request()), credentials(side))
+                        .success())
+                .isTrue();
+    }
+
+    /** A Challenge response whose AT_MAC is cut short fails the conversation; it once threw in the worker. */
+    @Test
+    void aChallengeResponseWithATruncatedMacFails() {
+        Side side = new Side();
+        EapAka aka = new EapAka(false, WLAN, "0" + IMSI);
+        aka.start(1, credentials(side));
+        byte[] truncated = {EapAka.CHALLENGE, 0, 0, SimMessage.AT_MAC, 1, 0, 0}; // AT_MAC of 4 bytes, not 20
+        EapMethod.Step step = aka.process(1, truncated, credentials(side));
+        assertThat(step.done() && !step.success() && !step.unavailable()).isTrue();
+    }
+
     @Test
     void forgedOrMalformedResponsesFail() {
         String identity = "0" + IMSI;

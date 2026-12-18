@@ -323,6 +323,65 @@ class DtlsIT {
         }
     }
 
+    /** With the pool full there is no room for a handshake beside the association: refused, and it stays. */
+    @Test
+    void aClientHelloWithANasAddressAndAFullPoolIsRefusedAndTheAssociationStays() throws Exception {
+        int port = start(Map.of("radsec.dtls.associations", "1"));
+        try (DtlsClient client = connect(port, "nas-1")) {
+            byte[] first = AuthAgentTest.accessRequest(1, "arctangent", true, false, DTLS);
+            client.send(first);
+            AuthAgentTest.assertSignedReplyTo(client.receive(), first, RadiusCode.ACCESS_ACCEPT, DTLS);
+            client.sendRaw(clientHello());
+            Await.until(
+                    Duration.ofSeconds(5),
+                    "the ClientHello refused for want of a slot",
+                    () -> agent().getDtls(RadsecAgent.Counter.CONNECTIONS_REFUSED) == 1);
+            byte[] next = AuthAgentTest.accessRequest(2, "arctangent", true, false, DTLS);
+            client.send(next);
+            AuthAgentTest.assertSignedReplyTo(client.receive(), next, RadiusCode.ACCESS_ACCEPT, DTLS);
+            assertThat(agent().getDtls(RadsecAgent.Counter.RESTARTED)).isZero();
+            assertThat(agent().openAssociations()).isEqualTo(1);
+        }
+    }
+
+    /**
+     * The association idles out while a handshake from its address is under way (the NAS lost power, came back and
+     * is slow): that handshake goes on alone and becomes the association, with no second one started for the address.
+     */
+    @Test
+    void aHandshakeBesideAnAssociationThatIdlesOutBecomesTheAssociation() throws Exception {
+        int port = start(Map.of("radsec.dtls.idle.timeout", "3s"));
+        DtlsClient before = connect(port, "nas-1");
+        byte[] first = AuthAgentTest.accessRequest(1, "arctangent", true, false, DTLS);
+        before.send(first);
+        assertThat(before.receive()[0]).isEqualTo((byte) RadiusCode.ACCESS_ACCEPT);
+        int localPort = before.localPort();
+        Thread.sleep(2_000); // the association is two seconds idle when the new handshake starts
+        before.sendRaw(clientHello());
+        Await.until(
+                Duration.ofSeconds(5),
+                "a handshake started beside the association",
+                () -> agent().getDtls(RadsecAgent.Counter.CONNECTIONS_ACCEPTED) == 2);
+        before.abandon();
+        Await.until(
+                Duration.ofSeconds(5),
+                "the association idled out, the handshake beside it is still there",
+                () -> agent().getDtls(RadsecAgent.Counter.TIMED_OUT) == 1);
+        assertThat(agent().openAssociations()).isEqualTo(1);
+
+        DatagramSocket same = new DatagramSocket(localPort, InetAddress.getLoopbackAddress());
+        try (DtlsClient after =
+                new DtlsClient(port, TestPki.clientContext(pki.client("nas-1"), pki.ca, "DTLS"), same, null, true)) {
+            byte[] again = AuthAgentTest.accessRequest(2, "arctangent", true, false, DTLS);
+            after.send(again);
+            AuthAgentTest.assertSignedReplyTo(after.receive(), again, RadiusCode.ACCESS_ACCEPT, DTLS);
+        }
+        assertThat(agent().getDtls(RadsecAgent.Counter.CONNECTIONS_ACCEPTED))
+                .as("the handshake under way was used: none started anew for the address")
+                .isEqualTo(2);
+        assertThat(agent().getDtls(RadsecAgent.Counter.RESTARTED)).isEqualTo(1);
+    }
+
     /** A DTLS ClientHello as a NAS starting a handshake sends it. */
     private byte[] clientHello() throws Exception {
         javax.net.ssl.SSLEngine e =

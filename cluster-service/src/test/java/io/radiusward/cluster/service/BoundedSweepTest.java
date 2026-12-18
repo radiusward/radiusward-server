@@ -217,4 +217,118 @@ class BoundedSweepTest {
                 .isEqualTo(-1L);
         assertThat(sm.sweep(T + IDLE + 1)).isZero();
     }
+
+    /**
+     * A NAS whose Interims carry neither Acct-Session-Time nor Event-Timestamp reports an idle session with the same
+     * counters every time: no progress, so each is a duplicate. They still say the session is there. Returns how many
+     * sessions the sweep after the idle timeout closed.
+     */
+    private static int sweptAfterInterimsWithoutProgress(int version) {
+        AccountingStateMachine sm = machine(version, 10);
+        MachineEvents.apply(sm, 1, ~1L, 1, 1, NAS, STATUS_START, 0, 0, 0, 0, 0, T);
+        long now = T;
+        for (int i = 2; i < 20; i++) { // every ten minutes, for three hours: longer than the idle timeout
+            now += 600_000;
+            assertThat(MachineEvents.apply(
+                            sm, 1, ~1L, i, 1, NAS, AccountingStateMachine.STATUS_INTERIM, 0, 0, 0, 0, 0, now))
+                    .isEqualTo(Outcomes.DUPLICATE);
+        }
+        assertThat(now - T).isGreaterThan(IDLE);
+        return sm.sweep(now + 1_000);
+    }
+
+    @Test
+    void anInterimWithoutProgressKeepsItsSessionFromIdlingOut() {
+        assertThat(sweptAfterInterimsWithoutProgress(12))
+                .as("reported ten minutes ago")
+                .isZero();
+    }
+
+    /** The rule before state version 12, kept for logs applied with it: only progress counted as a sign of life. */
+    @Test
+    void beforeVersionTwelveASessionReportedWithoutProgressIdledOut() {
+        assertThat(sweptAfterInterimsWithoutProgress(11)).isEqualTo(1);
+    }
+
+    @Test
+    void aSessionNoLongerReportedStillIdlesOutAfterItsLastInterim() {
+        AccountingStateMachine sm = machine(12, 10);
+        MachineEvents.apply(sm, 1, ~1L, 1, 1, NAS, STATUS_START, 0, 0, 0, 0, 0, T);
+        long last = T + 600_000;
+        MachineEvents.apply(sm, 1, ~1L, 2, 1, NAS, AccountingStateMachine.STATUS_INTERIM, 0, 0, 0, 0, 0, last);
+        assertThat(sm.sweep(T + IDLE + 1_000))
+                .as("counted from the last Interim, not the Start")
+                .isZero();
+        assertThat(sm.sweep(last + IDLE + 1_000)).isEqualTo(1);
+
+        // a stopped session is not brought back by a late Interim without progress
+        MachineEvents.apply(sm, 2, ~2L, 3, 1, NAS, STATUS_START, 0, 0, 0, 0, 0, T);
+        MachineEvents.apply(sm, 2, ~2L, 4, 1, NAS, AccountingStateMachine.STATUS_STOP, 0, 0, 0, 0, 0, T + 1_000);
+        assertThat(MachineEvents.apply(
+                        sm, 2, ~2L, 5, 1, NAS, AccountingStateMachine.STATUS_INTERIM, 0, 0, 0, 0, 0, T + 2_000))
+                .isEqualTo(Outcomes.STALE);
+    }
+
+    /**
+     * What an exporter's replica is told: it starts from a snapshot, and after a lease move another one goes on. Both
+     * must hear the same sessions closed by each partial sweep, in the same order, or closures are exported twice or
+     * never.
+     */
+    @Test
+    void aRestoredMemberHearsTheSameClosuresInTheSameOrderOverSeveralSweeps() {
+        int n = 2 * SWEEP_MAX_IDLE + 100;
+        AccountingStateMachine ran = machine(AccountingStateMachine.STATE_VERSION, n + 10);
+        long early = T - 3_600_000;
+        for (long i = 1;
+                i <= 50;
+                i++) { // gone before the snapshot: fifty free slots at the bottom of the one that ran on
+            MachineEvents.apply(ran, i, ~i, i, 1, NAS, STATUS_START, 0, 0, early / 1000, 0, 0, early);
+        }
+        for (long i = 51; i <= n; i++) {
+            MachineEvents.apply(ran, i * 7919, ~i, i, 1, NAS, STATUS_START, 0, 0, T / 1000, 0, 0, T);
+        }
+        assertThat(ran.sweep(early + IDLE)).isEqualTo(50);
+        AccountingStateMachine restored = restored(ran, AccountingStateMachine.STATE_VERSION, n + 10);
+
+        List<List<Long>> heard = new ArrayList<>();
+        for (AccountingStateMachine sm : List.of(ran, restored)) {
+            List<Long> closed = new ArrayList<>();
+            sm.sessionListener((slot, cause, now) -> closed.add(sm.store().keyHi(slot)));
+            long opened = early + IDLE + 1_000;
+            for (long i = 1; i <= 50; i++) { // new sessions: in the freed slots here, after the others there
+                long key = i * 104_729 + 3;
+                MachineEvents.apply(sm, key, ~key, n + i, 1, NAS, STATUS_START, 0, 0, opened / 1000, 0, 0, opened);
+            }
+            long now = opened + IDLE;
+            int sweeps = 0;
+            do {
+                closed.add(-1L); // a sweep's boundary
+                sm.sweep(now);
+                now += AccountingService.SWEEP_AGAIN_MS;
+                sweeps++;
+            } while (sm.sweepIncomplete());
+            assertThat(sweeps).isEqualTo(3);
+            assertThat(sm.store().size()).isZero();
+            heard.add(closed);
+        }
+        assertThat(heard.get(1)).isEqualTo(heard.get(0));
+        assertThat(restored.digest()).isEqualTo(ran.digest());
+    }
+
+    /** State version 12 on a member restored from a snapshot: a duplicate Interim moved last-seen there too. */
+    @Test
+    void lastSeenFromAnInterimWithoutProgressSurvivesASnapshot() {
+        AccountingStateMachine ran = machine(12, 10);
+        MachineEvents.apply(ran, 1, ~1L, 1, 1, NAS, STATUS_START, 0, 0, 0, 0, 0, T);
+        long reported = T + IDLE - 60_000; // just before it would idle out
+        assertThat(MachineEvents.apply(
+                        ran, 1, ~1L, 2, 1, NAS, AccountingStateMachine.STATUS_INTERIM, 0, 0, 0, 0, 0, reported))
+                .isEqualTo(Outcomes.DUPLICATE);
+        AccountingStateMachine restored = restored(ran, 12, 10);
+        for (AccountingStateMachine sm : List.of(ran, restored)) {
+            assertThat(sm.sweep(T + IDLE + 1_000)).as("seen a minute ago").isZero();
+            assertThat(sm.sweep(reported + IDLE + 1_000)).isEqualTo(1);
+        }
+        assertThat(restored.digest()).isEqualTo(ran.digest());
+    }
 }

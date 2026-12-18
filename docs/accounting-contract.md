@@ -50,7 +50,9 @@ when the entry sets `identity`, [ADR 0019](adr/0019-nas-device-identity.md)), `A
 `Acct-Status-Type`, and `Acct-Session-Time` or `Event-Timestamp`. It deliberately **excludes**
 `Acct-Delay-Time` (changes on every retransmit, which also changes the authenticator) and the RADIUS
 Identifier (8 bits, reused). Interim updates are deduplicated per session: an interim that is not newer
-than the last applied one is a duplicate.
+than the last applied one is a duplicate. A duplicate Interim still counts as the session seen (state version 12):
+a NAS that sends neither `Acct-Session-Time` nor `Event-Timestamp` reports an idle session with the same counters
+every time, and that session must not idle out while it is reported.
 
 **Start lost or out of order.** An Interim (or Stop) whose Start never arrived creates the session from its own
 values. A Start that arrives after its session's Interim is answered with an Accounting-Response and merged: the
@@ -87,8 +89,9 @@ Sinks are fed asynchronously from the committed log ([ADR 0017](adr/0017-exporte
   the history),
   and every session as the cluster holds it after each change — including sessions closed by Accounting-On/Off
   or the idle timeout. Duplicates and rejected events are never exported. A session closed by the idle timeout
-  (lost Stop; `nas.<name>.idle.timeout`, default `service.idle.timeout`) ends at its last event, not when it was
-  noticed, so its duration is never inflated by the timeout.
+  (lost Stop; `nas.<name>.idle.timeout`, default `service.idle.timeout`) ends at its last event or, from state
+  version 12, its last Interim even without progress, not when it was noticed, so its duration is never inflated by
+  the timeout.
 - **Delivery** is at least once from the exporter's point of view and exactly once in the database: events are
   inserted only if absent (`event_id`), sessions updated only if newer (`projection_version`), and the sink's
   checkpoint is fenced by the exporter's lease epoch, so a replaced exporter cannot write.

@@ -235,4 +235,24 @@ class PasswordCheckTest {
         assertThat(PasswordCheck.isSlow("CRYPT-PASSWORD", "x")).isTrue();
         assertThat(PasswordCheck.isSlow("Cleartext-Password", "x")).isFalse();
     }
+
+    /**
+     * {@code AAD3B435B51404EEAAD3B435B51404EE} is the LM hash of no password: what Active Directory and password dumps
+     * store for every account whose LM hash is not kept. It says nothing about the account's password, so an empty
+     * password must not match it.
+     */
+    @Test
+    void theLmHashOfNoPasswordMatchesNothing() {
+        String none = "AAD3B435B51404EEAAD3B435B51404EE";
+        assertThat(PasswordCheck.verify("LM-Password", none, new byte[0])).isFalse();
+        assertThat(PasswordCheck.verify("LM-Password", none.toLowerCase(java.util.Locale.ROOT), new byte[0]))
+                .isFalse();
+        assertThat(PasswordCheck.verify("LM-Password", none, "password".getBytes(StandardCharsets.UTF_8)))
+                .isFalse();
+        // seven characters or fewer leave the second half the same placeholder half: still that password's hash
+        assertThat(PasswordCheck.verify(
+                        "LM-Password", "E52CAC67419A9A22AAD3B435B51404EE", "passwor".getBytes(StandardCharsets.UTF_8)))
+                .as("a short password's own hash still matches")
+                .isTrue();
+    }
 }

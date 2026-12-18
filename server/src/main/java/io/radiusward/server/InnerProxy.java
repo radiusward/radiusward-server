@@ -113,11 +113,17 @@ final class InnerProxy {
                         .vendorAttribute(Microsoft.VENDOR_ID, Microsoft.CHAP2_RESPONSE, response));
     }
 
+    /** The longest value of a RADIUS attribute: an inner identity beyond it cannot be sent as a User-Name. */
+    private static final int MAX_USER_NAME = 253;
+
     private interface Credential {
         void write(RadiusPacketEncoder enc, byte[] authenticator, byte[] secret);
     }
 
     private Result send(ProxyConfig.Realm realm, String user, boolean strip, Credential credential) {
+        if ((strip ? stripped(user) : user).getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_USER_NAME) {
+            return new Result(new EapMethod.Inner(AccessHandler.REJECT, null), new byte[0]); // no User-Name holds it
+        }
         increment(Counter.REQUESTS);
         ProxyConfig.Pool pool = config.pools().get(realm.pool());
         List<ProxyConfig.Home> homes = pool == null

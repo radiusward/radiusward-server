@@ -248,12 +248,16 @@ final class EapAka implements EapMethod {
         if (sqnMs == null) {
             return fail(); // MAC-S does not verify: not from this USIM
         }
-        resynchronised = true;
         long floor = 0;
         for (byte b : sqnMs) {
             floor = floor << 8 | (b & 0xFF);
         }
-        return challenge(identifier + 1, credentials, imsi, floor);
+        resynchronised = true;
+        Step step = challenge(identifier + 1, credentials, imsi, floor);
+        if (step.unavailable()) {
+            resynchronised = false; // no sequence number in time: the retransmission asks again, with the same AUTS
+        }
+        return step;
     }
 
     /**
