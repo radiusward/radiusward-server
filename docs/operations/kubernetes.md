@@ -1,6 +1,6 @@
 # Kubernetes
 
-The Helm chart in [`deploy/helm/radiusward`](../../deploy/helm/radiusward) runs three cluster members and RADIUS
+The Helm chart in [`deploy/helm/radiusward`](../../deploy/helm/radiusward) runs three cluster members and the
 RADIUS servers. Its design and the measurements behind it: [ADR 0062](../adr/0062-members-and-gateways-on-kubernetes.md),
 [Phase 4 plan](../plans/phase-4.md).
 

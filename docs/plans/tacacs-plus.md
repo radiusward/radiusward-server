@@ -3,7 +3,7 @@
 Design: [ADR 0070](../adr/0070-tacacs-plus.md). Protocol: [RFC 8907](https://www.rfc-editor.org/rfc/rfc8907); over TLS 1.3:
 [RFC 9887](https://www.rfc-editor.org/rfc/rfc9887).
 
-Status: designed and decided (2026-12-06); the preparation P1 and P2 done, T2 (the codec), T3 (the agent), T4 (authentication), T5 (command authorization), T6 (accounting through the cluster) and T7 (the export, its load generator and check), T8 (embedded and JUnit) T9 (interop, fault injection, dashboards) and T10 (deployment and documentation) done: TACACS+ is complete, but for the website's pages. Decisions: all three services (D1), a users-file-style rules file
+Status: done (2026-12-11, released as 0.5.0). Designed and decided 2026-12-06; the preparation P1 and P2 done, T2 (the codec), T3 (the agent), T4 (authentication), T5 (command authorization), T6 (accounting through the cluster) and T7 (the export, its load generator and check), T8 (embedded and JUnit) T9 (interop, fault injection, dashboards) and T10 (deployment and documentation) done. Decisions: all three services (D1), a users-file-style rules file
 (D2), TLS 1.3 from the start with plain TACACS+ opt-in per device (D3), before the generic JDBC sink (D4), accounting
 as events (D5), devices in the NAS registry (D6).
 

@@ -47,6 +47,10 @@ operators and developers: [radiusward.com](https://radiusward.com/docs/); where 
   (pure Java); plug-in API for more.
 - **Transports**: UDP over IPv4 and IPv6, RadSec (RADIUS over TLS), RADIUS over DTLS and over TCP; NAS entries by
   address, network or client certificate, or looked up in SQL on demand.
+- **Virtual servers**: several RADIUS and TACACS+ services on one cluster, split by listening port, each with its own
+  NAS entries, secrets, identity stores, EAP and certificates, connection pools and API token; defined in the file or
+  in a configuration database written through an API, and changed by a reload without a restart
+  ([ADR 0074](docs/adr/0074-virtual-servers.md); on `main`, after 0.5.0).
 - **Policy**: check and reply items, groups, Simultaneous-Use across all RADIUS servers, login times, expiry, usage
   counters, IPv4 and IPv6 address pools, Chargeable-User-Identity, a small rule layer.
 - **Proxying**: realms to pools of home servers over UDP, TLS, TCP or DTLS with failover and load balancing, RFC 7585
@@ -244,7 +248,7 @@ class NasTest {
 | [`common`](common/README.md) | configuration, profiles, management HTTP server, non-blocking logging |
 | [`cluster-service`](cluster-service/README.md) | deterministic accounting state machine (dedup, sessions, snapshots) |
 | [`cluster-node`](cluster-node/README.md) | launches a cluster member; seeding, continuous backup and restore |
-| [`server`](server/README.md) | RADIUS server: accounting, authentication, EAP, RadSec/DTLS/TCP, proxying, CoA; the TACACS+ server |
+| [`server`](server/README.md) | RADIUS server: accounting, authentication, EAP, RadSec/DTLS/TCP, proxying, CoA; the TACACS+ server; virtual servers by port |
 | [`export-api`](export-api/README.md) | sink plug-in API, canonical attribute encoding, migration runner (public) |
 | [`exporter`](exporter/README.md) | exports the committed log to sinks (lease, state-machine reducer) |
 | [`sinks/postgres`](sinks/postgres/README.md) | PostgreSQL sink |

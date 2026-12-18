@@ -5,8 +5,9 @@ rules every change follows. Background and decisions: [docs/architecture.md](doc
 [docs/accounting-contract.md](docs/accounting-contract.md), [docs/adr](docs/adr).
 
 Current state: Phases 0–3, **Phase 4** (Helm chart, systemd, seeding and backup, nightly Kubernetes tests) and
-**Phase 5** (authentication, EAP, RadSec, DTLS, CoA/Disconnect, proxying) and **TACACS+** ([docs/tacacs.md](docs/tacacs.md)) are
-done. Phase 3b (more sinks) follows —
+**Phase 5** (authentication, EAP, RadSec, DTLS, CoA/Disconnect, proxying), **TACACS+** ([docs/tacacs.md](docs/tacacs.md)) and
+virtual servers split by port ([ADR 0074](docs/adr/0074-virtual-servers.md)) are done. The HTTP identity store
+([ADR 0073](docs/adr/0073-http-identity-store.md)) is next, then Phase 3b (a generic JDBC sink) —
 see the [roadmap](docs/plans/roadmap.md). The Linux fault-injection tests (`-Plinux`) run nightly in CI.
 
 ## Setup
@@ -59,6 +60,7 @@ scripts/sync-chart-monitoring.sh                # copy deploy/monitoring's dashb
 java -jar tools/radclient/target/radclient.jar --help
 scripts/update-dictionaries.sh <freeradius-commit-sha>   # refresh bundled dictionaries
 scripts/test-images.sh list|tag|hash|inputs|platforms|ref|build [--push] <image>   # prebuilt test images (docs/testing/strategy.md#test-images)
+scripts/test-images.sh mirror|mirror-pull       # the tests' Docker Hub images copied to GHCR, and pulled from there (CI)
 ```
 
 ## CI workflows
@@ -66,12 +68,12 @@ scripts/test-images.sh list|tag|hash|inputs|platforms|ref|build [--push] <image>
 | Workflow | When | What |
 |---|---|---|
 | `ci.yml` | pushes to `main`, pull requests | build, unit + integration tests with the interop tests, e2e, coverage floors, Helm chart lint, AWS template checks, SonarCloud |
-| `linux-tests.yml` | nightly, on demand (`tests`) | fault injection in containers (`-Plinux`) |
-| `k8s-tests.yml` | nightly, on demand (`scenarios`) | the Helm chart on kind under load |
+| `linux-tests.yml` | nightly, on release tags, on demand (`tests`) | fault injection in containers (`-Plinux`) |
+| `k8s-tests.yml` | nightly, on release tags, on demand (`scenarios`) | the Helm chart on kind under load |
 | `bench.yml` | Sundays, on demand (`steps`) | the benchmark ladders, failover and JMH |
 | `bench-aws.yml` | on demand (`profiles`, `region`) | the benchmark on Amazon ECS through an OIDC role; deletes its stacks |
 | `reports.yml` | after ci, linux-tests, k8s-tests, bench and bench-aws on `main`; on demand | publishes the test reports and benchmark pages to GitHub Pages |
-| `test-images.yml` | when a test image's inputs change on `main`, weekly, on demand | publishes the prebuilt test images |
+| `test-images.yml` | when a test image's inputs change on `main`, weekly, on demand | publishes the prebuilt test images and mirrors the tests' Docker Hub images (`testing/test-images/mirror.txt`) |
 | `release.yml` | pushes to `main` (`edge`) and tags | the container image, the Helm chart and the GitHub release |
 
 Every job that runs Maven sets it up with `.github/actions/setup-maven`: Temurin, the Maven repository cache (per job,
@@ -91,7 +93,7 @@ Dependabot (`.github/dependabot.yml`) proposes updates of the pinned GitHub Acti
 | `cluster-node` | Launches a member (media driver, archive, consensus module, service, exporter, log purge) |
 | `export-api` | Sink plug-in API, canonical attribute JSON, `SqlMigrations` |
 | `exporter` | Committed-log reader, state-machine replica, lease, batching, plug-in loading |
-| `sinks/postgres`, `sinks/file`, `sinks/radius`, `sinks/kafka` | Built-in sinks (`radius`: accounting of proxied realms forwarded to home servers; `kafka`: one Kafka transaction per batch, being built) |
+| `sinks/postgres`, `sinks/file`, `sinks/radius`, `sinks/kafka` | Sinks (`radius`: accounting of proxied realms forwarded to home servers; `kafka`: one Kafka transaction per batch, a plug-in outside the image) |
 | `auth-api` | Identity store and credential verifier plug-in API (`IdentityStore`, `CredentialVerifier`, `UserRecord`, `ItemParser`) |
 | `stores/file`, `stores/sql`, `stores/ldap` | Built-in identity stores (users file; JDBC `radcheck` schema; LDAP/Active Directory with a bind verifier) |
 | `verifiers/netlogon` | Credential verifier for Active Directory over Netlogon, pure Java (MS-CHAPv1/v2, PAP) |

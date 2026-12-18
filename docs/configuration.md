@@ -12,8 +12,10 @@ port to listen on may be 0: any free one; a server to reach, from 1). A choice, 
 accepted in any case. A value out of its range stops the start with the key, the range and the value named.
 Examples: [config/local](../config/local).
 
-RADIUS servers reload NAS entries, identity stores, counters, pools, TOTP, CUI, the reject delay, rules, the TACACS+ rules and trace conditions on SIGHUP or
-`POST /reload` ([ADR 0054](adr/0054-config-reload.md)); everything else needs a restart.
+RADIUS servers reload NAS entries, identity stores, counters, pools, TOTP, CUI, the reject delay, rules, the TACACS+ rules and trace conditions, and
+the [virtual servers](#virtual-servers-server) with their ports, connection pools, certificates, the NAS entries reached over RadSec, DTLS and TCP
+and the TACACS+ devices, on SIGHUP or `POST /reload` ([ADR 0054](adr/0054-config-reload.md)). `default`'s listeners and pools, which transports run and
+each virtual server's proxy settings need a restart; a reload that changes one of them is refused and says which.
 
 ## Common
 
@@ -58,7 +60,7 @@ System properties: `radiusward.log.dir` (also write a rolling file), `radiusward
 | `service.sim.subscribers.max` | `100000` | SIM subscribers whose EAP-AKA sequence number the cluster keeps (state version 8, [ADR 0061](adr/0061-eap-sim-aka.md)); beyond it a new subscriber gets no answer. Same on every member |
 | `service.auth.reservations.max` | `65536` | simultaneous-use reservations held at once (state version 6, [ADR 0023](adr/0023-simultaneous-use.md)); beyond it limited users get no answer. Same on every member |
 | `service.tombstone` | `1h` | how long a stopped session is kept to recognise retransmitted Stops and late Interims; an Interim for an unknown session with an Event-Timestamp older than this is stale and creates no session |
-| `service.idle.timeout` | `2h` | remove sessions with no event for this long (lost Stop), unless their NAS entry sets `nas.<name>.idle.timeout`; the exported stop time is the session's last event |
+| `service.idle.timeout` | `2h` | remove sessions with no event for this long (lost Stop), unless their NAS entry sets `nas.<name>.idle.timeout`; the exported stop time is the session's last event or, from state version 12, its last Interim even without progress |
 | `service.exact.key.window` | `15m` | remember exact keys of events without progress values |
 | `service.sweep.interval` | `60s` | housekeeping timer; a sweep closes at most 10,000 idle sessions and, when more are left, runs again 100 ms later (state version 9, [ADR 0072](adr/0072-bounded-sweep.md)) |
 
@@ -138,8 +140,8 @@ Each virtual server with RadSec, plain TCP, DTLS or TACACS+ listeners has connec
 `default` has `radsec.connections`, `radsec.dtls.associations` and `tacacs.connections`: a connection takes a slot
 of the pool of the virtual server whose listener it reached, and one that finds that pool full is closed right after
 accepting (a DTLS ClientHello is dropped). So connections to one virtual server's port, a flood of handshakes
-included, never take `default`'s slots or another virtual server's. The pools are sized at start, so the most
-connections a server holds is the sum of all of them: allow as many open files (`LimitNOFILE`, the container's
+included, never take `default`'s slots or another virtual server's. `default`'s pools are sized at start and a
+virtual server's change with a reload; the most connections a server holds is the sum of all of them: allow as many open files (`LimitNOFILE`, the container's
 `nofile`), roughly 256 for each pool of each virtual server, plus `default`'s, plus a few hundred. `/state`
 (`pools`, per virtual server: `size`, `open`, `refused`), `GET /virtual-servers` (`pools`) and `/metrics`
 (`radiusward_server_virtual_server_connection_slots`, `_connections` and `_connections_refused_total`, by
@@ -163,8 +165,7 @@ nas.harbour-aps.virtual-server = harbour-guests
   (V5d) listener, which it then needs. A connection or DTLS association to a virtual server's listener is bound only
   to that virtual server's entries, by address or, over TLS and DTLS, by certificate alone (an entry without an
   address, with `radsec.identity`, `dtls.identity` or `tacacs.identity`), and its requests and TACACS+ logins are
-  that virtual server's. `nas.dynamic.*` and CoA's look-ups by address stay with `default` for now; TACACS+
-  accounting records name the device, not yet the virtual server.
+  that virtual server's. `nas.dynamic.*` and CoA's look-ups by address stay with `default` for now.
 - **Authentication of its own**: `virtual-server.<name>.auth.*` takes every key of `auth.*` (stores in order and
   their method opt-ins, credential verifiers, EAP with its certificate and trusted CAs, TOTP, rules, counters, IP
   pools, CUI, the time zone, the reject delay). A virtual server with any of them decides with those only; one with
@@ -179,9 +180,11 @@ nas.harbour-aps.virtual-server = harbour-guests
   virtual-server.harbour-guests.auth.reject.delay          = 0s
   ```
 
-  A virtual server's own stores do not show in `/metrics` yet (their names could repeat `default`'s); its own EAP
-  certificate does, as `radiusward_tls_certificate_expiry_timestamp_seconds{use="eap:<name>"}`. The TACACS+ groups,
-  the CoA sweep of stores and the inner proxy's realms are `default`'s.
+  A virtual server's own stores show in `/metrics` with a `virtual_server` label
+  (`radiusward_server_store_lookups_total`, `radiusward_server_store_lookup_seconds`), `default`'s without one; its
+  own EAP certificate as `radiusward_tls_certificate_expiry_timestamp_seconds{use="eap:<name>"}`. The TACACS+ groups
+  and the CoA sweep of stores are `default`'s, and so are the inner proxy's realms unless it has realms of its own
+  (below).
 - **Proxying of its own**: `virtual-server.<name>.proxy.*`, `.realm.*`, `.pool.*` and `.home.*` take the keys of
   [Proxying](#proxying-server). With any of them a virtual server proxies to its own realms and home servers only;
   without `proxy.enabled = true` among them it proxies nothing, whatever `default` does. With none it uses
@@ -251,7 +254,7 @@ nas.harbour-aps.virtual-server = harbour-guests
 
   Still with a restart only, and refused by a reload that changes them rather than accepted and ignored: `default`'s
   address, ports and pools (`server.listen.*`, `server.auth.port`, `radsec.port`, `radsec.connections`,
-  `radsec.dtls.*`, `radius.tcp.*` ports, `tacacs.*` ports, `tacacs.connections`); turning authentication, RadSec, DTLS,
+  `radsec.dtls.enabled`, `radsec.dtls.port`, `radsec.dtls.associations`, `radius.tcp.*` ports, `tacacs.*` ports, `tacacs.connections`); turning authentication, RadSec, DTLS,
   TCP or TACACS+ on or off; `default`'s certificates; an existing virtual server's proxy settings (`proxy`, `realm`,
   `pool`, `home`), a new virtual server with its own; giving an existing virtual server authentication settings of its
   own or taking them away; a TACACS+ TLS port of a virtual server left without a certificate, its own or `default`'s;
@@ -276,7 +279,7 @@ nas.harbour-aps.virtual-server = harbour-guests
 
 [ADR 0074](adr/0074-virtual-servers.md), V6a: virtual servers kept in PostgreSQL, next to the file's. Each RADIUS
 server reads them at start and every `config.sql.poll`, and applies a change as a reload does: a new one opens its
-ports, a removed one closes them, a moved UDP port drains (as in [Virtual servers](#virtual-servers-server)).
+ports, a removed one closes them, a moved port drains (as in [Virtual servers](#virtual-servers-server)).
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -302,7 +305,7 @@ UPDATE radiusward_config.virtual_server
 ```
 
 - **The same validation** as the file's: a row is read by the same parser and applied by a reload, so what a reload
-  refuses (a new virtual server with proxy settings of its own, a RadSec or TACACS+ port change) is refused here too.
+  refuses (a new virtual server with proxy settings of its own, authentication settings of its own for one that runs without) is refused here too.
 - **A row that does not validate** keeps its virtual server as it was (absent if it never validated); the others are
   applied. It is logged once per version and listed in `/state` (`configDatabase.refused`), as is a nested value and
   a name the file defines too (the file's is used).
@@ -352,11 +355,18 @@ rotation while the previous secret is still accepted (end the overlap first), on
 database checks it with the change, so of two servers rotating at once one is refused. The API answers on a thread of its
 own, so a slow database never holds up `/health` or `/ready`; a database failure is said without its host or user,
 which go to the log. Port state is `stale` by the database's clock; rows of a server gone for a day are removed.
-What only a restart changes (a RadSec port, authentication settings of its own for one that runs without) is refused before it is stored. A write that is
+What only a restart changes (proxy settings of its own, authentication settings of its own for one that runs without) is refused before it is stored. A write that is
 stored but that this server then cannot apply says `"applied": false` with the reason, also listed in `/state`. A
 write applied whose port does not listen within 2 seconds (taken by another program) lists it in `"failedPorts"`
 (`socket`, `transport`, `port`, `error`); it is tried again until it is free. A
 virtual server of the file is `409`, as is a write without a configuration database.
+
+The other answers: a request without a valid token is `401`; a write or a port close with a virtual server's own
+token `403`; an unknown virtual server `404`; a body that is not JSON `400`, one over 64 KiB `413`; a replacement or
+deletion without `If-Match` `428`, with a version changed since `412`; any other method or path `405`; a virtual
+server that exists already, or a rotation for one without a catch-all, `409`; a database that cannot be read or
+written `503`, without its host or user; a fault of the server itself `500`, with the cause in its log. The scheme's
+name in `Authorization: Bearer <token>` is read in any case, the token exactly.
 
 ## NAS entries from a database (server)
 
@@ -536,7 +546,7 @@ alice,bob         devices=lab-r1       priv-lvl=15  commands=all        idletime
 | `tacacs.tls.ca` | — | CAs (PEM) that device certificates must chain to; required when a device uses TLS |
 | `tacacs.tls.revocation`, `tacacs.tls.crl`, `tacacs.tls.ocsp.url`, `tacacs.tls.ocsp.timeout`, `tacacs.tls.revocation.soft.fail`, `tacacs.tls.reload` | as `auth.eap.tls.*` | revocation of device certificates and reload of the files, as for EAP and RadSec |
 | `tacacs.tls.session.timeout` | `1h` | how long a TLS session may be resumed on reconnect |
-| `tacacs.connections` | `256` | `default`'s connections at once; more are closed right after accepting. Each virtual server has a pool of its own (`virtual-server.<name>.tacacs.connections`); all together at most 65,535 |
+| `tacacs.connections` | `256` | `default`'s connections at once; more are closed right after accepting. Each virtual server has a pool of its own (`virtual-server.<name>.tacacs.connections`); all together at most 65,535. Changes with a restart |
 | `tacacs.connections.per.device` | `16` | connections one device may hold at once; more are closed (over TLS once the device is known from its certificate) |
 | `tacacs.max.body` | `64k` | the longest packet body accepted, from `1k` to `16m`; a longer one closes the connection |
 | `tacacs.single.connect` | `true` | a device that asks for single-connection mode (RFC 8907 §4.3) may carry session after session on one connection; otherwise each connection is closed after its session |
@@ -556,9 +566,10 @@ alice,bob         devices=lab-r1       priv-lvl=15  commands=all        idletime
 | `nas.<name>.tacacs.key` | — | the shared key of plain TACACS+; set, the entry may connect over plain TACACS+ from its address |
 | `nas.<name>.address` omitted | | with `tacacs = true` and `tacacs.identity`: the device is identified by its certificate alone, as for RadSec |
 
-The devices are read at start: adding one, or changing its `tacacs`, `tacacs.identity`, `tacacs.key` or RADIUS
-secret, needs a restart, as for RadSec, DTLS and TCP clients; so do the `tacacs.*` keys. SIGHUP and `POST /reload`
-read the rules file again (above).
+Devices come, go and change with a reload, as the NAS entries reached over RadSec, DTLS and TCP do
+([Virtual servers](#virtual-servers-server), Reload): a device whose settings changed has its connections closed and
+connects again. `default`'s `tacacs.enabled`, ports and `tacacs.connections` change with a restart. SIGHUP and
+`POST /reload` also read the rules file again (above).
 
 Ports 300 and 49 are below 1024: on Linux the RADIUS server needs `CAP_NET_BIND_SERVICE` for them (the systemd
 drop-in `radiusward-server.service.d/tacacs.conf`), or other ports that a Service, a published port or a NAT rule maps
@@ -625,7 +636,7 @@ Users of some realms are authenticated by other RADIUS servers ([ADR 0037](adr/0
 | `proxy.enabled` | `false` | proxy the configured realms |
 | `realm.<id>.name` | `<id>` | the realm (`user@realm`, `REALM\user`), case-insensitive; `*`: every realm no other entry names |
 | `realm.<id>.pool` | — | the pool its users go to |
-| `realm.<id>.strip` | `false` | send the user name without the realm: what follows the last `@` goes (`a@b@realm` is sent as `a@b`), or, without an `@`, what precedes the first `\\` (`REALM\\user` as `user`); a name that would be empty is sent as it came; not for EAP: the EAP identity inside keeps the realm, and home servers that check it against User-Name refuse the login |
+| `realm.<id>.strip` | `false` | send the user name without the realm: what follows the last `@` goes (`a@b@realm` is sent as `a@b`), or, without an `@`, what precedes the first `\` (`REALM\user` as `user`); a name that would be empty is sent as it came; not for EAP: the EAP identity inside keeps the realm, and home servers that check it against User-Name refuse the login |
 | `realm.<id>.pre-proxy.remove` | none | standard attributes left out of requests to its home servers ([ADR 0055](adr/0055-proxy-transports-and-rewriting.md)) |
 | `realm.<id>.pre-proxy.add` | none | attributes added to those requests, as items: `Operator-Name = "1example.net", Cisco-AVPair += "x=y"` |
 | `realm.<id>.post-proxy.remove` | none | standard attributes left out of the home servers' answers to the NAS |
@@ -727,7 +738,7 @@ RADIUS servers with `server.auth.enabled=true` ([ADR 0021](adr/0021-identity-sto
 | `auth.log.dir` | — | daily `auth-YYYY-MM-DD.jsonl` files with every accept and reject and its cause ([ADR 0058](adr/0058-authentication-log.md)) |
 | `auth.log.sql.url` / `.user` / `.password` / `.table` | — / empty / empty / `auth_log` | the same into PostgreSQL; the table is created if missing, and a `virtual_server` column added to one from before virtual servers (its rows `default`) |
 | `auth.log.queue` | `10000` | entries waiting to be written; beyond it they are dropped and counted |
-| `reload.api.token` | — | bearer token of `POST /reload` on the management port, which reloads the configuration files like SIGHUP ([ADR 0054](adr/0054-config-reload.md)); at least 16 characters |
+| `reload.api.token` | — | bearer token of `POST /reload` on the management port, which reloads the configuration files like SIGHUP ([ADR 0054](adr/0054-config-reload.md)); at least 16 characters. It answers `200` with what changed, `400` with the reason when the configuration is refused (nothing changes then), `401` without the token |
 | `trace.users` / `trace.nas` / `trace.stations` | none | Access-Requests of these users, NAS entries or Calling-Station-Ids are logged with their decision steps to `io.radiusward.trace` ([ADR 0052](adr/0052-request-traces.md)); secrets are hidden |
 | `trace.api.token` | — | bearer token of `POST/GET/DELETE /trace` on the management port (temporary conditions, up to 24 h); at least 16 characters |
 | `auth.plugins.dir` | `/opt/radiusward/plugins` | jars with further `IdentityStoreProvider`s |

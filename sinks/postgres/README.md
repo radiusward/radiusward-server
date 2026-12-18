@@ -39,7 +39,7 @@ A batch with a data error is written again row by row under savepoints; rows tha
 Every hour the sink creates the partitions of today and the next two days, drops expired ones and removes closed
 sessions past `sessions.retention` and TACACS+ records past `tacacs.retention`, both in chunks of 10,000 rows. The
 schema is in `src/main/resources/io/radiusward/sink/postgres/migrations` (`V1__init.sql` to
-`V5__tacacs_accounting.sql`); `radiusward admin export-schema` prints it for DBAs.
+`V7__tacacs_virtual_server.sql`); `radiusward admin export-schema` prints it for DBAs.
 
 ## Configuration
 

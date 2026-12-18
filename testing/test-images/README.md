@@ -15,6 +15,9 @@ var proxy = new GenericContainer<>(TestImages.image("radsec-client"));
   `build [--push]`). It also lists `linux-test-base`, `systemd-base` and `interop-debs`, which tests do not ask
   `TestImages` for: `scripts/linux-tests.sh` builds its images on the first two, CI's `build` job installs the
   interop server packages from the third.
+- [mirror.txt](mirror.txt) lists the Docker Hub images the tests use; `scripts/test-images.sh mirror` copies them
+  into the package as `mirror-<image>`, and CI pulls them from there before its Docker tests (`mirror-pull`), so
+  Docker Hub's rate limit does not fail a run.
 - `-Dradiusward.test.images=auto` (default) pulls when published, `build` always builds locally, `pull` fails when
   the tag is missing.
 - `.github/workflows/test-images.yml` publishes a tag once, when its inputs change, weekly and on demand.

@@ -2,8 +2,8 @@
 
 ## Supported versions
 
-Until the first release, fixes go to `main` and the `edge` image. After it, the latest release receives security
-fixes; older releases are fixed only when a fix applies without an upgrade path change.
+The latest release receives security fixes, and `main` (the `edge` image) has them first; older releases are fixed
+only when a fix applies without an upgrade path change.
 
 ## Reporting a vulnerability
 
@@ -38,9 +38,11 @@ member with crafted input, reach the management API without its token, or recove
   ignored (`proxy.require.message-authenticator=true`). Relax it only for a NAS that cannot send it.
 - **Transport:** RADIUS over UDP relies on the shared secret; use long random secrets, one per NAS, and keep UDP
   RADIUS on trusted networks. Where devices support it, use RadSec (TLS) or DTLS, which protect the whole packet.
-- **Management port** (`/health`, `/ready`, `/state`, `/metrics`, the CoA and reload APIs): bound to `127.0.0.1` by
-  default; the CoA and reload APIs exist only with a token (`coa.api.token`, `reload.api.token`, at least 16
-  characters). Do not expose the port beyond the monitoring network.
+- **Management port** (`/health`, `/ready`, `/state`, `/metrics`, the CoA, trace, reload and virtual servers APIs):
+  bound to `127.0.0.1` by default; each API exists only with its token (`coa.api.token`, `trace.api.token`,
+  `reload.api.token`, `config.api.token`, at least 16 characters), and a virtual server's own token
+  (`virtual-server.<name>.api.token`) reaches that virtual server only. Do not expose the port beyond the
+  monitoring network.
 - **Secrets** in properties files can come from the environment (`${env:NAS_SECRET}`), so they stay out of files and
   images; the Helm chart reads them from Kubernetes Secrets.
 - **Stored passwords:** prefer bcrypt, SHA-crypt or yescrypt over cleartext; NT hashes and cleartext are needed only

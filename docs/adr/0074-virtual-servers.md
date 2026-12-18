@@ -1,6 +1,6 @@
 # ADR 0074: Virtual RADIUS servers, split by ports
 
-Status: Accepted (2026-12-15); V1 to V6 done. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
+Status: Accepted (2026-12-15); V1 to V6 and S1 to S4b done, reviewed 2026-12-16 and 2026-12-18. Builds on ADR 0054 (configuration reload), ADR 0036 (CoA and session identity),
 ADR 0023 (Simultaneous-Use), ADR 0058 (authentication log) and ADR 0005 (state versions). Plan: V1–V6 below.
 
 ## Context
@@ -38,7 +38,8 @@ must also live somewhere other than the properties file, written through an API 
   so "alice" in one is not "alice" in another, and a CoA or Disconnect by user reaches only the sessions of the
   virtual server it names. The authentication log, accounting records and traces carry the virtual server. Inside the
   cluster a virtual server is a small number assigned once and never reused, so events stay compact; sinks and logs
-  show its name.
+  show its name. (As built, V3: no number in the cluster; the RADIUS servers mix a hash of the name into the user
+  keys.)
 - **Two sources, one model.** A virtual server comes from the configuration file (`virtual-server.<name>.<key>`) or
   from the servers' configuration database. A name defined in both is refused. File-defined ones, `default` among
   them, are read-only through the API. The database row holds the same `key = value` pairs the file would, as one
@@ -47,7 +48,7 @@ must also live somewhere other than the properties file, written through an API 
   accounting columns and Kafka keys.
 - **The configuration database** is PostgreSQL, set by `config.sql.url` / `.user` / `.password` on every RADIUS
   server; without it, only file-defined virtual servers exist. Tables, created and migrated by the servers with
-  `SqlMigrations` as the sinks do: `virtual_server` (name, number, settings JSON, `version`, changed at and by),
+  `SqlMigrations` as the sinks do: `virtual_server` (name, settings JSON, `version`, changed at and by),
   `virtual_server_secret` (the catch-all's shared secret and, during a rotation, the previous one with its end;
   sealed with AES-GCM under `config.secrets.key-file`, which only the RADIUS servers hold), `server_port_state`.
   NAS entries kept in a database, planned separately, would join this database.
@@ -65,7 +66,7 @@ must also live somewhere other than the properties file, written through an API 
   report each port as exposed or not, so a port that listens but is missing from the Service shows up. Without the
   setting nothing is reported about it; no access to the Kubernetes API is needed.
 - **An API on the management port** writes and reads them, with a bearer token `config.api.token` (at least 16
-  characters, as `coa.api.token`; tokens scoped to a virtual server come with V4), JSON in and out:
+  characters, as `coa.api.token`; tokens scoped to a virtual server: V4c), JSON in and out:
 
   | Request | Answer |
   |---|---|
@@ -106,7 +107,7 @@ A review of V1–V6 found and fixed: the proxy table not grown for a virtual ser
 lost between two reloads; failed binds using up socket slots; moving back to a draining port; stores leaked by a
 failed reload and by a removed virtual server; a removed virtual server's packets keyed as `default`'s; usage
 counters, Expire-After, the `radius` sink and relayed CoA not kept apart by virtual server; a closure erasing the
-virtual server in an export batch; stream connections re-assigned by a reload (now refused); DTLS strangers allowed on
+virtual server in an export batch; stream connections re-assigned by a reload (then refused; closed and bound anew since S4); DTLS strangers allowed on
 every socket; a failed stream bind waited on for seconds; `default`'s TACACS+ listeners opened for other virtual
 servers' devices; the previous secret lost over plain TCP; and in the API: secrets shown, a delete that broke the
 next start, overlapping rotations, tokens in rows, scoped closes, internals in errors, the API blocking `/health`, port
@@ -120,8 +121,8 @@ server's RadSec, DTLS or TACACS+ port, often one exposed to guests, could hold e
 and lock `default`'s NAS devices out. Each virtual server with such listeners now has pools of its own
 (`virtual-server.<name>.radsec.connections`, `.dtls.associations`, `.tacacs.connections`, 256 each by default, as
 `default`'s): one array of slots per transport split into a range per virtual server, so routes, replies and CoA are
-unchanged. A connection takes a slot of its listener's virtual server only. Pools are sized at start, as the
-listeners they serve; a reload that resizes one is refused.
+unchanged. A connection takes a slot of its listener's virtual server only. Pools were sized at start, as the
+listeners they served, and a reload that resized one was refused, until S2 below.
 
 Considered: caps on one shared pool, which protect `default` only while the caps add up to less than the pool, and
 reserved slots, which sit idle. Pools of their own isolate every virtual server from every other however many there
@@ -206,6 +207,9 @@ A review of virtual servers found, and this change fixes, with a test each:
   publication, a connection keeps the serial it was bound with, and a reload closes those bound before its table
   (TACACS+ devices, RadSec and TCP entries, DTLS associations). Found as a test that failed now and then in CI;
   `TacacsReloadTest` reproduces it without timing.
+- A virtual server's own API token went on reaching its name after a reload removed it, also a virtual server of
+  that name created anew from the configuration database: it stands for the virtual server only while that is one of
+  the file.
 - Two servers rotating one catch-all secret at once (a later review, 2026-12-18): each checked the overlap in its
   own process and then replaced the row, so the second pushed the original secret out while devices still used it.
   The check is now part of the `UPDATE` (`previous_until IS NULL OR previous_until <= now`): the second is `409`.
@@ -273,13 +277,15 @@ The rest of that review, in a second change:
   certificate and trusted CAs; a connection is bound only to an entry of its listener's virtual server, by address or
   by certificate alone, and a stream request is its NAS entry's virtual server's. Set at start, as RadSec and TCP NAS
   entries are: a reload that changes them is refused. A certificate of its own per virtual server is a later step.
+  (Both changed since: certificates per virtual server on 2026-12-17, and S1 to S4 below.)
   **V5c**: a DTLS socket per virtual server (`virtual-server.<name>.dtls.port`, a UDP port checked with its others)
   in the one DTLS server: each socket keeps its associations by peer address, so one address may talk to two
   virtual servers, while the association slots and routes stay shared; an association is bound only to an entry of
   its socket's virtual server, as in V5b. **V5d**: TACACS+ listeners per virtual server
   (`virtual-server.<name>.tacacs.tls.port`, `.tacacs.plain.port`) with `default`'s certificate and CA; a device is
   bound within its listener's virtual server and logs in with its stores; the rules file stays shared, and TACACS+
-  accounting records name the device but not yet the virtual server (a later change to that record). **V5e**:
+  accounting records name the device but not yet the virtual server (a later change to that record, done
+  2026-12-17, below). **V5e**:
   `server.exposed.ports` lists the container ports the Service carries; each virtual server's listening ports
   missing from it are reported (`notExposed`) and logged at start. The chart's `server.virtualServers[]` writes the
   keys and puts every port in the Services, the pods, the network policy and `server.exposed.ports` from one list.

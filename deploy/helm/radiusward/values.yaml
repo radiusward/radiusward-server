@@ -125,7 +125,7 @@ server:
   #    virtualServer: harbour-guests             # the virtual server it belongs to (below); default when unset
   # Virtual servers (ADR 0074, docs/configuration.md): RADIUS services on ports of their own, each with its own NAS
   # entries (nas[].virtualServer). Their ports are added to the Services, the pods and the network policy, and
-  # listed in server.exposed.ports. A port changes with a rolling restart; the UDP ones also with a reload.
+  # listed in server.exposed.ports. A port changes with a rolling restart, and with a reload.
   virtualServers: []
   #  - name: harbour-guests
   #    host: ""                     # the address its sockets listen on; default: all

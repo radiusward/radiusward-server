@@ -55,7 +55,7 @@ java -jar distribution/target/radiusward.jar cluster-tool .local/data/node-0/clu
 java -jar distribution/target/radiusward.jar cluster-tool .local/data/node-0/cluster snapshot
 ```
 
-The log is not purged yet ([ADR 0014](../adr/0014-log-purge.md)); `scripts/run-local.sh clean` starts over.
+The log is purged below what nobody needs any more ([ADR 0014](../adr/0014-log-purge.md)); `scripts/run-local.sh clean` starts over.
 
 ## Known local caveats
 
