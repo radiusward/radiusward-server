@@ -84,14 +84,25 @@ class ConfigDatabaseWritesTest {
         }
 
         @Override
-        public boolean rotate(String name, byte[] sealed, Instant until) {
+        public Rotation rotate(String name, byte[] sealed, Instant until, Instant now) {
+            Runnable first = beforeRotate;
+            beforeRotate = null;
+            if (first != null) {
+                first.run(); // another server's write, between this one's check and its change
+            }
             ConfigRow r = rows.get(name);
             if (r == null || r.secret() == null) {
-                return false;
+                return Rotation.NO_SECRET;
+            }
+            if (r.previousUntil() != null && r.previousUntil().isAfter(now)) {
+                return Rotation.OVERLAP;
             }
             rows.put(name, new ConfigRow(name, r.settings(), r.version(), null, b64(sealed), r.secret(), until));
-            return true;
+            return Rotation.ROTATED;
         }
+
+        /** Runs once inside the next {@link #rotate}, before it looks at the row. */
+        Runnable beforeRotate;
 
         @Override
         public boolean endOverlap(String name) {
@@ -373,6 +384,39 @@ class ConfigDatabaseWritesTest {
             assertThat(memory.rows)
                     .as("never stored: every server's next start would fail")
                     .containsKey("harbour");
+        }
+    }
+
+    /**
+     * Two servers rotate at once: both saw no overlap. The second must not replace the first's: the row would then
+     * hold the two new secrets, and the one devices still use would be gone in the middle of its overlap.
+     */
+    @Test
+    void aRotationThatAnotherServerGotInBeforeIsRefusedAndTheOriginalSecretStays() throws Exception {
+        Memory store = memory;
+        try (ConfigDatabase db = started(seal)) {
+            db.writes().create("harbour", Map.of("accounting.port", "21813", "catch-all.address", "10.0.0.0/24"), "t");
+            String original = store.rows.get("harbour").secret();
+            store.beforeRotate = () -> { // the other server's rotation, committed first
+                ConfigRow r = store.rows.get("harbour");
+                store.rows.put(
+                        "harbour",
+                        new ConfigRow(
+                                "harbour",
+                                r.settings(),
+                                r.version(),
+                                null,
+                                java.util.Base64.getEncoder()
+                                        .encodeToString(seal.seal("harbour", "the-other-servers-new-secret")),
+                                r.secret(),
+                                Instant.now().plus(Duration.ofHours(1))));
+            };
+            ConfigWrites.Refused refused = refused(() -> db.writes().rotate("harbour", Duration.ofHours(1), "t"));
+            assertThat(refused.status).isEqualTo(409);
+            assertThat(refused.getMessage()).contains("rotated just now").contains("end-overlap");
+            assertThat(store.rows.get("harbour").previous())
+                    .as("the secret devices still use is kept for its overlap")
+                    .isEqualTo(original);
         }
     }
 

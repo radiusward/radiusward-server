@@ -200,6 +200,9 @@ A review of virtual servers found, and this change fixes, with a test each:
   tried again; two rows on one port refused the one that held it; a row waiting for another's port stayed refused.
 - Settings read at start only (`default`'s listeners and pools, which transports run, an existing virtual server's
   proxy settings) were accepted by a reload and ignored: a reload that changes one is refused (`RestartOnly`).
+- Two servers rotating one catch-all secret at once (a later review, 2026-12-18): each checked the overlap in its
+  own process and then replaced the row, so the second pushed the original secret out while devices still used it.
+  The check is now part of the `UPDATE` (`previous_until IS NULL OR previous_until <= now`): the second is `409`.
 
 The rest of that review, in a second change:
 - Ports the configuration cannot see: a reload that gives a virtual server a port another one still drains is

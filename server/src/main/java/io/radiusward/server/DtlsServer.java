@@ -58,6 +58,11 @@ final class DtlsServer {
         final String name;
         final DatagramChannel channel;
         final Map<InetSocketAddress, Association> byAddress = new HashMap<>();
+        /**
+         * New handshakes from the address and port of an established association (a NAS that restarted, or someone
+         * using its address): each takes the association's place once it finishes, and not before.
+         */
+        final Map<InetSocketAddress, Association> restarting = new HashMap<>();
 
         Socket(int virtualServer, String name, DatagramChannel channel) {
             this.virtualServer = virtualServer;
@@ -133,6 +138,8 @@ final class DtlsServer {
         long nextRetransmit;
         long retransmitInterval;
         int nas = -1;
+        /** A handshake from an established association's address: in {@link Socket#restarting} until it finishes. */
+        boolean restart;
         /** Its handshake tasks run on the handshake threads; datagrams meanwhile are dropped (the NAS retransmits). */
         boolean tasksPending;
         /** The rest of the datagram that was being read when the tasks started. */
@@ -290,13 +297,26 @@ final class DtlsServer {
             datagramIn.flip();
             Association a = socket.byAddress.get(from);
             try {
-                if (a != null && a.nas >= 0 && clientHello(datagramIn)) {
-                    counts.increment(Counter.RESTARTED); // RFC 6347 §4.2.8
-                    close(a);
-                    a = null;
+                if (a != null && a.nas >= 0) {
+                    // RFC 6347 §4.2.8: a ClientHello from an established association's address starts a handshake
+                    // beside it. The association stays, and keeps its packets, until the new one has finished:
+                    // a datagram with a forged source address proves nothing and closes nothing.
+                    Association established = a;
+                    Association again = socket.restarting.get(from);
+                    if (again == null && clientHello(datagramIn)) {
+                        a = null; // a fault from here on is the new handshake's
+                        again = associate(socket, from, true);
+                        if (again == null) {
+                            continue;
+                        }
+                    }
+                    a = again != null && ofAHandshake(datagramIn) ? again : established;
                 }
                 if (a == null) {
-                    a = associate(socket, from);
+                    a = socket.restarting.get(from); // the association it stood beside is gone: it goes on alone
+                }
+                if (a == null) {
+                    a = associate(socket, from, false);
                     if (a == null) {
                         continue;
                     }
@@ -354,7 +374,7 @@ final class DtlsServer {
      * A new association for a ClientHello from an address that a NAS entry allows over DTLS (or any, while entries
      * are identified by certificate alone); {@code null} when the datagram is dropped.
      */
-    private Association associate(Socket socket, InetSocketAddress from) throws IOException {
+    private Association associate(Socket socket, InetSocketAddress from, boolean restart) throws IOException {
         if (!clientHello(datagramIn)) {
             counts.increment(Counter.NOT_ASSOCIATED);
             return null;
@@ -388,7 +408,8 @@ final class DtlsServer {
                 config.dtls().retransmit().toNanos());
         engine.beginHandshake();
         associations.open(index, a);
-        socket.byAddress.put(from, a);
+        a.restart = restart;
+        (restart ? socket.restarting : socket.byAddress).put(from, a);
         counts.increment(Counter.CONNECTIONS_ACCEPTED);
         return a;
     }
@@ -397,6 +418,20 @@ final class DtlsServer {
      * A DTLS handshake record carrying a ClientHello in epoch 0: content type 22, version 254.x, epoch 0, and handshake
      * type 1 after the 13-byte record header.
      */
+    /**
+     * Whether a datagram from an established association's address belongs to a new handshake beside it rather than
+     * to the association: a handshake or ChangeCipherSpec record (types 22 and 20; the association sends neither, as
+     * it does not renegotiate), or anything of epoch 0, which the association left when it was established.
+     */
+    static boolean ofAHandshake(ByteBuffer d) {
+        int at = d.position();
+        if (d.remaining() < 13) {
+            return false;
+        }
+        int type = d.get(at);
+        return type == 22 || type == 20 || (d.get(at + 3) == 0 && d.get(at + 4) == 0);
+    }
+
     static boolean clientHello(ByteBuffer d) {
         int at = d.position();
         return d.remaining() >= 14
@@ -447,6 +482,16 @@ final class DtlsServer {
         associations.established(a.nas);
         if (a.engine.getSession().getCreationTime() < a.startedAt) {
             counts.increment(Counter.HANDSHAKES_RESUMED);
+        }
+        if (a.restart) { // the peer finished a handshake from this address: it is the association now
+            a.restart = false;
+            a.socket.restarting.remove(a.remote, a);
+            Association before = a.socket.byAddress.get(a.remote);
+            if (before != null) {
+                close(before);
+            }
+            a.socket.byAddress.put(a.remote, a);
+            counts.increment(Counter.RESTARTED);
         }
     }
 
@@ -545,6 +590,7 @@ final class DtlsServer {
             return;
         }
         a.socket.byAddress.remove(a.remote, a);
+        a.socket.restarting.remove(a.remote, a);
         counts.increment(Counter.CONNECTIONS_CLOSED);
         try {
             a.engine.closeOutbound();

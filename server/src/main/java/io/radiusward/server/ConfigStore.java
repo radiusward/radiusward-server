@@ -28,8 +28,21 @@ interface ConfigStore extends ConfigSource {
      */
     long delete(String name, long expected) throws SQLException;
 
-    /** The secret replaced by {@code sealed}, the old one accepted until {@code until}; false without one. */
-    boolean rotate(String name, byte[] sealed, Instant until) throws SQLException;
+    /** What {@link #rotate} did. */
+    enum Rotation {
+        ROTATED,
+        /** The virtual server has no catch-all secret. */
+        NO_SECRET,
+        /** A previous secret is still accepted: another rotation got there first, perhaps on another server. */
+        OVERLAP
+    }
+
+    /**
+     * The secret replaced by {@code sealed}, the old one accepted until {@code until}, unless a previous secret is
+     * still accepted at {@code now}. The check and the change are one statement: of two servers rotating at once one
+     * finds the overlap, so the secret devices still use is never pushed out of the row.
+     */
+    Rotation rotate(String name, byte[] sealed, Instant until, Instant now) throws SQLException;
 
     /** Only the current secret from now on; false without a secret. */
     boolean endOverlap(String name) throws SQLException;
