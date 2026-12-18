@@ -133,6 +133,16 @@ spec:
             {{- if and $g.tacacs.enabled (or $g.tacacs.rules $g.tacacs.existingRulesConfigMap) }}
             - {name: tacacs-rules, mountPath: /etc/radiusward/tacacs, readOnly: true}
             {{- end }}
+            {{- range $v := $g.virtualServers }}
+            {{- with $v.tls }}
+            {{- if .radsecExistingSecret }}
+            - {name: vs-{{ $v.name }}-radsec, mountPath: /etc/radiusward/tls/vs/{{ $v.name }}/radsec, readOnly: true}
+            {{- end }}
+            {{- if .tacacsExistingSecret }}
+            - {name: vs-{{ $v.name }}-tacacs, mountPath: /etc/radiusward/tls/vs/{{ $v.name }}/tacacs, readOnly: true}
+            {{- end }}
+            {{- end }}
+            {{- end }}
       volumes:
         - name: config
           configMap: {name: {{ $fn }}-server}
@@ -163,6 +173,18 @@ spec:
         {{- if and $g.tacacs.enabled $g.tacacs.tls.existingSecret }}
         - name: tacacs-tls
           secret: {secretName: {{ $g.tacacs.tls.existingSecret }}}
+        {{- end }}
+        {{- range $v := $g.virtualServers }}
+        {{- with $v.tls }}
+        {{- if .radsecExistingSecret }}
+        - name: vs-{{ $v.name }}-radsec
+          secret: {secretName: {{ .radsecExistingSecret }}}
+        {{- end }}
+        {{- if .tacacsExistingSecret }}
+        - name: vs-{{ $v.name }}-tacacs
+          secret: {secretName: {{ .tacacsExistingSecret }}}
+        {{- end }}
+        {{- end }}
         {{- end }}
         {{- if and $g.tacacs.enabled (or $g.tacacs.rules $g.tacacs.existingRulesConfigMap) }}
         - name: tacacs-rules
