@@ -20,7 +20,7 @@ abstract class StreamAgentCore implements Agent {
     final Listeners listeners = new Listeners();
 
     /** Set by the agent's constructor, replaced by a reload (S3); read once per accepted connection. */
-    volatile VirtualServerTls ownTls;
+    volatile VirtualServerTls certificates;
 
     /** {@code default}'s server certificate; {@code null} without one. */
     abstract TlsCredentials defaultCredentials();
@@ -46,13 +46,13 @@ abstract class StreamAgentCore implements Agent {
 
     /** The credentials virtual server {@code index}'s TLS listeners use: its own, or default's. */
     final TlsCredentials credentialsOf(int index) {
-        TlsCredentials own = ownTls.credentials(index);
+        TlsCredentials own = certificates.credentials(index);
         return own != null ? own : defaultCredentials();
     }
 
     /** The certificates of virtual servers with their own, as a reload builds the next from. */
     final VirtualServerTls ownTls() {
-        return ownTls;
+        return certificates;
     }
 
     /**
@@ -60,12 +60,12 @@ abstract class StreamAgentCore implements Agent {
      * take them, open ones keep their sessions.
      */
     final void ownTls(VirtualServerTls next) {
-        this.ownTls = next;
+        this.certificates = next;
     }
 
     /** The virtual servers with certificates of their own, by name. */
     final Map<String, TlsCredentials> ownCredentials() {
-        return ownTls.byName();
+        return certificates.byName();
     }
 
     /** A certificate's reloads, loaded and failed, labelled with its {@code use}. */

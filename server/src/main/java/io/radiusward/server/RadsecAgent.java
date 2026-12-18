@@ -127,7 +127,8 @@ final class RadsecAgent extends StreamAgentCore {
             VirtualServers servers) {
         this.config = config;
         this.virtualServers = servers;
-        this.ownTls = VirtualServerTls.of(servers, VirtualServers.RADSEC_TLS); // their own needs radsec.enabled too
+        this.certificates =
+                VirtualServerTls.of(servers, VirtualServers.RADSEC_TLS); // their own needs radsec.enabled too
         this.registry = registry;
         this.link = link;
         this.auth = auth;
@@ -517,7 +518,7 @@ final class RadsecAgent extends StreamAgentCore {
                 channel.setOption(StandardSocketOptions.TCP_NODELAY, true);
                 channel.setOption(StandardSocketOptions.SO_KEEPALIVE, true);
                 int vs = listener.virtualServer();
-                VirtualServerTls tls = ownTls; // one set for the engine, as a reload may replace it meanwhile
+                VirtualServerTls tls = certificates; // one set for the engine, as a reload may replace it meanwhile
                 TlsCredentials own = tls.credentials(vs);
                 SSLEngine engine =
                         (own != null ? own : config.credentials()).current().createSSLEngine(); // ADR 0074
@@ -767,7 +768,7 @@ final class RadsecAgent extends StreamAgentCore {
                     "Changes of the RadSec certificate, key, CA or CRL files: loaded, or failed (previous kept); by what"
                             + " they serve: default's (radsec) or a virtual server's own (radsec:<name>)");
             reloads(w, radiusServer, "radsec", config.credentials());
-            ownTls.byName().forEach((name, c) -> reloads(w, radiusServer, "radsec:" + name, c));
+            certificates.byName().forEach((name, c) -> reloads(w, radiusServer, "radsec:" + name, c));
         }
     }
 

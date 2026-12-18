@@ -201,7 +201,7 @@ final class TacacsAgent extends StreamAgentCore {
             VirtualServers servers,
             java.util.concurrent.atomic.AtomicReference<TacacsDevices> table) {
         this.virtualServers = servers;
-        this.ownTls = VirtualServerTls.of(servers, VirtualServers.TACACS_TLS);
+        this.certificates = VirtualServerTls.of(servers, VirtualServers.TACACS_TLS);
         this.config = config;
         this.registry = registry;
         this.clock = clock;
@@ -698,7 +698,7 @@ final class TacacsAgent extends StreamAgentCore {
                     "Changes of the TACACS+ certificate, key, CA or CRL files: loaded, or failed (previous kept); by"
                             + " what they serve: default's (tacacs) or a virtual server's own (tacacs:<name>)");
             reloads(w, radiusServer, "tacacs", config.credentials());
-            ownTls.byName().forEach((name, c) -> reloads(w, radiusServer, "tacacs:" + name, c));
+            certificates.byName().forEach((name, c) -> reloads(w, radiusServer, "tacacs:" + name, c));
         }
         TacacsAuthorizations authorizations = dispatcher.authorizations();
         if (authorizations != null && authorizations.rules() != null) {

@@ -182,6 +182,9 @@ final class StreamClients {
     /** The client certificate identity index {@code i} needs, {@code null} for any or none. */
     private static String identity(StreamClients t, int i) {
         String key = t.indexes.key(i);
+        if (key == null) {
+            return null; // outside the table: no entry, no identity
+        }
         String name = key.substring(key.indexOf(':') + 1);
         RadsecConfig.Client c = key.startsWith("radsec:")
                 ? t.radsecClients.get(name)

@@ -53,16 +53,17 @@ final class Listeners {
 
         private volatile NetworkChannel channel; // null while it failed
         /** The connections it accepted that are open: on a draining port, who still uses it. The agent writes. */
-        private volatile int connections;
+        private final java.util.concurrent.atomic.AtomicInteger connections =
+                new java.util.concurrent.atomic.AtomicInteger();
 
         /** A connection it accepted opened; the agent's thread. */
         void accepted() {
-            connections++;
+            connections.incrementAndGet();
         }
 
         /** A connection it accepted closed; the agent's thread. */
         void released() {
-            connections--;
+            connections.decrementAndGet();
         }
 
         private volatile State state;
@@ -417,7 +418,7 @@ final class Listeners {
         for (Listener l : all) {
             if (l.virtualServer > 0) {
                 int port = l.state == State.FAILED ? l.configuredPort : l.localPort();
-                out.add(new Port(l.virtualServer, l.kind, l.host, port, l.state, l.error, l.connections));
+                out.add(new Port(l.virtualServer, l.kind, l.host, port, l.state, l.error, l.connections.get()));
             }
         }
         return out;
