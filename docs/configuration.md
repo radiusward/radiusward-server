@@ -267,8 +267,8 @@ nas.harbour-aps.virtual-server = harbour-guests
   entries by name, its stores in order and the realms it proxies, and for each TLS listener `certificate`: `own` or
   `default`; never a secret).
 - **On Kubernetes** the chart's `server.virtualServers[]` writes these keys and adds the ports to the Services, the
-  pods and the network policy, and `server.exposed.ports` from the same list
-  ([kubernetes.md](operations/kubernetes.md)).
+  pods and the network policy, and `server.exposed.ports` from the same list; its `tls` mounts a virtual server's
+  own certificate Secrets and writes their paths ([kubernetes.md](operations/kubernetes.md)).
 
 ## Virtual servers from the configuration database (server)
 

@@ -138,6 +138,9 @@ server:
   #      tcpAcct: 22813
   #      tacacsTls: 3301            # optional: TACACS+ over TLS, needs tacacs.enabled and tacacs.tls
   #      tacacsPlain: 4950          # optional: plain TACACS+
+  #    tls:                         # certificates of its own (ADR 0074); unset: default's (radsec, tacacs.tls)
+  #      radsecExistingSecret: ""   # its RadSec and DTLS listeners': tls.crt, tls.key, ca.crt (the CA its devices chain to)
+  #      tacacsExistingSecret: ""   # its TACACS+ over TLS listener's, the same keys
   #    config:                      # further virtual-server.<name>.* keys, e.g. stores of its own
   #      auth.stores: guests
   #      auth.store.guests.type: file

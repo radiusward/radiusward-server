@@ -127,6 +127,20 @@ data:
     {{ $k }}tacacs.plain.port={{ . }}
     {{- end }}
     {{- end }}
+    {{- with $v.tls }}
+    {{- if .radsecExistingSecret }}
+    {{- if not (or $v.ports.radsec $v.ports.dtls) }}{{ fail (printf "server.virtualServers[%s].tls.radsecExistingSecret: needs ports.radsec or ports.dtls, the listeners that present it" $v.name) }}{{ end }}
+    {{ $k }}radsec.certificate=/etc/radiusward/tls/vs/{{ $v.name }}/radsec/tls.crt
+    {{ $k }}radsec.key=/etc/radiusward/tls/vs/{{ $v.name }}/radsec/tls.key
+    {{ $k }}radsec.ca=/etc/radiusward/tls/vs/{{ $v.name }}/radsec/ca.crt
+    {{- end }}
+    {{- if .tacacsExistingSecret }}
+    {{- if not $v.ports.tacacsTls }}{{ fail (printf "server.virtualServers[%s].tls.tacacsExistingSecret: needs ports.tacacsTls, the listener that presents it" $v.name) }}{{ end }}
+    {{ $k }}tacacs.tls.certificate=/etc/radiusward/tls/vs/{{ $v.name }}/tacacs/tls.crt
+    {{ $k }}tacacs.tls.key=/etc/radiusward/tls/vs/{{ $v.name }}/tacacs/tls.key
+    {{ $k }}tacacs.tls.ca=/etc/radiusward/tls/vs/{{ $v.name }}/tacacs/ca.crt
+    {{- end }}
+    {{- end }}
     {{- range $key, $value := $v.config }}
     {{ $k }}{{ $key }}={{ $value }}
     {{- end }}

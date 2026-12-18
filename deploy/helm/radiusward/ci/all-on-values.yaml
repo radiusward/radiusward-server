@@ -45,7 +45,8 @@ server:
       virtualServer: harbour-guests
   virtualServers:
     - name: harbour-guests
-      ports: {acct: 21813, auth: 21812, radsec: 22083}
+      ports: {acct: 21813, auth: 21812, radsec: 22083, tacacsTls: 3301}
+      tls: {radsecExistingSecret: harbour-radsec, tacacsExistingSecret: harbour-tacacs}
       config:
         auth.reject.delay: 0s
   auth:
