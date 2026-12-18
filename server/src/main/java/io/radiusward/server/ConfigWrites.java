@@ -323,11 +323,30 @@ final class ConfigWrites {
         }
     }
 
-    /** A refusal's setting, as the row names it ({@code auth.port}), from the key the message starts with. */
+    /**
+     * A refusal's setting, as the row names it ({@code auth.port}), from the key the message starts with. A conflict
+     * told from the other side ("virtual-server.harbour.accounting.port: … already taken by
+     * virtual-server.alpha.accounting.port", when alpha is the one written) is turned around: the written virtual
+     * server's setting, taken by the other's.
+     */
     static Problem problem(String name, String message) {
         int colon = message.indexOf(": ");
         String key = colon < 0 ? "" : message.substring(0, colon);
         String own = "virtual-server." + name + ".";
+        String takenBy = " already taken by " + own;
+        int at = message.indexOf(takenBy);
+        if (colon >= 0 && !key.startsWith(own) && at >= 0) {
+            int end = at + takenBy.length();
+            while (end < message.length()
+                    && !Character.isWhitespace(message.charAt(end))
+                    && message.charAt(end) != ';'
+                    && message.charAt(end) != ',') {
+                end++;
+            }
+            String mine = message.substring(at + " already taken by ".length(), end);
+            String what = message.substring(colon + 2, at); // "UDP port 21813 is"
+            return new Problem(mine.substring(own.length()), what + " already taken by " + key);
+        }
         String entry = "nas." + ConfigRowProperties.catchAllEntry(name) + ".";
         if (key.startsWith(own)) {
             key = key.substring(own.length());

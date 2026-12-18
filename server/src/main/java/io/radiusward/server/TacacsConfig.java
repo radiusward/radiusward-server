@@ -164,16 +164,21 @@ public record TacacsConfig(
                 devices.entrySet().stream().anyMatch(e -> e.getValue().tls() && ofDefault(config, e.getKey()));
         boolean plain =
                 devices.entrySet().stream().anyMatch(e -> e.getValue().key() != null && ofDefault(config, e.getKey()));
-        if (tls && config.string("tacacs.tls.ca", "").isBlank()) {
-            throw new ConfigException(
-                    "tacacs.tls.ca: required, devices over TLS authenticate with certificates (RFC 9887)");
+        // default's certificate is needed for default's TLS devices and those of a virtual server without its own
+        boolean needsDefaults =
+                devices.entrySet().stream().anyMatch(e -> e.getValue().tls() && !ownCertificate(config, e.getKey()));
+        boolean haveDefaults = !config.string("tacacs.tls.ca", "").isBlank();
+        if (needsDefaults && !haveDefaults) {
+            throw new ConfigException("tacacs.tls.ca: required, devices over TLS authenticate with certificates"
+                    + " (RFC 9887); a virtual server with a certificate of its own (virtual-server.<name>.tacacs.tls.*)"
+                    + " needs none of default's");
         }
         return new TacacsConfig(
                 true,
                 listenHost,
                 defaultTls ? config.port("tacacs.tls.port", 300) : -1,
                 plain ? config.port("tacacs.plain.port", 49) : -1,
-                tls ? credentials(config) : null,
+                tls && haveDefaults ? credentials(config) : null,
                 config.integer("tacacs.connections", 256, 1, TacacsLink.MAX_CONNECTIONS),
                 config.atLeast("tacacs.connections.per.device", 16, 1),
                 maxBody(config),
@@ -204,6 +209,14 @@ public record TacacsConfig(
     }
 
     /** The NAS entries with {@code nas.<name>.tacacs = true} or a {@code nas.<name>.tacacs.key}. */
+    /** Whether device {@code name}'s virtual server has a TACACS+ certificate of its own (ADR 0074). */
+    static boolean ownCertificate(Config config, String name) {
+        String vs = config.string("nas." + name + ".virtual-server", VirtualServers.DEFAULT)
+                .trim();
+        return !vs.equals(VirtualServers.DEFAULT)
+                && config.has("virtual-server." + vs + "." + VirtualServers.TACACS_TLS + "certificate");
+    }
+
     /** Whether NAS entry {@code name} is {@code default}'s. */
     static boolean ofDefault(Config config, String name) {
         return config.string("nas." + name + ".virtual-server", VirtualServers.DEFAULT)

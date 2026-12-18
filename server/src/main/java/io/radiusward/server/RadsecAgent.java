@@ -536,34 +536,42 @@ final class RadsecAgent implements Agent {
                 channel.close();
                 continue;
             }
-            channel.configureBlocking(false);
-            channel.setOption(StandardSocketOptions.TCP_NODELAY, true);
-            channel.setOption(StandardSocketOptions.SO_KEEPALIVE, true);
-            int vs = listener.virtualServer();
-            VirtualServerTls tls = ownTls; // one set for the engine, as a reload may replace it meanwhile
-            TlsCredentials own = tls.credentials(vs);
-            SSLEngine engine =
-                    (own != null ? own : config.credentials()).current().createSSLEngine(); // ADR 0074
-            engine.setUseClientMode(false);
-            engine.setNeedClientAuth(true);
-            List<String> versions = tls.versions(vs);
-            engine.setEnabledProtocols((versions == null ? config.versions() : versions).toArray(String[]::new));
-            StreamConnection c = new StreamConnection(
-                    index,
-                    connections.generation(index),
-                    channel,
-                    engine,
-                    now,
-                    PortKind.RADSEC,
-                    counts,
-                    peers,
-                    handshakes,
-                    tasks);
-            c.virtualServer = listener.virtualServer();
-            c.listener = listener;
-            engine.beginHandshake();
-            c.key = channel.register(selector, SelectionKey.OP_READ, c);
-            connections.open(index, c);
+            StreamConnection c;
+            try { // a setup that fails leaves no socket open: the next connections are still accepted
+                channel.configureBlocking(false);
+                channel.setOption(StandardSocketOptions.TCP_NODELAY, true);
+                channel.setOption(StandardSocketOptions.SO_KEEPALIVE, true);
+                int vs = listener.virtualServer();
+                VirtualServerTls tls = ownTls; // one set for the engine, as a reload may replace it meanwhile
+                TlsCredentials own = tls.credentials(vs);
+                SSLEngine engine =
+                        (own != null ? own : config.credentials()).current().createSSLEngine(); // ADR 0074
+                engine.setUseClientMode(false);
+                engine.setNeedClientAuth(true);
+                List<String> versions = tls.versions(vs);
+                engine.setEnabledProtocols((versions == null ? config.versions() : versions).toArray(String[]::new));
+                c = new StreamConnection(
+                        index,
+                        connections.generation(index),
+                        channel,
+                        engine,
+                        now,
+                        PortKind.RADSEC,
+                        counts,
+                        peers,
+                        handshakes,
+                        tasks);
+                c.virtualServer = listener.virtualServer();
+                c.listener = listener;
+                engine.beginHandshake();
+                c.key = channel.register(selector, SelectionKey.OP_READ, c);
+                connections.open(index, c);
+            } catch (IOException | RuntimeException e) {
+                increment(Counter.CONNECTIONS_REFUSED);
+                LOG.debug("RadSec connection not set up: {}", e.toString());
+                quietly(channel);
+                continue;
+            }
             increment(Counter.CONNECTIONS_ACCEPTED);
         }
     }
@@ -582,25 +590,33 @@ final class RadsecAgent implements Agent {
                 channel.close();
                 continue;
             }
-            channel.configureBlocking(false);
-            channel.setOption(StandardSocketOptions.TCP_NODELAY, true);
-            channel.setOption(StandardSocketOptions.SO_KEEPALIVE, true);
-            StreamConnection c = new StreamConnection(
-                    index,
-                    connections.generation(index),
-                    channel,
-                    null,
-                    now,
-                    port,
-                    tcpCounts,
-                    peers,
-                    handshakes,
-                    tasks);
-            c.nas = nasIndex;
-            c.virtualServer = listener.virtualServer();
-            c.listener = listener;
-            c.key = channel.register(selector, SelectionKey.OP_READ, c);
-            connections.open(index, c);
+            StreamConnection c;
+            try { // a setup that fails leaves no socket open: the next connections are still accepted
+                channel.configureBlocking(false);
+                channel.setOption(StandardSocketOptions.TCP_NODELAY, true);
+                channel.setOption(StandardSocketOptions.SO_KEEPALIVE, true);
+                c = new StreamConnection(
+                        index,
+                        connections.generation(index),
+                        channel,
+                        null,
+                        now,
+                        port,
+                        tcpCounts,
+                        peers,
+                        handshakes,
+                        tasks);
+                c.nas = nasIndex;
+                c.virtualServer = listener.virtualServer();
+                c.listener = listener;
+                c.key = channel.register(selector, SelectionKey.OP_READ, c);
+                connections.open(index, c);
+            } catch (IOException | RuntimeException e) {
+                tcpCounts.increment(Counter.CONNECTIONS_REFUSED);
+                LOG.debug("RADIUS over TCP connection not set up: {}", e.toString());
+                quietly(channel);
+                continue;
+            }
             tcpCounts.increment(Counter.CONNECTIONS_ACCEPTED);
         }
     }

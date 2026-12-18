@@ -264,6 +264,48 @@ class VirtualServerCertificatesIT {
         }
     }
 
+    /** A virtual server's TACACS+ over TLS with only its own certificate: default has plain TACACS+ only. */
+    @Test
+    void aVirtualServersOwnTacacsCertificateNeedsNoneOfDefaults() throws Exception {
+        Map<String, String> settings = new HashMap<>(Map.of(
+                "tacacs.enabled", "true",
+                "tacacs.plain.port", "0",
+                "tacacs.auth.timeout", "500ms",
+                "nas.local.address", "127.0.0.1",
+                "nas.local.secret", "radius-secret",
+                "nas.local.tacacs.key", "local-key"));
+        settings.putAll(Map.of(
+                "virtual-server.harbour.accounting.port", "0",
+                "virtual-server.harbour.tacacs.tls.port", "0",
+                "nas.venue.tacacs", "true",
+                "nas.venue.tacacs.identity", "venue-1",
+                "nas.venue.virtual-server", "harbour"));
+        settings.putAll(ownTls("tacacs.tls."));
+        Config config = Config.of(settings);
+        ServerConfig server = UdpAgentTest.config(
+                Duration.ZERO, 1024, dir.resolve("aeron-own-only").toString());
+        try (RadiusServer radius = RadiusServer.builder(server, NasRegistry.from(config))
+                .tacacs(TacacsConfig.from(config, "127.0.0.1"))
+                .virtualServers(VirtualServers.from(config, "127.0.0.1", server.listenPort(), -1))
+                .start()) {
+            assertThat(tacacs(radius.streamPort("harbour", "tacacs-tls"), harbour.client("venue-1"), harbour))
+                    .as("harbour's own certificate, no tacacs.tls.* of default's")
+                    .isTrue();
+
+            // without its own any more, its TLS listener would have no certificate: refused, nothing changes
+            Map<String, String> dropped = new HashMap<>(settings);
+            dropped.keySet()
+                    .removeIf(k -> k.startsWith("virtual-server.harbour.tacacs.tls.")
+                            && !k.equals("virtual-server.harbour.tacacs.tls.port"));
+            dropped.put("tacacs.tls.ca", harbour.caPem.toString()); // default's in the file, not in use: no device
+            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(dropped))))
+                    .hasMessageContaining("virtual-server.harbour.tacacs.tls.port: needs a certificate");
+            assertThat(tacacs(radius.streamPort("harbour", "tacacs-tls"), harbour.client("venue-1"), harbour))
+                    .as("still its own")
+                    .isTrue();
+        }
+    }
+
     /** The answer's code to one Access-Request over RadSec from {@code client}, trusting {@code trusted}'s CA. */
     private static int radsec(int port, TestPki.Issued client, TestPki trusted) throws Exception {
         return Logins.radsec(port, TestPki.clientContext(client, trusted.ca, "TLSv1.3"), "nemo", "arctangent");

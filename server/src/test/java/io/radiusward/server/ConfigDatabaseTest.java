@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import org.junit.jupiter.api.Test;
 
 /** ADR 0074, V6a: rows applied as a reload, one bad row keeping only its own virtual server as it was. */
@@ -170,6 +171,12 @@ class ConfigDatabaseTest {
                 .isEqualTo("harbour");
         assertThat(ConfigRowProperties.rowOf("virtual-server.harbour-2: no", java.util.Set.of("harbour")))
                 .isNull();
+        assertThat(ConfigRowProperties.rowOf(
+                        "virtual-server.pier.accounting.port: UDP port 21813 is already taken by"
+                                + " virtual-server.harbour.accounting.port",
+                        new java.util.TreeSet<>(java.util.Set.of("harbour", "pier"))))
+                .as("the key at fault comes first: pier's, though harbour sorts first")
+                .isEqualTo("pier");
         assertThat(ConfigRowProperties.rowOf("nas.x.secret: required", java.util.Set.of("harbour")))
                 .isNull();
         assertThat(ConfigRowProperties.rowOf(null, java.util.Set.of("harbour"))).isNull();
@@ -214,5 +221,69 @@ class ConfigDatabaseTest {
         go.countDown(); // the poll's read, taken before the deletion, comes back now
         poll.join();
         assertThat(db.names()).as("not brought back by the stale read").doesNotContain("lounge");
+    }
+
+    /** A row a reload refused (its port taken) stays refused at a SIGHUP; the file's change is applied all the same. */
+    @Test
+    void aRefusedRowDoesNotFailAFileReload() {
+        rows.add(row("harbour", 1, "accounting.port", "21813"));
+        rows.add(row("pier", 2, "accounting.port", "21813")); // harbour's port
+        ConfigDatabase db = new ConfigDatabase(source, Duration.ofSeconds(5));
+        db.atStart(FILE, Duration.ofSeconds(1), ServerMain::check);
+        assertThat(db.names()).containsExactly("harbour");
+
+        String summary = db.reloadFile(FILE.with(Map.of("nas.local.secret", "t")), this::reload);
+        assertThat(summary).isEqualTo("ok");
+        Config last = reloads.getLast();
+        assertThat(last.string("nas.local.secret"))
+                .as("the file's change applied")
+                .isEqualTo("t");
+        assertThat(last.has("virtual-server.pier.accounting.port")).isFalse();
+        assertThat(db.names()).containsExactly("harbour");
+        assertThat(state(db)).contains("\"pier\":\"virtual-server.pier.accounting.port");
+    }
+
+    /** A row refused for something other than its settings is tried again at the next check, unchanged. */
+    @Test
+    void aTemporaryRefusalIsTriedAgainAtTheNextCheck() {
+        rows.add(row("harbour", 1, "accounting.port", "21813")); // hotel's, which the file names
+        ConfigDatabase db = new ConfigDatabase(source, Duration.ofSeconds(5));
+        db.atStart(FILE, Duration.ofSeconds(1), ServerMain::check);
+        rows.add(row("lounge", 1, "accounting.port", "21830"));
+        rows.add(row("pier", 2, "accounting.port", "not-a-port")); // a bad row: the reload goes one at a time
+        boolean[] storeDown = {true};
+        Function<Config, String> flaky = c -> {
+            if (storeDown[0] && c.has("virtual-server.lounge.accounting.port")) {
+                throw new IllegalStateException("its store would not open"); // not a mistake in its settings
+            }
+            return reload(c);
+        };
+        db.check(flaky);
+        assertThat(db.names()).containsExactly("harbour");
+        assertThat(state(db)).contains("\"lounge\":\"the reload failed: IllegalStateException");
+
+        storeDown[0] = false;
+        assertThat(db.check(flaky))
+                .as("tried again: nothing changed in the rows")
+                .isTrue();
+        assertThat(db.names()).containsExactlyInAnyOrder("harbour", "lounge");
+    }
+
+    /** One check: alpha takes the port zulu leaves; one pass refuses alpha before zulu moves, the next takes it. */
+    @Test
+    void aRowWaitingForAnothersPortGetsInInTheSameCheck() {
+        rows.add(row("harbour", 1, "accounting.port", "21813")); // hotel's, which the file names
+        rows.add(row("zulu", 1, "accounting.port", "21850"));
+        ConfigDatabase db = new ConfigDatabase(source, Duration.ofSeconds(5));
+        db.atStart(FILE, Duration.ofSeconds(1), ServerMain::check);
+        rows.removeIf(r -> r.name().equals("zulu"));
+        rows.add(row("alpha", 2, "accounting.port", "21850")); // zulu's, which zulu leaves
+        rows.add(row("zulu", 3, "accounting.port", "21851"));
+        rows.add(row("pier", 4, "accounting.port", "not-a-port")); // refused on its own: so one at a time
+        assertThat(db.check(this::reload)).isTrue();
+        assertThat(db.names()).containsExactlyInAnyOrder("alpha", "harbour", "zulu");
+        Config last = reloads.getLast();
+        assertThat(last.string("virtual-server.alpha.accounting.port")).isEqualTo("21850");
+        assertThat(last.string("virtual-server.zulu.accounting.port")).isEqualTo("21851");
     }
 }

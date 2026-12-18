@@ -187,6 +187,20 @@ entries to bind).
   differently (addresses, client certificate identity) has its connections and associations closed by the agent,
   counted as `closed_by_reload`, so its device connects again and is bound anew.
 
+## Review fixes (2026-12-18)
+A review of virtual servers found, and this change fixes, with a test each:
+- A removed virtual server's requests already queued for the workers were decided with `default`'s stores under its
+  name; its own handler now stays at its index until the grace closes it.
+- A virtual server's TACACS+ over TLS with a certificate of its own still needed `default`'s `tacacs.tls.*`; it needs
+  a certificate, its own or `default`'s. A reload that leaves such a port without one is refused, and an accept that
+  finds none, or any connection whose setup fails, now closes its socket instead of leaking it.
+- CoA for a device behind an entry looked the address up in `default`'s entries only, and so could sign with the
+  wrong secret: it looks in every virtual server's and sends nothing when the address is an entry of several.
+- The configuration database: a row a reload refused made every SIGHUP fail; a refusal for a passing failure was never
+  tried again; two rows on one port refused the one that held it; a row waiting for another's port stayed refused.
+- Settings read at start only (`default`'s listeners and pools, which transports run, an existing virtual server's
+  proxy settings) were accepted by a reload and ignored: a reload that changes one is refused (`RestartOnly`).
+
 ## Consequences
 - Each virtual server needs its ports opened: a firewall rule and, on Kubernetes, the Service's ports (the chart's
   values list them). More sockets per server; a few per virtual server.

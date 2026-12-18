@@ -67,11 +67,28 @@ final class ServerReload {
      *
      * @return the virtual servers {@code raw} defines, indexes kept
      */
-    VirtualServers check(Config raw, VirtualServers current) {
+    VirtualServers check(Config raw, VirtualServers current, RestartOnly restartOnly) {
         VirtualServers.VirtualServer first = current.get(0);
         // ADR 0074, V5a: virtual servers come and go and move their ports with a reload; default's ports do not
         VirtualServers next = VirtualServers.from(raw, first.host(), first.accountingPort(), first.authPort(), current);
+        if (restartOnly != null) { // what start read and a reload would only pretend to change
+            List<String> kept = new ArrayList<>();
+            for (VirtualServers.VirtualServer v : next.all()) {
+                if (v.index() > 0 && current.byIndex(v.index()) != null) {
+                    kept.add(v.name());
+                }
+            }
+            restartOnly.check(raw, kept);
+        }
         for (VirtualServers.VirtualServer v : next.all()) {
+            if (v.index() > 0
+                    && v.port(PortKind.TACACS_TLS) >= 0
+                    && !v.ownCertificate(VirtualServers.TACACS_TLS)
+                    && (tacacsAgent == null || tacacsAgent.credentials() == null)) {
+                throw new ConfigException("virtual-server." + v.name() + ".tacacs.tls.port: needs a certificate, its"
+                        + " own (virtual-server." + v.name() + ".tacacs.tls.*) or default's, and default's is not in"
+                        + " use (it comes with a restart); nothing was reloaded");
+            }
             if (v.index() > 0 && current.byIndex(v.index()) == null && VirtualServerProxy.own(raw, v.name())) {
                 throw new ConfigException("virtual-server." + v.name() + ".proxy: a new virtual server with proxy"
                         + " settings of its own starts with a restart; nothing was reloaded");
@@ -94,8 +111,8 @@ final class ServerReload {
      * Checks {@code raw} and builds everything it needs; nothing is in use until {@link Plan#commit}. Whatever was
      * built before a step that fails is closed again before the failure is thrown.
      */
-    Plan prepare(Config raw, VirtualServers current) {
-        Plan plan = new Plan(raw, current, check(raw, current));
+    Plan prepare(Config raw, VirtualServers current, RestartOnly restartOnly) {
+        Plan plan = new Plan(raw, current, check(raw, current, restartOnly));
         try {
             plan.build();
             return plan;
@@ -203,8 +220,10 @@ final class ServerReload {
             for (int i = 0; i < nextHandlers.length; i++) {
                 AccessHandler was = i < handlers.size() ? handlers.forVirtualServer(i) : handler;
                 if (i > 0 && next.byIndex(i) == null && was != handler) {
-                    retired.add(was); // a removed virtual server's own: closed once the workers let go of it
-                    was = handler;
+                    // a removed virtual server's own: requests already queued for the workers are still decided
+                    // with it, as nothing new reaches its index (its sockets and entries are gone); closed once
+                    // the grace ends
+                    retired.add(was);
                 }
                 nextHandlers[i] = was;
             }

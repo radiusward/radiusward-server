@@ -167,6 +167,14 @@ class ConfigDatabaseWritesTest {
                     refused(() -> db.writes().create("pier", Map.of("accounting.port", "21813"), "t"));
             assertThat(taken.problems.getFirst().field()).isEqualTo("accounting.port");
             assertThat(taken.problems.getFirst().message()).contains("already taken by virtual-server.harbour");
+            // alpha sorts before harbour: the conflict is found from harbour's side, and told from alpha's
+            ConfigWrites.Refused before =
+                    refused(() -> db.writes().create("alpha", Map.of("accounting.port", "21813"), "t"));
+            assertThat(before.status).isEqualTo(422);
+            assertThat(before.problems)
+                    .containsExactly(new ConfigWrites.Problem(
+                            "accounting.port",
+                            "UDP port 21813 is already taken by virtual-server.harbour.accounting.port"));
             assertThat(refused(() -> db.writes().create("Default", Map.of(), "t"))
                             .problems
                             .getFirst()

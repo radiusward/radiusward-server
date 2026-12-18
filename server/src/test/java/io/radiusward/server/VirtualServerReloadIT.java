@@ -262,4 +262,28 @@ class VirtualServerReloadIT {
             assertThat(radius.virtualServers().named("harbour")).isNull();
         }
     }
+
+    /**
+     * Requests already with the workers when their virtual server is removed are decided with its own stores until
+     * the grace ends, as the docs promise; not with default's, under the removed one's name.
+     */
+    @Test
+    void aRemovedVirtualServersQueuedRequestsKeepItsOwnHandlerUntilTheGrace() throws Exception {
+        Map<String, String> settings = base();
+        settings.putAll(Map.of(
+                "virtual-server.harbour.auth.stores", "own",
+                "virtual-server.harbour.auth.store.own.type", "counted"));
+        try (RadiusServer radius = start(settings)) {
+            radius.retireGrace(Duration.ofSeconds(30));
+            int harbour = radius.virtualServers().named("harbour").index();
+            AccessHandler own = radius.virtualServerHandlers().forVirtualServer(harbour);
+            assertThat(own).isNotSameAs(radius.virtualServerHandlers().forVirtualServer(0));
+            settings.keySet().removeIf(k -> k.startsWith("virtual-server.harbour."));
+            radius.reload(Config.of(settings));
+            assertThat(radius.virtualServerHandlers().forVirtualServer(harbour))
+                    .as("its index still decides with its own handler while the grace runs")
+                    .isSameAs(own);
+            assertThat(closed.get()).as("not closed yet").isZero();
+        }
+    }
 }
