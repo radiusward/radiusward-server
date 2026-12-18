@@ -172,8 +172,13 @@ entries to bind).
   going on. The commit gives them to the agents before the listeners change; each new connection or association reads
   them once, so open ones keep their engine and session. Without its own any more, a virtual server's listeners
   present `default`'s again. A TACACS+ listener over TLS needs a certificate, its own or `default`'s.
-- **S4, stream NAS entries**, in two: **S4a** RadSec, DTLS and plain TCP; **S4b** TACACS+ devices (next), whose
-  index the authorization workers and TACACS+ accounting also use. S4a: `StreamClients`, one immutable table of the
+- **S4, stream NAS entries**, in two: **S4a** RadSec, DTLS and plain TCP; **S4b** TACACS+ devices, whose index the
+  authorization workers and TACACS+ accounting also use. S4b: `TacacsDevices`, one immutable table of the devices by
+  index with their settings, NAS entry and id, published in a reference the agent and the authorization workers share
+  and in the login link; indexes kept as in S4a. Any change of a device's settings closes its connections, a new key
+  included: an open plain connection would go on with a key its device no longer uses. The restart-only check of
+  stream entries is gone with it. TACACS+ accounting now takes the virtual servers' names again when a reload changes
+  them; it had them from start only, so a virtual server a reload added named its records `default`. S4a: `StreamClients`, one immutable table of the
   entries by index, each transport's by name, those found by certificate alone, which a reload builds in its plan
   and publishes after the NAS registry. An entry keeps its index on a transport for the life of the process; a new
   one gets the next never given, a removed one's is not given again (up to 65,535 since start, then a restart), so a

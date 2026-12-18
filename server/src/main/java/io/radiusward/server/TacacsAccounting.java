@@ -48,7 +48,6 @@ final class TacacsAccounting {
     private final TacacsClusterLink cluster; // null: accounting answered with ERROR
     private final TacacsAccountingPending pending; // null without a cluster
     private final int serverId;
-    private final int[] deviceIds;
     private final AcctRequest acct = new AcctRequest();
     private final MessageHandler clusterMessages = this::onCluster;
     private final MessageHeaderEncoder sbeHeader = new MessageHeaderEncoder();
@@ -74,7 +73,6 @@ final class TacacsAccounting {
             TacacsClusterLink cluster,
             int pendingCapacity,
             int serverId,
-            int[] deviceIds,
             UnsafeBuffer[] virtualServerNames) {
         this.virtualServerNames = virtualServerNames;
         this.agent = agent;
@@ -82,7 +80,6 @@ final class TacacsAccounting {
         this.cluster = cluster;
         this.pending = cluster == null ? null : new TacacsAccountingPending(pendingCapacity);
         this.serverId = serverId;
-        this.deviceIds = deviceIds;
     }
 
     /** Virtual server {@code index}'s name as written to the cluster; empty for default's and an unknown index. */
@@ -98,7 +95,12 @@ final class TacacsAccounting {
      * The names of the virtual servers with TACACS+ listeners, by index, encoded once: their listeners are fixed at
      * start, so no record allocates its name.
      */
-    private final UnsafeBuffer[] virtualServerNames;
+    private volatile UnsafeBuffer[] virtualServerNames; // replaced when a reload adds a virtual server
+
+    /** The virtual servers' names after a reload. */
+    void virtualServerNames(UnsafeBuffer[] names) {
+        this.virtualServerNames = names;
+    }
 
     /** The commands waiting for their commit; {@code null} without a cluster. */
     TacacsAccountingPending pending() {
@@ -192,7 +194,7 @@ final class TacacsAccounting {
             at += args.length(i);
         }
         murmur.hash(buffer, header.bodyOffset(), header.bodyLength());
-        int device = deviceIds[c.device];
+        int device = agent.nasId(c.device); // as reloaded (S4b)
         record.wrapAndApplyHeader(pending.commands, TacacsAccountingPending.offset(slot), sbeHeader)
                 .correlationId(TacacsLink.route(c.index, c.generation, s, c.sessions.generation(s)))
                 .serverId(serverId)

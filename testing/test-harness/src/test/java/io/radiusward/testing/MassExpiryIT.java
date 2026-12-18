@@ -97,13 +97,18 @@ class MassExpiryIT {
                             new PrintStream(System.out))
                     .run();
             assertThat(result.failed()).isZero();
+            // the sessions started: the generator sends as many Starts as it can in its 3 s, fewer than SESSIONS
+            // on a busy machine (each acknowledged request is a Start of its own session, interims being an hour
+            // away); enough for several batches is all the test needs
+            long started = result.acked();
+            assertThat(started).as("sessions started: several batches' worth").isGreaterThan(5L * BATCH_ROWS);
 
             // the exporter falls behind until every sweep is in the log, then reads them as a backlog: one poll
             // would take all their closures into one batch if it did not stop at a full batch
             Await.until(
                     Duration.ofSeconds(30),
                     "every session exported as started",
-                    () -> FaultySink.written.get() >= SESSIONS);
+                    () -> FaultySink.written.get() >= started);
             FaultySink.hold = true;
             Await.until(
                     Duration.ofSeconds(60),
@@ -111,16 +116,16 @@ class MassExpiryIT {
                     () -> node.stats().activeSessions() == 0);
             // no accounting after the sweeps: the lag still counts their closures, which the sink has not written
             assertThat(exportLag(node))
-                    .as("export lag with %d closures unwritten", SESSIONS)
+                    .as("export lag with %d closures unwritten", started)
                     .isPositive();
             FaultySink.hold = false;
 
             Await.until(
                     Duration.ofSeconds(60),
                     "every session closed by the idle timeout and exported",
-                    () -> FaultySink.idleClosed.get() == SESSIONS + 1);
+                    () -> FaultySink.idleClosed.get() == started + 1); // and the first one
             assertThat(node.stats().activeSessions()).as("no session left").isZero();
-            System.out.printf("%d sessions expired; largest batch %d rows%n", SESSIONS, FaultySink.largestBatch.get());
+            System.out.printf("%d sessions expired; largest batch %d rows%n", started, FaultySink.largestBatch.get());
             Await.until(Duration.ofSeconds(30), "export lag 0 once all is written", () -> exportLag(node) == 0);
             assertThat(FaultySink.largestBatch.get())
                     .as("one batch: its rows, and at most one more sweep's closures")

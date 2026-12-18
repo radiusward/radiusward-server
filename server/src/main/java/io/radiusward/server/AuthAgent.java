@@ -343,8 +343,12 @@ final class AuthAgent implements Agent, Proxy.Replies {
 
     /** A TACACS+ login as an Access-Request (ADR 0070): decided like one from RadSec, answered on its route. */
     private void onTacacs(int msgTypeId, DirectBuffer buffer, int index, int length) {
+        NasClient nas = tacacs.clients[buffer.getInt(index + 8)];
+        if (nas == null) {
+            return; // its device was removed by a reload while the login waited: its connection is closing (S4b)
+        }
         int packetLength = socket.copyRadsec(buffer, index, length);
-        onPacket(null, tacacs.clients[buffer.getInt(index + 8)], buffer.getLong(index), packetLength);
+        onPacket(null, nas, buffer.getLong(index), packetLength);
     }
 
     /**

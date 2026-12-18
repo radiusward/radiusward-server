@@ -65,7 +65,6 @@ final class TacacsLogins {
     private final TacacsPacket header;
 
     private final TacacsLink link; // null: authentication not enabled on this RADIUS server
-    private final String[] names;
     private final TacacsVersionWarnings versionWarnings;
     private final AuthenStart start = new AuthenStart();
     private final AuthenContinue authenContinue = new AuthenContinue();
@@ -81,14 +80,12 @@ final class TacacsLogins {
     /**
      * @param header the agent's view of the packet it is handling
      * @param link to the auth agent, whose workers decide logins; {@code null} without authentication
-     * @param names the devices' NAS entry names by index, for the log
      */
-    TacacsLogins(TacacsDispatcher agent, TacacsPacket header, TacacsLink link, String[] names) {
+    TacacsLogins(TacacsDispatcher agent, TacacsPacket header, TacacsLink link) {
         this.agent = agent;
         this.header = header;
         this.link = link;
-        this.names = names;
-        this.versionWarnings = new TacacsVersionWarnings(names.length);
+        this.versionWarnings = new TacacsVersionWarnings(TacacsDevices.MAX); // by device index, as a reload may give
     }
 
     /** The workers' decisions that arrived, each answered; how many. */
@@ -139,7 +136,7 @@ final class TacacsLogins {
                     "TACACS+ {} login from device {} ({}) answered with ERROR: header minor version {}, RFC 8907"
                             + " section 5.4.2 requires {}",
                     login,
-                    names[c.device],
+                    agent.deviceName(c.device),
                     c.remote,
                     got,
                     required);
@@ -152,7 +149,7 @@ final class TacacsLogins {
                             + " device's TACACS+ client does not follow the RFC: update it, or have it use another"
                             + " login method (ASCII uses minor version 0). {} such login(s) since the last warning;"
                             + " at most one warning a minute per device, every one at DEBUG",
-                    names[c.device],
+                    agent.deviceName(c.device),
                     c.remote,
                     login,
                     got,

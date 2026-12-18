@@ -492,6 +492,39 @@ class VirtualServerStreamsIT {
 
             assertThat(radius.stateJson())
                     .contains("\"tacacs\":{\"tlsPort\":" + harbourTls + ",\"plainPort\":" + harbourPlain);
+            // S4b: a reload changes hotel's key and adds dock: hotel's open connection closes and comes back with the
+            // new key, dock connects by its certificate
+            assertThat(accounted(TacacsTestClient.tls(
+                            harbourTls, TestPki.clientContext(pki.client("dock-1"), pki.ca, "TLSv1.3"))))
+                    .as("not a device yet")
+                    .isFalse();
+            try (TacacsTestClient held = TacacsTestClient.plain(harbourPlain, "harbour-key")) {
+                assertThat(answers(held)).isTrue();
+                long closed = agent.get(false, TacacsAgent.Counter.CLOSED_BY_RELOAD);
+                Map<String, String> changed = new HashMap<>(settings);
+                changed.put("nas.hotel.tacacs.key", "harbour-key-2");
+                changed.put("nas.dock.tacacs", "true");
+                changed.put("nas.dock.tacacs.identity", "dock-1");
+                changed.put("nas.dock.virtual-server", "harbour");
+                radius.reload(Config.of(changed));
+                Await.until(
+                        Duration.ofSeconds(10),
+                        "hotel's connection with the old key closed by the reload",
+                        () -> agent.get(false, TacacsAgent.Counter.CLOSED_BY_RELOAD) == closed + 1);
+                assertThat(answers(held)).as("closed").isFalse();
+            }
+            assertThat(accounted(TacacsTestClient.plain(harbourPlain, "harbour-key-2")))
+                    .as("hotel with its new key")
+                    .isTrue();
+            assertThat(accounted(TacacsTestClient.plain(harbourPlain, "harbour-key")))
+                    .as("not with the old one")
+                    .isFalse();
+            assertThat(accounted(TacacsTestClient.tls(
+                            harbourTls, TestPki.clientContext(pki.client("dock-1"), pki.ca, "TLSv1.3"))))
+                    .as("dock, added by the reload, found by its certificate")
+                    .isTrue();
+            radius.reload(Config.of(settings)); // as at start for the rest
+
             // V5: moved by a reload; the old listener accepts until closed, then closes what it accepted
             try (TacacsTestClient held = TacacsTestClient.plain(harbourPlain, "harbour-key")) {
                 assertThat(answers(held)).isTrue();

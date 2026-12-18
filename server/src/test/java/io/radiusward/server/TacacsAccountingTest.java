@@ -368,6 +368,50 @@ class TacacsAccountingTest {
         }
     }
 
+    /** S4b: a virtual server and a device a reload adds; its records name it, not default. */
+    @Test
+    void aVirtualServerAReloadAddsIsNamedInItsDevicesRecords() throws Exception {
+        java.util.Map<String, String> settings = new java.util.HashMap<>(java.util.Map.of(
+                "tacacs.enabled", "true",
+                "tacacs.plain.port", "0",
+                "nas.local.address", "127.0.0.1",
+                "nas.local.secret", "radius-secret",
+                "nas.local.tacacs.key", KEY,
+                "virtual-server.harbour.accounting.port", "0",
+                "virtual-server.harbour.tacacs.plain.port", "0"));
+        io.radiusward.common.config.Config config = io.radiusward.common.config.Config.of(settings);
+        VirtualServers servers = VirtualServers.from(config, "127.0.0.1", 0, -1);
+        NasRegistry registry = NasRegistry.from(config);
+        cluster = new TacacsClusterLink();
+        agent = new TacacsAgent(
+                TacacsConfig.from(config, "127.0.0.1"), registry, System::nanoTime, null, null, cluster, 1, servers);
+        runner = new AgentRunner(new SleepingMillisIdleStrategy(1), Throwable::printStackTrace, null, agent);
+        AgentRunner.startOnThread(runner);
+        Await.until(TIMEOUT, "the TACACS+ agent bound", agent::bound);
+
+        // what a reload does: the registry, then the devices, then the virtual servers
+        settings.put("virtual-server.marina.accounting.port", "0");
+        settings.put("virtual-server.marina.tacacs.plain.port", "0");
+        settings.put("nas.dock.address", "127.0.0.1");
+        settings.put("nas.dock.secret", "dock-secret");
+        settings.put("nas.dock.tacacs.key", "marina-key");
+        settings.put("nas.dock.virtual-server", "marina");
+        io.radiusward.common.config.Config reloaded = io.radiusward.common.config.Config.of(settings);
+        VirtualServers next = VirtualServers.from(reloaded, "127.0.0.1", 0, -1, servers);
+        NasRegistry fresh = NasRegistry.configured(reloaded, servers);
+        registry.replace(fresh);
+        agent.devices(agent.nextDevices(reloaded, fresh));
+        agent.virtualServersChanged(next);
+        int marina = next.named("marina").index();
+        Await.until(TIMEOUT, "marina's listener open", () -> agent.localPort(marina, false) > 0);
+
+        try (TacacsTestClient dock = TacacsTestClient.plain(agent.localPort(marina, false), "marina-key")) {
+            dock.send(dock.acctRequest(0x63, 0, "task_id=3"));
+            Await.until(TIMEOUT, "marina's record for the cluster", () -> commandsSeen() == 1);
+            assertThat(seen).as("named by the virtual server the reload added").containsExactly("marina");
+        }
+    }
+
     private final List<String> seen = new ArrayList<>();
     private final List<Boolean> readByVersion10 = new ArrayList<>();
 
