@@ -244,13 +244,25 @@ final class ConfigWrites {
                                 + " are not cut off");
             }
             String secret = SecretSeal.newSecret();
-            Instant until = Instant.now().plus(overlap).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+            Instant now = Instant.now();
+            Instant until = now.plus(overlap).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+            ConfigStore.Rotation rotation;
             try {
-                if (!store().rotate(name, seal.seal(name, secret), until)) {
-                    throw new Refused(409, "virtual server " + name + " has no catch-all secret");
-                }
+                rotation = store().rotate(name, seal.seal(name, secret), until, now);
             } catch (SQLException e) {
                 throw unavailable("written", e);
+            }
+            if (rotation == ConfigStore.Rotation.NO_SECRET) {
+                throw new Refused(409, "virtual server " + name + " has no catch-all secret");
+            }
+            if (rotation
+                    == ConfigStore.Rotation.OVERLAP) { // rotated meanwhile, on another server: its rows not here yet
+                db.applyNow();
+                throw new Refused(
+                        409,
+                        "virtual server " + name + ": its secret was rotated just now and the previous one is still"
+                                + " accepted; end that overlap first (secret/end-overlap), so devices still on it"
+                                + " are not cut off");
             }
             LOG.info(
                     "virtual server {}: catch-all secret rotated by {}, the previous one accepted for {}",

@@ -41,3 +41,17 @@ depend on this. Work package 5.13 left it out.
   - an unknown session gets a NAK with Error-Cause 503;
   - a request signed with another secret is dropped and counted.
 - `ProxyConfigTest`: `home.<id>.coa`, `proxy.coa.port`, and RadSec home servers refused.
+
+## Correction (2026-12-18): a home server reaches its own users only
+"For one of its users" was not checked: a home server allowed to send CoA could name any user, a local one or
+another realm's, or no user at all and a NAS by its NAS-IP-Address, and the request was relayed.
+
+- A request must carry a **User-Name of a realm proxied to a pool the sending home server is in** (the realm matched
+  as for an Access-Request, `*` included; a realm found by discovery has no configured home server and none may send
+  for it). Otherwise it is answered with a NAK, the home server's Proxy-State as always, before the cluster is asked
+  or anything is sent to a NAS, and whether or not the session exists:
+  - no User-Name: Error-Cause 402 (Missing Attribute), counted `no_user`;
+  - a user of another realm or a local user: 501 (Administratively Prohibited), counted `not_its_user`.
+- So "without a user, the NAS entry of the request's NAS-IP-Address is used" no longer holds: the NAS-IP-Address
+  finds the NAS only for a user of the home server's realm whose session the cluster does not know.
+- Test: `CoaRelayTest#aHomeServerReachesOnlyTheUsersOfItsRealms`.

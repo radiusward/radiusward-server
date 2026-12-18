@@ -258,14 +258,24 @@ final class ConfigJdbc implements ConfigStore {
     }
 
     @Override
-    public synchronized boolean rotate(String name, byte[] sealed, Instant until) throws SQLException {
+    public synchronized Rotation rotate(String name, byte[] sealed, Instant until, Instant now) throws SQLException {
         return transaction(c -> {
             try (PreparedStatement st = c.prepareStatement("UPDATE virtual_server_secret SET previous = secret,"
-                    + " previous_until = ?, secret = ?, changed_at = now() WHERE name = ?")) {
+                    + " previous_until = ?, secret = ?, changed_at = now() WHERE name = ?"
+                    + " AND (previous_until IS NULL OR previous_until <= ?)")) { // no overlap running: with the change
                 st.setTimestamp(1, java.sql.Timestamp.from(until));
                 st.setBytes(2, sealed);
                 st.setString(3, name);
-                return st.executeUpdate() > 0;
+                st.setTimestamp(4, java.sql.Timestamp.from(now));
+                if (st.executeUpdate() > 0) {
+                    return Rotation.ROTATED;
+                }
+            }
+            try (PreparedStatement st = c.prepareStatement("SELECT 1 FROM virtual_server_secret WHERE name = ?")) {
+                st.setString(1, name);
+                try (ResultSet r = st.executeQuery()) {
+                    return r.next() ? Rotation.OVERLAP : Rotation.NO_SECRET;
+                }
             }
         });
     }

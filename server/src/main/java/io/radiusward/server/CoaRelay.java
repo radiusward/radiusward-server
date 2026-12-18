@@ -41,6 +41,8 @@ import org.apache.logging.log4j.Logger;
 final class CoaRelay implements AutoCloseable {
 
     private static final Logger LOG = LogManager.getLogger(CoaRelay.class);
+    static final int MISSING_ATTRIBUTE = 402;
+    static final int ADMINISTRATIVELY_PROHIBITED = 501;
     static final int SESSION_CONTEXT_NOT_FOUND = 503;
     static final int RESOURCES_UNAVAILABLE = 506;
     private static final long REMEMBER_MS = 30_000;
@@ -54,7 +56,11 @@ final class CoaRelay implements AutoCloseable {
         ACK,
         NAK,
         NO_SESSION,
-        NO_ANSWER
+        NO_ANSWER,
+        /** No User-Name: nothing ties the request to a realm of the home server. */
+        NO_USER,
+        /** A user of a realm this home server does not serve, or of none (a local user). */
+        NOT_ITS_USER
     }
 
     private final ProxyConfig config;
@@ -107,6 +113,18 @@ final class CoaRelay implements AutoCloseable {
         }
     }
 
+    private static final int USER_NAME = 1;
+
+    /** Whether the User-Name's realm is proxied to a pool {@code home} is in: a realm found by discovery is not. */
+    private boolean serves(ProxyConfig.Home home, UnsafeBuffer name, int offset, int length) {
+        ProxyConfig.Realm realm = config.realmOf(name, offset, length);
+        if (realm == null || realm.pool() == null) {
+            return false;
+        }
+        ProxyConfig.Pool pool = config.pools().get(realm.pool());
+        return pool != null && pool.servers().contains(home.name());
+    }
+
     private void handle(byte[] data, InetSocketAddress from) throws IOException {
         increment(Counter.RECEIVED);
         ProxyConfig.Home home = config.homes().values().stream()
@@ -156,6 +174,19 @@ final class CoaRelay implements AutoCloseable {
                 forward.write(data, at, length);
             }
             at += length;
+        }
+        // A home server acts on its users only: those of a realm whose pool it is in. The same answer whether the
+        // session exists or not, and nothing is asked of the cluster or sent to a NAS for anyone else's.
+        int user = p.findAttribute(USER_NAME);
+        if (user < 0) {
+            increment(Counter.NO_USER);
+            answer(key, from, home, data, false, MISSING_ATTRIBUTE, proxyStates.toByteArray());
+            return;
+        }
+        if (!serves(home, buffer, user + 2, (data[user + 1] & 0xFF) - 2)) {
+            increment(Counter.NOT_ITS_USER);
+            answer(key, from, home, data, false, ADMINISTRATIVELY_PROHIBITED, proxyStates.toByteArray());
+            return;
         }
         CompletableFuture<DynamicAuthorization.Result> result;
         try {

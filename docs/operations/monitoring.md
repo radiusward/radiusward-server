@@ -105,7 +105,7 @@ Names carry the unit (`_bytes`, `_seconds`); counters end in `_total`. Members a
 | `radiusward_server_proxy_home_alive{home}` | gauge | 1 while a home server answers, 0 while it is marked dead |
 | `radiusward_server_inner_proxy_total{result}` | counter | inner-tunnel credentials checked by the home servers of their realms: `requests`, `accepted`, `rejected`, `no_answer` |
 | `radiusward_server_coa_requests_total{result}` | counter | CoA and Disconnect-Requests to NAS (RFC 5176): `sent`, `resent`, `ack`, `nak`, `timeout`, `unreachable`, `invalid_responses` |
-| `radiusward_server_coa_relay_total{result}` | counter | CoA and Disconnect-Requests from home servers, relayed: `received`, `unknown_sender`, `bad_authenticator`, `malformed`, `duplicate`, `ack`, `nak`, `no_session`, `no_answer` |
+| `radiusward_server_coa_relay_total{result}` | counter | CoA and Disconnect-Requests from home servers, relayed: `received`, `unknown_sender`, `bad_authenticator`, `malformed`, `duplicate`, `ack`, `nak`, `no_session`, `no_answer`, `no_user` (no User-Name: refused), `not_its_user` (a user of a realm that home server does not serve, or a local one: refused) |
 | `radiusward_server_simultaneous_use_disconnects_total{result}` | counter | oldest sessions disconnected for a new one (`coa.simultaneous.use = disconnect-oldest`): `acknowledged`, `failed` |
 | `radiusward_server_store_sweep_total{result}` | counter | store sweeps (ADR 0036): `sweeps`, `users` looked up again, `disconnected`, `changed`, `unavailable`, `failed` (a sweep ended early: the cluster did not answer, or it failed; the next one runs at the interval) |
 | `radiusward_server_auth_log_entries_total{result}` | counter | authentication log entries (ADR 0058): `written`, `dropped` (queue full), `failed` |

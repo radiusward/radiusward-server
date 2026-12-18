@@ -395,6 +395,46 @@ class ConfigDatabaseIT {
         }
     }
 
+    /**
+     * Two servers, each with its own connection, rotate one secret: the second finds the first's overlap in the
+     * statement that would replace it, so the row never loses the secret devices still use.
+     */
+    @Test
+    void theOverlapIsCheckedByTheStatementThatRotates() throws Exception {
+        ConfigJdbc one = store();
+        ConfigJdbc two = store();
+        try {
+            byte[] original = {1, 1, 1};
+            one.create("harbour", Map.of("accounting.port", "0"), "test", original);
+            java.time.Instant now = java.time.Instant.now();
+            java.time.Instant until = now.plusSeconds(3600);
+
+            assertThat(one.rotate("harbour", new byte[] {2, 2, 2}, until, now)).isEqualTo(ConfigStore.Rotation.ROTATED);
+            assertThat(two.rotate("harbour", new byte[] {3, 3, 3}, until, now))
+                    .as("the other server, which also saw no overlap a moment ago")
+                    .isEqualTo(ConfigStore.Rotation.OVERLAP);
+            try (Connection c = connect();
+                    java.sql.ResultSet r = c.createStatement()
+                            .executeQuery("SELECT secret, previous FROM radiusward_config.virtual_server_secret")) {
+                assertThat(r.next()).isTrue();
+                assertThat(r.getBytes(1)).containsExactly(2, 2, 2);
+                assertThat(r.getBytes(2)).as("still accepted").containsExactly(1, 1, 1);
+            }
+            assertThat(two.rotate("harbour", new byte[] {3, 3, 3}, until.plusSeconds(3600), until))
+                    .as("once the overlap has ended")
+                    .isEqualTo(ConfigStore.Rotation.ROTATED);
+            assertThat(two.rotate("nowhere", new byte[] {4}, until, now)).isEqualTo(ConfigStore.Rotation.NO_SECRET);
+        } finally {
+            one.close();
+            two.close();
+        }
+    }
+
+    private static ConfigJdbc store() {
+        return new ConfigJdbc(
+                postgres.url(), postgres.user(), postgres.password(), io.radiusward.export.SqlMigrations.Manage.AUTO);
+    }
+
     private static java.net.http.HttpResponse<String> get(java.net.http.HttpClient client, String url)
             throws Exception {
         return send(client, "GET", url, null, null);

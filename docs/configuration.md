@@ -346,7 +346,8 @@ A refused write answers `422` with `[{"field": "auth.port", "message": "..."}]`.
 effect at a restart: set them in the file). `GET` hides a setting that names a secret (`password`, `secret`,
 `token`, `key`) unless it is an `${env:...}` reference, and shows a stored row this server has not applied, with
 `"applied": false` and why. `DELETE` of a virtual server the file's NAS entries still name is `409`, as is a second
-rotation while the previous secret is still accepted (end the overlap first). The API answers on a thread of its
+rotation while the previous secret is still accepted (end the overlap first), on whichever server it is asked: the
+database checks it with the change, so of two servers rotating at once one is refused. The API answers on a thread of its
 own, so a slow database never holds up `/health` or `/ready`; a database failure is said without its host or user,
 which go to the log. Port state is `stale` by the database's clock; rows of a server gone for a day are removed.
 What only a restart changes (a RadSec port, authentication settings of its own for one that runs without) is refused before it is stored. A write that is
@@ -645,7 +646,7 @@ Users of some realms are authenticated by other RADIUS servers ([ADR 0037](adr/0
 | `proxy.status.interval` | `10s` | Status-Server probes to every home server; an answer brings a dead one back |
 | `proxy.pending` | `1024` | proxied requests in flight |
 | `proxy.require.message-authenticator` | `true` | ignore answers without a valid Message-Authenticator (BlastRADIUS) |
-| `home.<id>.coa` | `false` | this (UDP) home server may send CoA and Disconnect-Requests for its users; they are relayed to the NAS of the user's session (needs `coa.enabled`; [ADR 0043](adr/0043-coa-relay.md)) |
+| `home.<id>.coa` | `false` | this (UDP) home server may send CoA and Disconnect-Requests for its users: those whose User-Name is of a realm proxied to a pool it is in. They are relayed to the NAS of the user's session (needs `coa.enabled`; [ADR 0043](adr/0043-coa-relay.md)); a request without a User-Name (Error-Cause 402) or for anyone else (501) is refused |
 | `proxy.coa.port` | `3799` | where CoA from such home servers is received (on `server.listen.host`) |
 | `proxy.inner` | `false` | end PEAP, TTLS and TEAP here and send only the inner credential of a proxied realm's user to its UDP, TCP or RadSec home servers (PAP, CHAP, MS-CHAPv2); their reply attributes become ours ([ADR 0044](adr/0044-inner-tunnel-proxying.md)) |
 

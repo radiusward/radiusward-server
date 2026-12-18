@@ -283,6 +283,57 @@ class DtlsIT {
         assertThat(agent().getDtls(RadsecAgent.Counter.RESTARTED)).isEqualTo(1);
     }
 
+    /**
+     * RFC 6347 §4.2.8: a ClientHello with a NAS's address and port as its source proves nothing about who sent it.
+     * The association stays and answers until a handshake from there has finished.
+     */
+    @Test
+    void aClientHelloWithANasAddressDoesNotEndItsAssociation() throws Exception {
+        int port = start(Map.of("radsec.handshake.timeout", "1s"));
+        try (DtlsClient client = connect(port, "nas-1")) {
+            byte[] first = AuthAgentTest.accessRequest(1, "arctangent", true, false, DTLS);
+            client.send(first);
+            AuthAgentTest.assertSignedReplyTo(client.receive(), first, RadiusCode.ACCESS_ACCEPT, DTLS);
+
+            for (int i = 0; i < 3; i++) { // from its own socket: the same address and port, as a spoofed one has
+                client.sendRaw(clientHello());
+            }
+            Await.until(
+                    Duration.ofSeconds(5),
+                    "a handshake started beside the association",
+                    () -> agent().getDtls(RadsecAgent.Counter.CONNECTIONS_ACCEPTED) == 2);
+            for (int id = 2; id < 5; id++) {
+                byte[] next = AuthAgentTest.accessRequest(id, "arctangent", true, false, DTLS);
+                client.send(next);
+                AuthAgentTest.assertSignedReplyTo(client.receive(), next, RadiusCode.ACCESS_ACCEPT, DTLS);
+            }
+            assertThat(agent().getDtls(RadsecAgent.Counter.RESTARTED)).isZero();
+            assertThat(agent().getDtls(RadsecAgent.Counter.CONNECTIONS_ACCEPTED))
+                    .as("one handshake beside it, however many ClientHellos")
+                    .isEqualTo(2);
+
+            Await.until(
+                    Duration.ofSeconds(10),
+                    "the handshake nobody finished timed out",
+                    () -> agent().openAssociations() == 1);
+            byte[] last = AuthAgentTest.accessRequest(9, "arctangent", true, false, DTLS);
+            client.send(last);
+            AuthAgentTest.assertSignedReplyTo(client.receive(), last, RadiusCode.ACCESS_ACCEPT, DTLS);
+            assertThat(agent().getDtls(RadsecAgent.Counter.RESTARTED)).isZero();
+        }
+    }
+
+    /** A DTLS ClientHello as a NAS starting a handshake sends it. */
+    private byte[] clientHello() throws Exception {
+        javax.net.ssl.SSLEngine e =
+                TestPki.clientContext(pki.client("nas-1"), pki.ca, "DTLS").createSSLEngine();
+        e.setUseClientMode(true);
+        e.beginHandshake();
+        java.nio.ByteBuffer out = java.nio.ByteBuffer.allocate(1 << 16);
+        e.wrap(java.nio.ByteBuffer.allocate(0), out);
+        return java.util.Arrays.copyOf(out.array(), out.position());
+    }
+
     @Test
     void datagramsOutsideDtlsAndMalformedPacketsAreDiscarded() throws Exception {
         int port = start(Map.of());

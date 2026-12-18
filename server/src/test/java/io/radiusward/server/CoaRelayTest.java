@@ -45,6 +45,9 @@ class CoaRelayTest {
     private DatagramChannel nas;
     private DatagramChannel home;
     private CoaRelay relay;
+    private final ClusterQueries queries = new ClusterQueries();
+    private static final int USER_NAME = 1;
+    private static final String USER = "erin@partner.example";
 
     @AfterEach
     void close() throws Exception {
@@ -78,7 +81,7 @@ class CoaRelayTest {
         CoaService coa = new CoaService(
                 coaConfig,
                 NasRegistry.of(List.of(router)),
-                new ClusterQueries(),
+                queries,
                 sender,
                 HandlerFixture.DICTIONARY,
                 new RadsecLink(new NasClient[0]),
@@ -92,6 +95,12 @@ class CoaRelayTest {
                 "pool.p.servers", "h",
                 "realm.partner.name", "partner.example",
                 "realm.partner.pool", "p"));
+        settings.putAll(Map.of( // another home server and its realm
+                "home.o.address", "127.0.0.7:1812",
+                "home.o.secret", "other-secret",
+                "pool.q.servers", "o",
+                "realm.other.name", "other.example",
+                "realm.other.pool", "q"));
         relay = new CoaRelay(ProxyConfig.from(Config.of(settings)), coa, "127.0.0.1");
         relay.start();
     }
@@ -102,13 +111,22 @@ class CoaRelayTest {
     }
 
     /**
-     * A CoA-Request from the home server for the NAS at 127.0.0.1, with a Proxy-State and its Message-Authenticator. No
-     * User-Name: that would ask the cluster for the user's session first ({@link CoaService#relay}), tested there.
+     * A CoA-Request from the home server for one of its realm's users and the NAS at 127.0.0.1, with a Proxy-State and
+     * its Message-Authenticator. The cluster, asked for the user's sessions, knows none ({@link #noSessions}): the
+     * NAS entry of the NAS-IP-Address is taken.
      */
     private byte[] request(int identifier, byte[] secret) {
-        return PacketBuilder.request(DynamicAuthorization.COA_REQUEST, identifier)
-                .secret(secret)
-                .attribute(CALLING_STATION_ID, "00-11-22-33-44-55")
+        return request(identifier, secret, USER);
+    }
+
+    /** @param user the User-Name; {@code null}: none */
+    private byte[] request(int identifier, byte[] secret, String user) {
+        PacketBuilder b = PacketBuilder.request(DynamicAuthorization.COA_REQUEST, identifier)
+                .secret(secret);
+        if (user != null) {
+            b.attribute(USER_NAME, user);
+        }
+        return b.attribute(CALLING_STATION_ID, "00-11-22-33-44-55")
                 .ipv4(NAS_IP_ADDRESS, "127.0.0.1")
                 .attribute(PROXY_STATE, new byte[] {9, 9})
                 .messageAuthenticator()
@@ -126,6 +144,7 @@ class CoaRelayTest {
     private byte[] answer(int code, List<byte[]> atNas) throws Exception {
         ByteBuffer in = ByteBuffer.allocate(4096);
         for (int i = 0; i < 500; i++) {
+            noSessions();
             sender.doWork();
             in.clear();
             InetSocketAddress from = (InetSocketAddress) nas.receive(in);
@@ -147,6 +166,19 @@ class CoaRelayTest {
             Thread.sleep(2);
         }
         return null;
+    }
+
+    /** The cluster's side of the session queries: every user asked for has no session. */
+    private void noSessions() {
+        queries.requests().read((type, buffer, offset, length) -> {
+            long correlation = buffer.getLong(offset + io.radiusward.protocol.MessageHeaderEncoder.ENCODED_LENGTH);
+            UnsafeBuffer report = new UnsafeBuffer(new byte[64]);
+            io.radiusward.protocol.UserSessionsReportEncoder e = new io.radiusward.protocol.UserSessionsReportEncoder()
+                    .wrapAndApplyHeader(report, 0, new io.radiusward.protocol.MessageHeaderEncoder())
+                    .correlationId(correlation);
+            e.sessionsCount(0);
+            queries.deliver(report, 0, io.radiusward.protocol.MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
+        });
     }
 
     private RadiusPacket verified(byte[] answer, byte[] request) {
@@ -218,6 +250,7 @@ class CoaRelayTest {
         start("127.0.0.1");
         byte[] request = PacketBuilder.request(DynamicAuthorization.DISCONNECT_REQUEST, 7)
                 .secret(HOME_SECRET)
+                .attribute(USER_NAME, USER)
                 .ipv4(NAS_IP_ADDRESS, "10.9.9.9")
                 .build();
         send(request);
@@ -238,6 +271,47 @@ class CoaRelayTest {
         assertThat(attribute(p, ERROR_CAUSE)).containsExactly(0, 0, 1, (byte) 250); // 506
         assertThat(atNas).as("sent, then once more").hasSize(2);
         assertThat(relay.get(CoaRelay.Counter.NO_ANSWER)).isEqualTo(1);
+    }
+
+    /**
+     * A home server acts on the users of its realms only: not on a local user, not on another realm's, and not on
+     * whoever is behind a NAS it names without a user. Nothing reaches the NAS, and the cluster is not asked.
+     */
+    @Test
+    void aHomeServerReachesOnlyTheUsersOfItsRealms() throws Exception {
+        start("127.0.0.1");
+        List<byte[]> atNas = new ArrayList<>();
+
+        byte[] local = request(20, HOME_SECRET, "nemo"); // decided here, not by any home server
+        send(local);
+        RadiusPacket p = verified(answer(DynamicAuthorization.COA_ACK, atNas), local);
+        assertThat(p.code()).isEqualTo(DynamicAuthorization.COA_NAK);
+        assertThat(attribute(p, ERROR_CAUSE)).containsExactly(0, 0, 1, (byte) 245); // 501
+
+        byte[] others = request(21, HOME_SECRET, "zoe@other.example"); // the realm of home server o
+        send(others);
+        p = verified(answer(DynamicAuthorization.COA_ACK, atNas), others);
+        assertThat(p.code()).isEqualTo(DynamicAuthorization.COA_NAK);
+        assertThat(attribute(p, ERROR_CAUSE)).containsExactly(0, 0, 1, (byte) 245);
+        assertThat(attribute(p, PROXY_STATE))
+                .as("its Proxy-State, as in every answer")
+                .containsExactly(9, 9);
+
+        byte[] nobody = request(22, HOME_SECRET, null); // a NAS named, no user
+        send(nobody);
+        p = verified(answer(DynamicAuthorization.COA_ACK, atNas), nobody);
+        assertThat(p.code()).isEqualTo(DynamicAuthorization.COA_NAK);
+        assertThat(attribute(p, ERROR_CAUSE)).containsExactly(0, 0, 1, (byte) 146); // 402
+
+        assertThat(atNas).as("nothing was sent to the NAS").isEmpty();
+        assertThat(relay.get(CoaRelay.Counter.NOT_ITS_USER)).isEqualTo(2);
+        assertThat(relay.get(CoaRelay.Counter.NO_USER)).isEqualTo(1);
+
+        byte[] own = request(23, HOME_SECRET, "ERIN@Partner.Example"); // its realm, in any case
+        send(own);
+        assertThat(verified(answer(DynamicAuthorization.COA_ACK, atNas), own).code())
+                .isEqualTo(DynamicAuthorization.COA_ACK);
+        assertThat(atNas).hasSize(1);
     }
 
     @Test
