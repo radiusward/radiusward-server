@@ -435,6 +435,7 @@ abstract class TlsTunnel implements EapMethod {
                     if (result.getStatus() == SSLEngineResult.Status.BUFFER_UNDERFLOW) {
                         throw new SSLException("incomplete TLS record from the peer");
                     }
+                    closed(result);
                     app.flip();
                     application.write(app.array(), 0, app.limit());
                 }
@@ -447,6 +448,7 @@ abstract class TlsTunnel implements EapMethod {
                     if (result.getStatus() == SSLEngineResult.Status.BUFFER_UNDERFLOW) {
                         throw new SSLException("incomplete TLS record from the peer");
                     }
+                    closed(result);
                     app.flip();
                     application.write(app.array(), 0, app.limit());
                 }
@@ -454,6 +456,16 @@ abstract class TlsTunnel implements EapMethod {
             if (result.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.FINISHED && !finished) {
                 keys();
             }
+        }
+    }
+
+    /**
+     * The peer closed the tunnel (a close_notify): the conversation is over. A closed engine reads nothing more and
+     * reports no handshake step, so whatever followed the alert in the message would be offered to it forever.
+     */
+    private static void closed(SSLEngineResult result) throws SSLException {
+        if (result.getStatus() == SSLEngineResult.Status.CLOSED) {
+            throw new SSLException("the peer closed the TLS tunnel");
         }
     }
 

@@ -99,6 +99,20 @@ public final class EapTlsPeer {
                 && engine.getSession().isValid();
     }
 
+    /**
+     * Closes the tunnel from this side and returns the close_notify record to send: for tests of a server whose peer
+     * leaves in the middle of a conversation.
+     */
+    public byte[] closeNotify() throws SSLException {
+        engine.closeOutbound();
+        ByteBuffer net = ByteBuffer.allocate(engine.getSession().getPacketBufferSize());
+        engine.wrap(ByteBuffer.allocate(0), net);
+        net.flip();
+        byte[] record = new byte[net.remaining()];
+        net.get(record);
+        return record;
+    }
+
     /** The type data answering the server's request type data. */
     public byte[] answer(byte[] request) throws SSLException {
         int flags = request.length == 0 ? 0 : request[0] & 0xFF;
@@ -191,13 +205,22 @@ public final class EapTlsPeer {
                     if (r.getStatus() == SSLEngineResult.Status.BUFFER_UNDERFLOW) {
                         throw new SSLException("incomplete TLS record from the server");
                     }
+                    if (r.getStatus() == SSLEngineResult.Status.CLOSED) {
+                        throw new SSLException("the server closed the TLS tunnel");
+                    }
                     app.flip();
                     application.write(app.array(), 0, app.limit());
                 }
                 default -> {
                     while (in.hasRemaining()) { // after the handshake: tickets, the commitment, tunnel data
                         app.clear();
-                        engine.unwrap(in, app);
+                        SSLEngineResult r = engine.unwrap(in, app);
+                        if (r.getStatus() == SSLEngineResult.Status.BUFFER_UNDERFLOW) {
+                            throw new SSLException("incomplete TLS record from the server");
+                        }
+                        if (r.getStatus() == SSLEngineResult.Status.CLOSED) {
+                            throw new SSLException("the server closed the TLS tunnel"); // it reads nothing more
+                        }
                         app.flip();
                         application.write(app.array(), 0, app.limit());
                     }
