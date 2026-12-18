@@ -95,91 +95,218 @@ final class ServerAssembly {
             VirtualServers virtualServers,
             java.util.function.BiFunction<Dictionary, VirtualServers.VirtualServer, AccessHandler> ownHandlers,
             ProxyConfig[] ownProxies) {
-        DictionaryLoader.Builder dictionaries = DictionaryLoader.builder().addBundledFreeRadius(ParseMode.LENIENT);
-        if (config.dictionaryDir() != null) {
-            dictionaries.addDirectory(config.dictionaryDir(), ParseMode.LENIENT);
-        }
-        Dictionary dictionary = dictionaries.load();
-        dictionary.warnings().forEach(w -> LOG.warn("dictionary: {}", w));
-        AccessHandler handler = auth.enabled() ? handlerFactory.apply(dictionary) : null;
-        if (handler instanceof AutoCloseable c) {
-            started.add(c); // identity stores: connections, files
-        }
-        if (auth.enabled() && handler == null) {
-            throw new IllegalArgumentException("authentication enabled without an access handler");
-        }
-        // ADR 0074, V2a: a virtual server with auth settings of its own decides with a handler of its own
-        // (always, with authentication: a reload may add a virtual server with settings of its own, V5a)
-        VirtualServerHandlers byVirtualServer = null;
-        if (auth.enabled()) {
-            AccessHandler[] handlers = new AccessHandler[virtualServers.size()];
-            handlers[0] = handler;
-            for (int i = 1; i < handlers.length; i++) {
-                VirtualServers.VirtualServer v = virtualServers.get(i);
-                AccessHandler own = ownHandlers == null || v == null ? null : ownHandlers.apply(dictionary, v);
-                if (own != null && own != handler && own instanceof AutoCloseable c) {
-                    started.add(c); // a virtual server's own stores
-                }
-                handlers[i] = own != null ? own : handler;
-            }
-            byVirtualServer = new VirtualServerHandlers(handlers);
+        return new Start(
+                        started,
+                        config,
+                        registry,
+                        auth,
+                        handlerFactory,
+                        radsec,
+                        coa,
+                        proxy,
+                        tacacs,
+                        virtualServers,
+                        ownHandlers,
+                        ownProxies)
+                .run();
+    }
+
+    /**
+     * One start: what the configuration gives, and the parts as they are made, each step in a method of its own. The
+     * steps run in the order of {@link #run}; a later one uses what the earlier ones left in the fields.
+     */
+    private static final class Start {
+        private final Rollback started;
+        private final ServerConfig config;
+        private final NasRegistry registry;
+        private final AuthConfig auth;
+        private final java.util.function.Function<Dictionary, AccessHandler> handlerFactory;
+        private final RadsecConfig radsec;
+        private final CoaConfig coa;
+        private final ProxyConfig proxy;
+        private final TacacsConfig tacacs;
+        private final VirtualServers virtualServers;
+        private final java.util.function.BiFunction<Dictionary, VirtualServers.VirtualServer, AccessHandler>
+                ownHandlers;
+        private final ProxyConfig[] ownProxies;
+
+        private Dictionary dictionary;
+        private AccessHandler handler;
+        private VirtualServerHandlers byVirtualServer;
+        private MediaDriver driver;
+        private final java.util.concurrent.atomic.AtomicReference<CoaService> coaHolder =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        private final ServerStats stats = new ServerStats();
+        private final OneToOneRingBuffer toCluster = ring();
+        private final OneToOneRingBuffer fromCluster = ring();
+        private RadsecLink link;
+        private UdpAgent udp;
+        private final VirtualServerStats virtualServerStats =
+                new VirtualServerStats(VirtualServers.MAX); // grows with reloads
+        private VirtualServerDirectory directory;
+        private ClusterReservations reservations;
+        private ClusterClientAgent client;
+        private final AuthStats authStats = new AuthStats();
+        private AuthAgent authAgent;
+        private final java.util.List<AgentRunner> runnerList = new java.util.ArrayList<>();
+        private final java.util.List<org.agrona.concurrent.Agent> socketAgents = new java.util.ArrayList<>();
+        private final java.util.List<AccessWorker> workers = new java.util.ArrayList<>();
+        private RadsecAgent radsecAgent;
+        private TacacsAgent tacacsAgent;
+        private ClusterQueries queries;
+        private DynamicAuthorization dynamic;
+        private CoaService coaService;
+        private StoreSweep sweep;
+        private CoaApi coaApi;
+        private ApiTokens coaTokens;
+        private CoaRelay coaRelay;
+
+        Start(
+                Rollback started,
+                ServerConfig config,
+                NasRegistry registry,
+                AuthConfig auth,
+                java.util.function.Function<Dictionary, AccessHandler> handlerFactory,
+                RadsecConfig radsec,
+                CoaConfig coa,
+                ProxyConfig proxy,
+                TacacsConfig tacacs,
+                VirtualServers virtualServers,
+                java.util.function.BiFunction<Dictionary, VirtualServers.VirtualServer, AccessHandler> ownHandlers,
+                ProxyConfig[] ownProxies) {
+            this.started = started;
+            this.config = config;
+            this.registry = registry;
+            this.auth = auth;
+            this.handlerFactory = handlerFactory;
+            this.radsec = radsec;
+            this.coa = coa;
+            this.proxy = proxy;
+            this.tacacs = tacacs;
+            this.virtualServers = virtualServers;
+            this.ownHandlers = ownHandlers;
+            this.ownProxies = ownProxies;
         }
 
-        MediaDriver driver = started.add(MediaDriver.launchEmbedded(new MediaDriver.Context()
-                .aeronDirectoryName(config.aeronDir())
-                .threadingMode(ThreadingMode.SHARED)
-                .publicationTermBufferLength(config.profile().termLength())
-                .ipcTermBufferLength(config.profile().ipcTermLength())
-                .dirDeleteOnStart(true)
-                .dirDeleteOnShutdown(true)));
-        java.util.concurrent.atomic.AtomicReference<CoaService> coaHolder =
-                new java.util.concurrent.atomic.AtomicReference<>();
-        ServerStats stats = new ServerStats();
-        OneToOneRingBuffer toCluster = ring();
-        OneToOneRingBuffer fromCluster = ring();
-        RadsecLink link = radsec.enabled() // the stream entries by index, which a reload replaces (S4)
-                ? new RadsecLink(StreamClients.of(
+        RadiusServer run() {
+            dictionaryAndHandlers();
+            accounting();
+            clusterClient();
+            if (auth.enabled()) {
+                authentication();
+            }
+            if (link != null) {
+                radsecAgent = new RadsecAgent(
+                        radsec,
                         registry,
-                        radsec.clients(),
-                        radsec.dtls().clients(),
-                        radsec.plain().clients(),
-                        StreamClients.NONE))
-                : null;
-        UdpAgent udp = new UdpAgent(
-                config,
-                registry,
-                VendorFormats.from(dictionary),
-                toCluster,
-                fromCluster,
-                stats,
-                System::nanoTime,
-                link);
-        VirtualServerStats virtualServerStats = new VirtualServerStats(VirtualServers.MAX); // grows with reloads
-        // who each virtual server is, for the agent, the workers and CoA alike: one table, one write per reload
-        VirtualServerDirectory directory = new VirtualServerDirectory(virtualServers);
-        if (byVirtualServer != null) {
-            byVirtualServer.directory(directory); // names its own stores' metrics
+                        link,
+                        auth.enabled(),
+                        System::nanoTime,
+                        virtualServers); // their RadSec, TCP and DTLS listeners and pools (V5b, V5c)
+                socketAgents.add(radsecAgent);
+            }
+            if (tacacs.enabled()) {
+                tacacs();
+            }
+            if (coa.enabled()) {
+                queries = new ClusterQueries();
+                client.queries(queries);
+                dynamic = new DynamicAuthorization(coa, config.listenHost(), link);
+                socketAgents.add(dynamic);
+            }
+            threads();
+            if (dynamic != null) {
+                dynamicAuthorization();
+            }
+            return server();
         }
-        udp.virtualServers(virtualServers, virtualServerStats, directory);
-        AeronCluster.Context clusterContext = new AeronCluster.Context()
-                .aeronDirectoryName(driver.aeronDirectoryName())
-                .ingressChannel("aeron:udp?" + config.profile().termLengthParam())
-                .ingressEndpoints(ClusterPorts.ingressEndpoints(config.clusterMembers(), config.clusterBasePort()))
-                .egressChannel("aeron:udp?endpoint=" + config.egressHost() + ":0")
-                .messageTimeoutNs(Duration.ofSeconds(5).toNanos())
-                .errorHandler(t -> LOG.warn("cluster client: {}", t.getMessage()));
-        ClusterReservations reservations = auth.enabled()
-                ? new ClusterReservations(
-                        auth.workers(), config.serverId(), auth.reservationTimeout(), auth.reservationTtl())
-                : null;
-        ClusterClientAgent client = new ClusterClientAgent(
-                clusterContext, toCluster, fromCluster, stats, reservations, config.answerTimeout());
-        AuthStats authStats = new AuthStats();
-        AuthAgent authAgent = null;
-        java.util.List<AgentRunner> runnerList = new java.util.ArrayList<>();
-        java.util.List<org.agrona.concurrent.Agent> socketAgents = new java.util.ArrayList<>(java.util.List.of(udp));
-        java.util.List<AccessWorker> workers = new java.util.ArrayList<>();
-        if (auth.enabled()) {
+
+        /** The dictionary, default's access handler and each virtual server's own (ADR 0074, V2a). */
+        private void dictionaryAndHandlers() {
+            DictionaryLoader.Builder dictionaries = DictionaryLoader.builder().addBundledFreeRadius(ParseMode.LENIENT);
+            if (config.dictionaryDir() != null) {
+                dictionaries.addDirectory(config.dictionaryDir(), ParseMode.LENIENT);
+            }
+            dictionary = dictionaries.load();
+            dictionary.warnings().forEach(w -> LOG.warn("dictionary: {}", w));
+            handler = auth.enabled() ? handlerFactory.apply(dictionary) : null;
+            if (handler instanceof AutoCloseable c) {
+                started.add(c); // identity stores: connections, files
+            }
+            if (auth.enabled() && handler == null) {
+                throw new IllegalArgumentException("authentication enabled without an access handler");
+            }
+            // ADR 0074, V2a: a virtual server with auth settings of its own decides with a handler of its own
+            // (always, with authentication: a reload may add a virtual server with settings of its own, V5a)
+            if (auth.enabled()) {
+                AccessHandler[] handlers = new AccessHandler[virtualServers.size()];
+                handlers[0] = handler;
+                for (int i = 1; i < handlers.length; i++) {
+                    VirtualServers.VirtualServer v = virtualServers.get(i);
+                    AccessHandler own = ownHandlers == null || v == null ? null : ownHandlers.apply(dictionary, v);
+                    if (own != null && own != handler && own instanceof AutoCloseable c) {
+                        started.add(c); // a virtual server's own stores
+                    }
+                    handlers[i] = own != null ? own : handler;
+                }
+                byVirtualServer = new VirtualServerHandlers(handlers);
+            }
+        }
+
+        /** The media driver, the stream entries and the accounting agent with its virtual servers. */
+        private void accounting() {
+            driver = started.add(MediaDriver.launchEmbedded(new MediaDriver.Context()
+                    .aeronDirectoryName(config.aeronDir())
+                    .threadingMode(ThreadingMode.SHARED)
+                    .publicationTermBufferLength(config.profile().termLength())
+                    .ipcTermBufferLength(config.profile().ipcTermLength())
+                    .dirDeleteOnStart(true)
+                    .dirDeleteOnShutdown(true)));
+            link = radsec.enabled() // the stream entries by index, which a reload replaces (S4)
+                    ? new RadsecLink(StreamClients.of(
+                            registry,
+                            radsec.clients(),
+                            radsec.dtls().clients(),
+                            radsec.plain().clients(),
+                            StreamClients.NONE))
+                    : null;
+            udp = new UdpAgent(
+                    config,
+                    registry,
+                    VendorFormats.from(dictionary),
+                    toCluster,
+                    fromCluster,
+                    stats,
+                    System::nanoTime,
+                    link);
+            socketAgents.add(udp);
+            // who each virtual server is, for the agent, the workers and CoA alike: one table, one write per reload
+            directory = new VirtualServerDirectory(virtualServers);
+            if (byVirtualServer != null) {
+                byVirtualServer.directory(directory); // names its own stores' metrics
+            }
+            udp.virtualServers(virtualServers, virtualServerStats, directory);
+        }
+
+        /** The cluster client, with the reservations of simultaneous use when there is authentication. */
+        private void clusterClient() {
+            AeronCluster.Context clusterContext = new AeronCluster.Context()
+                    .aeronDirectoryName(driver.aeronDirectoryName())
+                    .ingressChannel("aeron:udp?" + config.profile().termLengthParam())
+                    .ingressEndpoints(ClusterPorts.ingressEndpoints(config.clusterMembers(), config.clusterBasePort()))
+                    .egressChannel("aeron:udp?endpoint=" + config.egressHost() + ":0")
+                    .messageTimeoutNs(Duration.ofSeconds(5).toNanos())
+                    .errorHandler(t -> LOG.warn("cluster client: {}", t.getMessage()));
+            reservations = auth.enabled()
+                    ? new ClusterReservations(
+                            auth.workers(), config.serverId(), auth.reservationTimeout(), auth.reservationTtl())
+                    : null;
+            client = new ClusterClientAgent(
+                    clusterContext, toCluster, fromCluster, stats, reservations, config.answerTimeout());
+        }
+
+        /** The authentication agent, the proxies (default's and the virtual servers' own) and the workers. */
+        private void authentication() {
             AccessSlots slots = new AccessSlots(auth.pending());
             authAgent = new AuthAgent(config, auth, registry, slots, authStats, System::nanoTime, link);
             authAgent.virtualServers(virtualServers, virtualServerStats);
@@ -230,19 +357,9 @@ final class ServerAssembly {
                         worker));
             }
         }
-        RadsecAgent radsecAgent = null;
-        if (link != null) {
-            radsecAgent = new RadsecAgent(
-                    radsec,
-                    registry,
-                    link,
-                    auth.enabled(),
-                    System::nanoTime,
-                    virtualServers); // their RadSec, TCP and DTLS listeners and pools (V5b, V5c)
-            socketAgents.add(radsecAgent);
-        }
-        TacacsAgent tacacsAgent = null;
-        if (tacacs.enabled()) {
+
+        /** The TACACS+ agent: its logins through the access workers, its authorization workers, its accounting. */
+        private void tacacs() {
             TacacsLink tacacsLink = null;
             // the devices by index, published by the agent and read by the authorization workers (S4b)
             java.util.concurrent.atomic.AtomicReference<TacacsDevices> tacacsDevices =
@@ -289,39 +406,32 @@ final class ServerAssembly {
                     tacacsDevices);
             socketAgents.add(tacacsAgent);
         }
-        ClusterQueries queries = null;
-        DynamicAuthorization dynamic = null;
-        if (coa.enabled()) {
-            queries = new ClusterQueries();
-            client.queries(queries);
-            dynamic = new DynamicAuthorization(coa, config.listenHost(), link);
-            socketAgents.add(dynamic);
-        }
-        if (config.dedicatedThreads()) {
-            for (org.agrona.concurrent.Agent agent : socketAgents) {
+
+        /** The agents' threads: one each, or one for all the socket agents and the cluster client together. */
+        private void threads() {
+            if (config.dedicatedThreads()) {
+                for (org.agrona.concurrent.Agent agent : socketAgents) {
+                    runnerList.add(new AgentRunner(
+                            Profile.idleStrategy(config.idleStrategy()), ServerAssembly::error, null, agent));
+                }
                 runnerList.add(new AgentRunner(
-                        Profile.idleStrategy(config.idleStrategy()), ServerAssembly::error, null, agent));
+                        Profile.idleStrategy(config.idleStrategy()), ServerAssembly::error, null, client));
+            } else {
+                socketAgents.add(client);
+                runnerList.add(new AgentRunner(
+                        Profile.idleStrategy(config.idleStrategy()),
+                        ServerAssembly::error,
+                        null,
+                        new CompositeAgent(socketAgents)));
             }
-            runnerList.add(
-                    new AgentRunner(Profile.idleStrategy(config.idleStrategy()), ServerAssembly::error, null, client));
-        } else {
-            socketAgents.add(client);
-            runnerList.add(new AgentRunner(
-                    Profile.idleStrategy(config.idleStrategy()),
-                    ServerAssembly::error,
-                    null,
-                    new CompositeAgent(socketAgents)));
+            for (AgentRunner runner : runnerList) {
+                AgentRunner.startOnThread(runner);
+                started.add(runner); // the agent's thread, its sockets, or a worker
+            }
         }
-        for (AgentRunner runner : runnerList) {
-            AgentRunner.startOnThread(runner);
-            started.add(runner); // the agent's thread, its sockets, or a worker
-        }
-        CoaService coaService = null;
-        StoreSweep sweep = null;
-        CoaApi coaApi = null;
-        ApiTokens coaTokens = null;
-        CoaRelay coaRelay = null;
-        if (dynamic != null) {
+
+        /** CoA and Disconnect: the service, the sweep of the stores, the API and the relay from home servers. */
+        private void dynamicAuthorization() {
             coaService = new CoaService(coa, registry, queries, dynamic, dictionary, link, radsecAgent);
             coaService.directory(directory); // CoA by user names its virtual server (V3)
             if (authAgent != null) { // a relayed CoA's users: of every virtual server on default's realms
@@ -333,10 +443,11 @@ final class ServerAssembly {
                 sweep = new StoreSweep(coa.sweep(), coaService, stores);
                 VirtualServerHandlers byVs = byVirtualServer;
                 CoaService names = coaService;
+                AccessHandler defaults = handler;
                 sweep.sweptVirtualServer(
                         nas -> { // default's stores decide only these sessions' users
                             int index = registry.virtualServerOf(nas);
-                            boolean own = byVs != null && byVs.forVirtualServer(index) != handler;
+                            boolean own = byVs != null && byVs.forVirtualServer(index) != defaults;
                             return own ? null : names.virtualServerOf(nas);
                         });
                 sweep.start();
@@ -358,42 +469,46 @@ final class ServerAssembly {
                 }
             }
         }
-        RadiusServer radiusServer = new RadiusServer(new RadiusServer.Parts(
-                config,
-                stats,
-                driver,
-                udp,
-                authAgent,
-                authStats,
-                handler,
-                runnerList,
-                reservations,
-                radsecAgent,
-                workers,
-                registry,
-                dictionary,
-                registry.dynamic(),
-                dynamic,
-                coaService,
-                sweep,
-                coaApi,
-                coaRelay,
-                tacacsAgent,
-                virtualServers,
-                virtualServerStats,
-                byVirtualServer,
-                ownHandlers,
-                directory));
-        if (coaTokens != null) {
-            coaTokens.validWhile(radiusServer::ofTheFile); // a removed virtual server's own token reaches nothing
+
+        /** The server made of the parts, once they all run. */
+        private RadiusServer server() {
+            RadiusServer radiusServer = new RadiusServer(new RadiusServer.Parts(
+                    config,
+                    stats,
+                    driver,
+                    udp,
+                    authAgent,
+                    authStats,
+                    handler,
+                    runnerList,
+                    reservations,
+                    radsecAgent,
+                    workers,
+                    registry,
+                    dictionary,
+                    registry.dynamic(),
+                    dynamic,
+                    coaService,
+                    sweep,
+                    coaApi,
+                    coaRelay,
+                    tacacsAgent,
+                    virtualServers,
+                    virtualServerStats,
+                    byVirtualServer,
+                    ownHandlers,
+                    directory));
+            if (coaTokens != null) {
+                coaTokens.validWhile(radiusServer::ofTheFile); // a removed virtual server's own token reaches nothing
+            }
+            LOG.info(
+                    "RADIUS server {} started: {} NAS, cluster {}, {} threads",
+                    config.serverId(),
+                    registry.clients().size(),
+                    ClusterPorts.ingressEndpoints(config.clusterMembers(), config.clusterBasePort()),
+                    config.dedicatedThreads() ? "dedicated" : "shared");
+            return radiusServer;
         }
-        LOG.info(
-                "RADIUS server {} started: {} NAS, cluster {}, {} threads",
-                config.serverId(),
-                registry.clients().size(),
-                ClusterPorts.ingressEndpoints(config.clusterMembers(), config.clusterBasePort()),
-                config.dedicatedThreads() ? "dedicated" : "shared");
-        return radiusServer;
     }
 
     private static OneToOneRingBuffer ring() {

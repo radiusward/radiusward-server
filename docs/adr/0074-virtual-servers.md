@@ -223,7 +223,7 @@ The rest of that review, in a second change:
   stream entries and the TACACS+ devices), `PortPlan` (what a reload does to one port, UDP and stream alike; a
   failed `port = 0` is now retried in its place on UDP too rather than taking a new slot), `StreamAgentCore`
   (listeners and certificates of the RadSec and TACACS+ agents), `ReloadPart` (what each stream agent takes from a
-  reload, built at the check, put in use at the commit) and `RadiusServer.PortReport` (one port model for `/state`,
+  reload, built at the check, put in use at the commit) and `ServerPorts.PortReport` (one port model for `/state`,
   the API and closing a port).
 
 ## Consequences

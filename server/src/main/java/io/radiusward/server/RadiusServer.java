@@ -41,6 +41,9 @@ public final class RadiusServer implements AutoCloseable {
 
     private final RadsecAgent radsecAgent;
     private final TacacsAgent tacacsAgent;
+    /** The virtual servers' ports and pools across the agents. */
+    private final ServerPorts ports;
+
     private final DynamicAuthorization dynamicAuthorization;
     private final CoaService coaService;
     private final CoaApi coaApi;
@@ -103,6 +106,8 @@ public final class RadiusServer implements AutoCloseable {
         this.reservations = p.reservations();
         this.radsecAgent = p.radsecAgent();
         this.tacacsAgent = p.tacacsAgent();
+        this.ports = new ServerPorts(
+                p.udpAgent(), p.authAgent(), p.radsecAgent(), p.tacacsAgent(), p.stats(), p.authStats());
         this.workers = java.util.List.copyOf(p.workers());
         this.registry = p.registry();
         this.dictionary = p.dictionary();
@@ -346,7 +351,7 @@ public final class RadiusServer implements AutoCloseable {
     }
 
     /** Waits up to 5 s for an agent to bind its socket (agents start on their own threads). */
-    private static void awaitBound(java.util.function.BooleanSupplier bound) {
+    static void awaitBound(java.util.function.BooleanSupplier bound) {
         long deadline = System.nanoTime() + 5_000_000_000L;
         while (!bound.getAsBoolean() && System.nanoTime() < deadline) {
             java.util.concurrent.locks.LockSupport.parkNanos(1_000_000L); // at start only: never a busy spin
@@ -521,23 +526,9 @@ public final class RadiusServer implements AutoCloseable {
         return applied ? configReloads.get() : configReloadFailures.get();
     }
 
-    /**
-     * A virtual server's connection pool (ADR 0074): its slots, the connections open in it and those refused since start
-     * because it was full.
-     */
-    record Pool(int size, int open, long refused) {}
-
     /** Virtual server {@code v}'s pool {@code pool}; {@code null} when it has none (no such listener). */
-    Pool pool(VirtualServers.VirtualServer v, ConnectionPool pool) {
-        PeerSlots<?> slots = switch (pool) {
-            case STREAMS -> radsecAgent == null ? null : radsecAgent.connections();
-            case DTLS -> radsecAgent == null ? null : radsecAgent.associations();
-            case TACACS -> tacacsAgent == null ? null : tacacsAgent.connections();
-        };
-        if (v == null || slots == null || slots.size(v.index()) == 0) {
-            return null;
-        }
-        return new Pool(slots.size(v.index()), slots.open(v.index()), slots.refused(v.index()));
+    ServerPorts.Pool pool(VirtualServers.VirtualServer v, ConnectionPool pool) {
+        return ports.pool(v, pool);
     }
 
     private volatile ConfigDatabase configDatabase;
@@ -576,143 +567,33 @@ public final class RadiusServer implements AutoCloseable {
         this.retireGrace = grace;
     }
 
+    /** Closes {@code port} of virtual server {@code name} if it is one it moved away from; else says why not. */
+    public ServerPorts.PortClose closeDrainingPort(String name, int port) {
+        return ports.closeDraining(virtualServers.named(name), port);
+    }
+
     /**
      * Closes the port {@code port} virtual server {@code name} moved away from (V5a), wherever it drains: the UDP
      * sockets, and a stream listener with the connections it accepted (V5); {@code false} for an unknown virtual
      * server.
      */
-    /** What asking to close a port of a virtual server found. */
-    enum PortClose {
-        /** It drains: closed when the agents next work, with what it accepted. */
-        CLOSING,
-        NO_SUCH_VIRTUAL_SERVER,
-        /** {@code default}'s ports change with a restart. */
-        DEFAULT,
-        /** The virtual server listens there now: moving it away comes first. */
-        LISTENING,
-        /** Not a port of the virtual server. */
-        NO_SUCH_PORT
-    }
-
-    /** Closes {@code port} of virtual server {@code name} if it is one it moved away from; else says why not. */
-    public PortClose closeDrainingPort(String name, int port) {
-        VirtualServers.VirtualServer v = virtualServers.named(name);
-        if (v == null) {
-            return PortClose.NO_SUCH_VIRTUAL_SERVER;
-        }
-        if (v.index() == 0) {
-            return PortClose.DEFAULT;
-        }
-        boolean draining = false;
-        boolean listening = false;
-        for (PortReport p : portReports()) {
-            if (p.virtualServer() == v.index() && p.port() == port) {
-                draining |= p.state() == PortState.DRAINING;
-                listening |= p.state() == PortState.LISTENING;
-            }
-        }
-        if (draining) {
-            closePort(name, port);
-            return PortClose.CLOSING;
-        }
-        return listening ? PortClose.LISTENING : PortClose.NO_SUCH_PORT;
-    }
-
     public boolean closePort(String name, int port) {
-        VirtualServers.VirtualServer v = virtualServers.named(name);
-        if (v == null || v.index() == 0) {
-            return false;
-        }
-        udpAgent.closePort(v.index(), port);
-        if (authAgent != null) {
-            authAgent.closePort(v.index(), port);
-        }
-        if (radsecAgent != null) {
-            radsecAgent.closePort(v.index(), port);
-        }
-        if (tacacsAgent != null) {
-            tacacsAgent.closePort(v.index(), port);
-        }
-        return true;
+        return ports.close(virtualServers.named(name), port);
     }
 
     /** The RadSec, TCP, DTLS and TACACS+ listeners of the virtual servers and their states (V5). */
     java.util.List<Listeners.Port> streamPorts() {
-        java.util.List<Listeners.Port> all = new java.util.ArrayList<>();
-        if (radsecAgent != null) {
-            all.addAll(radsecAgent.ports());
-        }
-        if (tacacsAgent != null) {
-            all.addAll(tacacsAgent.ports());
-        }
-        return all;
+        return ports.streams();
     }
-
-    /** Every socket of the virtual servers and its state: accounting, then authentication. */
-    /** A port's state, UDP or stream alike. */
-    enum PortState {
-        LISTENING,
-        /** Moved away from: still answers until closed. */
-        DRAINING,
-        /** Could not be bound: tried again, the reason in {@code error}. */
-        FAILED
-    }
-
-    /**
-     * One port of a virtual server, UDP socket or stream listener, as {@code /state} and the API report it.
-     *
-     * @param port as bound, or as configured when it failed
-     * @param requests datagrams received on it (UDP only)
-     * @param connections its connections open (TCP-based only)
-     */
-    record PortReport(
-            int virtualServer,
-            PortKind kind,
-            String host,
-            int port,
-            PortState state,
-            String error,
-            long requests,
-            int connections) {}
 
     /** Every port of every virtual server: UDP accounting and authentication sockets, then the stream listeners. */
-    java.util.List<PortReport> portReports() {
-        java.util.List<PortReport> out = new java.util.ArrayList<>();
-        udp(out, PortKind.ACCOUNTING, udpAgent.ports());
-        if (authAgent != null) {
-            udp(out, PortKind.AUTH, authAgent.ports());
-        }
-        for (Listeners.Port p : streamPorts()) {
-            out.add(new PortReport(
-                    p.virtualServer(),
-                    p.kind(),
-                    p.host(),
-                    p.port(),
-                    PortState.valueOf(p.state().name()),
-                    p.error(),
-                    0,
-                    p.connections()));
-        }
-        return out;
+    java.util.List<ServerPorts.PortReport> portReports() {
+        return ports.reports();
     }
 
-    private static void udp(
-            java.util.List<PortReport> out, PortKind kind, java.util.List<VirtualServerSockets.Port> ports) {
-        for (VirtualServerSockets.Port p : ports) {
-            out.add(new PortReport(
-                    p.virtualServer(),
-                    kind,
-                    p.host(),
-                    p.port(),
-                    PortState.valueOf(p.state().name()),
-                    p.error(),
-                    p.requests(),
-                    0));
-        }
-    }
-
+    /** Every UDP socket of the virtual servers and its state: {@code auth} or accounting. */
     public java.util.List<VirtualServerSockets.Port> ports(String socket) {
-        return socket.equals("auth") ? (authAgent == null ? java.util.List.of() : authAgent.ports()) : udpAgent.ports();
+        return ports.udp(socket);
     }
 
     /** The CoA HTTP API for the management server ({@code /coa/}), {@code null} without {@code coa.api.token}. */
@@ -799,36 +680,7 @@ public final class RadiusServer implements AutoCloseable {
      * reload cannot race); -1 for none, or one its agent could not bind.
      */
     int port(VirtualServers.VirtualServer v, PortKind kind) {
-        if (v == null) {
-            return -1;
-        }
-        return switch (kind) {
-            case ACCOUNTING -> {
-                awaitBound(() -> stats.bound());
-                yield udpAgent.localPort(v.index()); // by index: v may be gone from the newest set
-            }
-            case AUTH -> {
-                if (authAgent == null) {
-                    yield -1;
-                }
-                awaitBound(() -> authStats.bound());
-                yield authAgent.localPort(v.index());
-            }
-            case TACACS_TLS, TACACS_PLAIN -> { // V5d
-                if (tacacsAgent == null) {
-                    yield -1;
-                }
-                awaitBound(() -> tacacsAgent.bound() || tacacsAgent.failed());
-                yield tacacsAgent.localPort(v.index(), kind == PortKind.TACACS_TLS);
-            }
-            case RADSEC, DTLS, TCP_AUTH, TCP_ACCOUNTING -> { // V5b, V5c
-                if (radsecAgent == null) {
-                    yield -1;
-                }
-                awaitBound(() -> radsecAgent.bound() || radsecAgent.failed());
-                yield radsecAgent.localPort(v.index(), kind);
-            }
-        };
+        return ports.port(v, kind);
     }
 
     /**
@@ -836,30 +688,12 @@ public final class RadiusServer implements AutoCloseable {
      * {@link PortKind} it is; {@code default}'s included.
      */
     public java.util.Map<String, PortKind> listening(VirtualServers.VirtualServer v) {
-        java.util.Map<String, PortKind> ports = new java.util.LinkedHashMap<>();
-        for (PortKind kind : PortKind.values()) {
-            int port = port(v, kind);
-            if (port > 0) {
-                ports.put(port + "/" + kind.protocol, kind);
-            }
-        }
-        return ports;
+        return ports.listening(v);
     }
 
     /** The ports {@code v} listens on that {@code server.exposed.ports} leaves out (V5e); none when it is not set. */
     public java.util.List<String> notExposed(VirtualServers.VirtualServer v) {
-        java.util.List<String> missing = new java.util.ArrayList<>();
-        VirtualServers servers = virtualServers;
-        if (servers.exposed(1, false) == null) {
-            return missing; // server.exposed.ports not set: nothing is said
-        }
-        listening(v).forEach((port, what) -> {
-            String[] p = port.split("/");
-            if (Boolean.FALSE.equals(servers.exposed(Integer.parseInt(p[0]), p[1].equals("tcp")))) {
-                missing.add(port);
-            }
-        });
-        return missing;
+        return ports.notExposed(v, virtualServers);
     }
 
     /** Liveness: every agent running. */

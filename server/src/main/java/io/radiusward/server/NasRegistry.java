@@ -58,7 +58,12 @@ public final class NasRegistry {
     /** Every entry, of every virtual server, for look-ups by name. */
     private volatile List<NasClient> all;
     /** The virtual server of every entry by name; absent: {@code default}. */
-    private volatile Map<String, Integer> virtualServerOf;
+    /**
+     * Each entry's virtual server by name, 0 ({@code default}) for one not in it. Read for every packet that arrives
+     * over a stream ({@link #virtualServerOf}), so a primitive map: no boxed value to unbox. Filled before it is
+     * published and never changed after, which is what makes reading it from several threads safe.
+     */
+    private volatile org.agrona.collections.Object2IntHashMap<String> virtualServerOf;
 
     private volatile DynamicClients dynamic; // entries looked up on demand (ADR 0046), after the configured ones
 
@@ -84,7 +89,13 @@ public final class NasRegistry {
         }
         this.tables = built;
         this.all = List.copyOf(clients);
-        this.virtualServerOf = Map.copyOf(virtualServerOf);
+        org.agrona.collections.Object2IntHashMap<String> byName = new org.agrona.collections.Object2IntHashMap<>(0);
+        virtualServerOf.forEach((name, index) -> {
+            if (index != 0) { // 0 is what a name not in the map reads as, and the map cannot hold its missing value
+                byName.put(name, index.intValue());
+            }
+        });
+        this.virtualServerOf = byName;
     }
 
     /** The table of one virtual server's entries: the same address may be an entry in two virtual servers. */
@@ -257,7 +268,7 @@ public final class NasRegistry {
 
     /** The index of the virtual server an entry belongs to; 0 ({@code default}) for one not configured here. */
     public int virtualServerOf(NasClient client) {
-        return virtualServerOf.getOrDefault(client.name(), 0);
+        return virtualServerOf.getValue(client.name());
     }
 
     /** How many virtual servers the tables are for, {@code default} included. */

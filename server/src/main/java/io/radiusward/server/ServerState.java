@@ -66,17 +66,17 @@ final class ServerState {
      * the reason a new one failed (V5a).
      */
     private static void otherPorts(
-            JsonWriter json, java.util.List<RadiusServer.PortReport> reports, int index, PortKind... kinds) {
+            JsonWriter json, java.util.List<ServerPorts.PortReport> reports, int index, PortKind... kinds) {
         StringBuilder draining = new StringBuilder();
         String failed = null;
         java.util.List<PortKind> wanted = java.util.List.of(kinds);
-        for (RadiusServer.PortReport p : reports) {
+        for (ServerPorts.PortReport p : reports) {
             if (p.virtualServer() != index || !wanted.contains(p.kind())) {
                 continue;
             }
-            if (p.state() == RadiusServer.PortState.DRAINING) {
+            if (p.state() == ServerPorts.PortState.DRAINING) {
                 draining.append(draining.isEmpty() ? "" : ",").append(p.port());
-            } else if (p.state() == RadiusServer.PortState.FAILED) {
+            } else if (p.state() == ServerPorts.PortState.FAILED) {
                 failed = p.error();
             }
         }
@@ -89,12 +89,12 @@ final class ServerState {
     }
 
     /** Listening; failed when its socket could not be bound (the reason follows); else starting. */
-    static String udpState(int localPort, java.util.List<RadiusServer.PortReport> reports, int index, PortKind kind) {
+    static String udpState(int localPort, java.util.List<ServerPorts.PortReport> reports, int index, PortKind kind) {
         if (localPort >= 0) {
             return "listening";
         }
-        for (RadiusServer.PortReport p : reports) {
-            if (p.virtualServer() == index && p.kind() == kind && p.state() == RadiusServer.PortState.FAILED) {
+        for (ServerPorts.PortReport p : reports) {
+            if (p.virtualServer() == index && p.kind() == kind && p.state() == ServerPorts.PortState.FAILED) {
                 return "failed";
             }
         }
@@ -222,7 +222,7 @@ final class ServerState {
             json.end();
         }
         json.object("virtualServers");
-        java.util.List<RadiusServer.PortReport> reports = server.portReports();
+        java.util.List<ServerPorts.PortReport> reports = server.portReports();
         for (VirtualServers.VirtualServer v : server.virtualServers().all()) {
             json.object(v.name())
                     .field("source", server.source(v.name()))
@@ -281,7 +281,7 @@ final class ServerState {
             }
             boolean pools = false;
             for (ConnectionPool p : ConnectionPool.values()) { // each its own (ADR 0074), default's too
-                RadiusServer.Pool pool = server.pool(v, p);
+                ServerPorts.Pool pool = server.pool(v, p);
                 if (pool != null) {
                     if (!pools) {
                         json.object("pools");
@@ -380,15 +380,15 @@ final class ServerState {
         w.gauge(
                 "radiusward_server_virtual_server_connection_slots",
                 "Slots of each virtual server's own RadSec and TCP, DTLS and TACACS+ connection pools");
-        poolSamples(w, id, RadiusServer.Pool::size);
+        poolSamples(w, id, ServerPorts.Pool::size);
         w.gauge(
                 "radiusward_server_virtual_server_connections",
                 "Connections and DTLS associations open in each virtual server's own pools");
-        poolSamples(w, id, RadiusServer.Pool::open);
+        poolSamples(w, id, ServerPorts.Pool::open);
         w.counter(
                 "radiusward_server_virtual_server_connections_refused_total",
                 "Connections and DTLS associations refused because their virtual server's pool was full");
-        poolSamples(w, id, RadiusServer.Pool::refused);
+        poolSamples(w, id, ServerPorts.Pool::refused);
         w.counter(
                 "radiusward_server_virtual_server_unknown_nas_total",
                 "Packets from addresses that are no NAS entry of the virtual server they reached");
@@ -416,10 +416,10 @@ final class ServerState {
     }
 
     private void poolSamples(
-            PrometheusWriter w, String id, java.util.function.ToDoubleFunction<RadiusServer.Pool> value) {
+            PrometheusWriter w, String id, java.util.function.ToDoubleFunction<ServerPorts.Pool> value) {
         for (VirtualServers.VirtualServer v : server.virtualServers().all()) {
             for (ConnectionPool p : ConnectionPool.values()) {
-                RadiusServer.Pool pool = server.pool(v, p);
+                ServerPorts.Pool pool = server.pool(v, p);
                 if (pool != null) {
                     w.sample(value.applyAsDouble(pool), "server", id, "virtual_server", v.name(), "pool", p.wireName);
                 }
