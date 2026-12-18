@@ -155,6 +155,39 @@ class VirtualServersIT {
                 http.stop(0);
             }
 
+            // a fault inside the API is a 500 with a line in the log, not a connection that just ends
+            HttpServer failing = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            failing.createContext(
+                    "/virtual-servers",
+                    new VirtualServersApi(
+                            ApiTokens.of(
+                                            "config.api.token",
+                                            TOKEN,
+                                            VirtualServers.from(
+                                                    config.with(Map.of(
+                                                            "virtual-server.harbour.api.token",
+                                                            "a-harbour-token-of-16")),
+                                                    server.listenHost(),
+                                                    server.listenPort(),
+                                                    0))
+                                    .validWhile(name -> {
+                                        throw new IllegalStateException("a fault of ours");
+                                    }),
+                            radius));
+            failing.start();
+            try (HttpClient client = HttpClient.newHttpClient()) {
+                HttpResponse<String> failed = get(
+                        client,
+                        "http://127.0.0.1:" + failing.getAddress().getPort() + "/virtual-servers",
+                        "a-harbour-token-of-16");
+                assertThat(failed.statusCode()).isEqualTo(500);
+                assertThat(failed.body())
+                        .contains("the RADIUS server's log has why")
+                        .doesNotContain("a fault of ours");
+            } finally {
+                failing.stop(0);
+            }
+
             // V4c: harbour's own token sees harbour only
             VirtualServers withToken = VirtualServers.from(
                     config.with(Map.of("virtual-server.harbour.api.token", "a-harbour-token-of-16")),
@@ -180,6 +213,9 @@ class VirtualServersIT {
                                 .statusCode())
                         .isEqualTo(200);
                 assertThat(get(client, base, TOKEN).body()).contains("\"name\":\"marina\"");
+                assertThat(get(client, base, "BEARER", TOKEN).statusCode())
+                        .as("the scheme's name in any case")
+                        .isEqualTo(200);
                 HttpResponse<String> post = client.send(
                         HttpRequest.newBuilder(URI.create(base))
                                 .header("Authorization", "Bearer " + TOKEN)
@@ -228,9 +264,14 @@ class VirtualServersIT {
     }
 
     private static HttpResponse<String> get(HttpClient client, String url, String token) throws Exception {
+        return get(client, url, "Bearer", token);
+    }
+
+    private static HttpResponse<String> get(HttpClient client, String url, String scheme, String token)
+            throws Exception {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url)).GET();
         if (token != null) {
-            b.header("Authorization", "Bearer " + token);
+            b.header("Authorization", scheme + " " + token);
         }
         return client.send(b.build(), HttpResponse.BodyHandlers.ofString());
     }

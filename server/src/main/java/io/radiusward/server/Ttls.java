@@ -42,10 +42,6 @@ final class Ttls extends TlsTunnel {
     private final java.util.List<Integer> innerEapTypes;
     private InnerEap innerEap; // once the client sent an EAP-Message
 
-    Ttls(EapTlsConfig config) {
-        this(config, java.util.List.of(InnerEap.MS_CHAP_V2, InnerEap.GTC, InnerEap.MD5));
-    }
-
     /** @param innerEapTypes the EAP types offered inside the tunnel, first preferred ({@code auth.eap.ttls.inner}) */
     Ttls(EapTlsConfig config, java.util.List<Integer> innerEapTypes) {
         super(config);

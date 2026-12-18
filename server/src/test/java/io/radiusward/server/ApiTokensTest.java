@@ -77,6 +77,18 @@ class ApiTokensTest {
         assertThat(scopeOf(tokens, "Bearer something-else-entirely")).isEqualTo("none");
         assertThat(scopeOf(tokens, null)).isEqualTo("none");
         assertThat(scopeOf(tokens, FULL)).as("not a bearer token").isEqualTo("none");
+        assertThat(scopeOf(tokens, "bearer " + FULL))
+                .as("the scheme's name in any case")
+                .isEqualTo("all");
+        assertThat(scopeOf(tokens, "BEARER " + HARBOUR)).isEqualTo("harbour");
+        assertThat(scopeOf(tokens, "Bearer  " + FULL + " "))
+                .as("spaces around the token")
+                .isEqualTo("all");
+        assertThat(scopeOf(tokens, "Bearer " + FULL.toUpperCase(java.util.Locale.ROOT)))
+                .as("the token itself exactly")
+                .isEqualTo("none");
+        assertThat(scopeOf(tokens, "Basic " + FULL)).isEqualTo("none");
+        assertThat(scopeOf(tokens, "Bearer ")).as("an empty token is nobody's").isEqualTo("none");
     }
 
     /**

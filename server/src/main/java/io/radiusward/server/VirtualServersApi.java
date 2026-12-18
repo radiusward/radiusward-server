@@ -19,6 +19,9 @@ import java.util.List;
  */
 final class VirtualServersApi implements HttpHandler {
 
+    private static final org.apache.logging.log4j.Logger LOG =
+            org.apache.logging.log4j.LogManager.getLogger(VirtualServersApi.class);
+
     private static final String PATH = "/virtual-servers";
 
     private final ApiTokens tokens;
@@ -57,8 +60,20 @@ final class VirtualServersApi implements HttpHandler {
         OWN.execute(() -> {
             try {
                 answer(exchange);
-            } catch (IOException | RuntimeException e) {
-                exchange.close(); // the client sees the connection end; nothing half-written stays open
+            } catch (IOException e) {
+                exchange.close(); // the client went away, or the connection ends for it: nothing half-written stays
+            } catch (RuntimeException e) {
+                // a fault of ours: said in the log, and to the client if nothing was sent yet
+                LOG.error(
+                        "{} {} failed",
+                        exchange.getRequestMethod(),
+                        exchange.getRequestURI().getPath(),
+                        e);
+                try {
+                    HttpJson.error(exchange, 500, "the request failed; the RADIUS server's log has why");
+                } catch (IOException | RuntimeException alreadyAnswering) {
+                    exchange.close();
+                }
             }
         });
     }

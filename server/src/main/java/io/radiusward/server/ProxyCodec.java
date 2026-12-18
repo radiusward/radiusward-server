@@ -110,17 +110,24 @@ final class ProxyCodec {
                 out.putBytes(w + 2, cipher, 0, c);
                 w += 2 + c;
             } else if (type == USER_NAME && realm.strip()) {
+                // As the realm is matched (ProxyConfig.realmOf) and as InnerProxy.stripped does: what follows the
+                // last @ goes; without an @, what precedes the first backslash. A name that would be empty stays.
                 int start = at + 2;
                 int stop = at + l;
+                int lastAt = -1;
+                int backslash = -1;
                 for (int i = at + 2; i < at + l; i++) {
                     byte b = in.getByte(i);
                     if (b == '@') {
-                        stop = i;
-                        break;
+                        lastAt = i;
+                    } else if (b == '\\' && backslash < 0) {
+                        backslash = i;
                     }
-                    if (b == '\\' && start == at + 2) {
-                        start = i + 1;
-                    }
+                }
+                if (lastAt > start) {
+                    stop = lastAt;
+                } else if (lastAt < 0 && backslash > start && backslash + 1 < stop) {
+                    start = backslash + 1;
                 }
                 if (w + 2 + (stop - start) > end) {
                     return -1;

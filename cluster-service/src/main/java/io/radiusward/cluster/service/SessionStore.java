@@ -389,12 +389,6 @@ public final class SessionStore {
         userIndex[hole] = 0;
     }
 
-    /** One key for a user's device. */
-    static long pair(long user, long device) {
-        long h = (user ^ Long.rotateLeft(device, 29)) * 0x9E37_79B9_7F4A_7C15L;
-        return h ^ (h >>> 31);
-    }
-
     // ---- iteration -----------------------------------------------------------------------------
 
     /** One past the highest slot ever used; iterate {@code 0..highWater()} and skip {@link #FREE} slots. */

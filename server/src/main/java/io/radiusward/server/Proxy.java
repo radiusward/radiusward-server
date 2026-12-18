@@ -125,6 +125,16 @@ final class Proxy {
             Replies replies,
             boolean requireMessageAuthenticator,
             io.radiusward.radius.dictionary.Dictionary dictionary) {
+        this(config, replies, requireMessageAuthenticator, dictionary, null);
+    }
+
+    /** @param connections the home servers' connections instead of real ones, for tests; {@code null}: real */
+    Proxy(
+            ProxyConfig config,
+            Replies replies,
+            boolean requireMessageAuthenticator,
+            io.radiusward.radius.dictionary.Dictionary dictionary,
+            java.util.function.Function<ProxyConfig.Home, HomeConnection> connections) {
         for (ProxyConfig.Realm realm : config.realms()) {
             if (realm.rewrite().any()) {
                 if (dictionary == null) {
@@ -137,7 +147,7 @@ final class Proxy {
         this.config = config;
         this.replies = replies;
         this.requireMessageAuthenticator = requireMessageAuthenticator;
-        this.homes = new HomeServers(config);
+        this.homes = new HomeServers(config, connections);
         this.discovered =
                 config.discovery() != ProxyConfig.Discovery.OFF ? DiscoveredRealms.of(config.discovery()) : null;
         capacity = config.pending();
@@ -286,8 +296,17 @@ final class Proxy {
         } catch (IOException e) {
             LOG.debug("RadSec to home server {} failed: {}", h.config.name(), e.toString());
             h.tls.close();
+            // The connection was already gone when this was written (its close not read yet): what waited on it
+            // is lost with it, as when a read notices. Not from within that resending: a home server that is down
+            // fails every one of those writes too, and each request is tried again only once.
+            if (!resending) {
+                resendAfterClose(h);
+            }
         }
     }
+
+    /** {@link #resendAfterClose} is sending: a write failing meanwhile does not start it again. */
+    private boolean resending;
 
     private void onTlsPacket(UnsafeBuffer buffer, int offset, int len) {
         received.putBytes(0, buffer, offset, len);
@@ -318,12 +337,17 @@ final class Proxy {
         if (h.tls == null || h.tls.lossy()) {
             return;
         }
-        for (int slot = 0; slot < capacity; slot++) {
-            if (inUse[slot] && !resentAfterClose[slot] && home[slot] == h.index) {
-                resentAfterClose[slot] = true;
-                h.counts.increment(Counter.RESENT);
-                transmitTls(h, slot, now);
+        resending = true;
+        try {
+            for (int slot = 0; slot < capacity; slot++) {
+                if (inUse[slot] && !resentAfterClose[slot] && home[slot] == h.index) {
+                    resentAfterClose[slot] = true;
+                    h.counts.increment(Counter.RESENT);
+                    transmitTls(h, slot, now);
+                }
             }
+        } finally {
+            resending = false;
         }
     }
 

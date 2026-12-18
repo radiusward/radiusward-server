@@ -564,6 +564,45 @@ class UdpAgentTest {
         assertThat(stats.get(ServerStats.Counter.RING_FULL)).isEqualTo(1);
     }
 
+    /**
+     * A request waits in the ring from the RadSec agent while a reload removes its NAS entry (S4): there is no entry
+     * to verify it against or answer for any more. It is dropped, and the next one of an entry that stays goes on.
+     */
+    @Test
+    void aRadsecRequestWhoseEntryAReloadRemovedMeanwhileIsDropped() throws Exception {
+        NasClient local = NasClient.builder("local", 1001)
+                .network(0x7F000001, 32)
+                .secret(SECRET)
+                .messageAuthenticator(NasClient.MessageAuthenticatorPolicy.OFF)
+                .build();
+        RadsecLink link = new RadsecLink(new NasClient[] {local, null}); // index 1: removed by a reload
+        toCluster = ring();
+        fromCluster = ring();
+        agent = new UdpAgent(
+                config(Duration.ZERO, 16),
+                NasRegistry.of(List.of(local)),
+                FORMATS,
+                toCluster,
+                fromCluster,
+                stats,
+                () -> clock[0],
+                link);
+        agent.onStart();
+
+        byte[] ofTheRemoved = request(1, false, "s-removed", 1);
+        assertThat(RadsecLink.request(link.toAccounting, 7L, 1, new UnsafeBuffer(ofTheRemoved), 0, ofTheRemoved.length))
+                .isTrue();
+        work();
+        assertThat(commands()).as("nothing to account it to").isEmpty();
+        assertThat(link.fromAccounting.size()).as("and nothing to answer").isZero();
+
+        byte[] ofTheOther = request(2, false, "s-stays", 1);
+        assertThat(RadsecLink.request(link.toAccounting, 8L, 0, new UnsafeBuffer(ofTheOther), 0, ofTheOther.length))
+                .isTrue();
+        work();
+        assertThat(commands()).hasSize(1);
+    }
+
     @Test
     void fullPendingTableDrops() throws Exception {
         start(config(Duration.ZERO, 1), registry(NasClient.MessageAuthenticatorPolicy.OFF));
