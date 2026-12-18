@@ -13,7 +13,6 @@ import java.nio.channels.Selector;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.util.Map;
-import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 import javax.net.ssl.SSLEngine;
 import org.agrona.concurrent.Agent;
@@ -106,17 +105,18 @@ final class TacacsAgent implements Agent {
         RECORD_TOO_LONG,
         REPLIES,
         TIMED_OUT,
-        CONNECTIONS_CLOSED
+        CONNECTIONS_CLOSED,
+        /** Closed because a reload removed its device, moved it to another virtual server or changed it (S4b). */
+        CLOSED_BY_RELOAD
     }
 
     private final TacacsConfig config;
     private final NasRegistry registry;
     private final UdpAgent.NanoClock clock;
-    private final String[] names;
-    private final TacacsConfig.Device[] devices;
-    private final Map<String, Integer> tlsIndex = new TreeMap<>();
-    private final Map<String, Integer> plainIndex = new TreeMap<>();
-    private final PeerSlots.CertificateOnly certificateOnly;
+    /** The devices by index, which a reload replaces (S4b); shared with the authorization workers. */
+    private final java.util.concurrent.atomic.AtomicReference<TacacsDevices> table;
+
+    private final TacacsLink link; // null without authentication
     private final PeerSlots<TacacsConnection> connections;
     private final HandshakeTasks tasks;
     private final EnumCounters<Counter> tlsCounts = new EnumCounters<>(Counter.class);
@@ -155,7 +155,16 @@ final class TacacsAgent implements Agent {
             TacacsAuthorizations authorizations,
             TacacsClusterLink cluster,
             int serverId) {
-        this(config, registry, clock, link, authorizations, cluster, serverId, VirtualServers.only("0.0.0.0", 0, -1));
+        this(
+                config,
+                registry,
+                clock,
+                link,
+                authorizations,
+                cluster,
+                serverId,
+                VirtualServers.only("0.0.0.0", 0, -1),
+                new java.util.concurrent.atomic.AtomicReference<>());
     }
 
     /**
@@ -171,49 +180,50 @@ final class TacacsAgent implements Agent {
             TacacsClusterLink cluster,
             int serverId,
             VirtualServers servers) {
+        this(
+                config,
+                registry,
+                clock,
+                link,
+                authorizations,
+                cluster,
+                serverId,
+                servers,
+                new java.util.concurrent.atomic.AtomicReference<>());
+    }
+
+    /**
+     * As above with the reference its devices are published in, which the authorization workers read too (S4b).
+     */
+    TacacsAgent(
+            TacacsConfig config,
+            NasRegistry registry,
+            UdpAgent.NanoClock clock,
+            TacacsLink link,
+            TacacsAuthorizations authorizations,
+            TacacsClusterLink cluster,
+            int serverId,
+            VirtualServers servers,
+            java.util.concurrent.atomic.AtomicReference<TacacsDevices> table) {
         this.virtualServers = servers;
         this.ownTls = VirtualServerTls.of(servers, VirtualServers.TACACS_TLS);
         this.config = config;
         this.registry = registry;
         this.clock = clock;
-        this.names = config.deviceNames().toArray(String[]::new);
-        int[] deviceIds = new int[names.length];
-        for (int i = 0; i < names.length; i++) {
-            String name = names[i];
-            deviceIds[i] = registry.clients().stream()
-                    .filter(n -> n.name().equals(name))
-                    .mapToInt(NasClient::id)
-                    .findFirst()
-                    .orElse(0);
+        this.link = link;
+        this.table = table;
+        TacacsDevices initial = TacacsDevices.of(registry, config.devices(), TacacsDevices.NONE);
+        table.set(initial);
+        if (link != null) {
+            link.clients = initial.clients;
         }
-        this.devices = new TacacsConfig.Device[names.length];
-        for (int i = 0; i < names.length; i++) {
-            devices[i] = config.devices().get(names[i]);
-            if (devices[i].tls()) {
-                tlsIndex.put(names[i], i);
-            }
-            if (devices[i].key() != null) {
-                plainIndex.put(names[i], i);
-            }
-        }
-        this.certificateOnly = PeerSlots.certificateOnly(registry, tlsIndex);
         this.connections = new PeerSlots<>(
                 ConnectionPool.TABLE,
                 PeerSlots.sizes(config.connections(), servers, ConnectionPool.TACACS),
-                new AtomicIntegerArray(Math.max(1, names.length)));
+                new AtomicIntegerArray(TacacsDevices.MAX)); // by device index, as many as a reload may give
         this.tasks = new HandshakeTasks(config.handshakeThreads(), connections.capacity());
         this.dispatcher = new TacacsDispatcher(
-                this,
-                config,
-                devices,
-                connections,
-                link,
-                authorizations,
-                cluster,
-                serverId,
-                names,
-                deviceIds,
-                virtualServerNames(servers));
+                this, config, connections, link, authorizations, cluster, serverId, virtualServerNames(servers));
         this.packets = dispatcher::packet;
     }
 
@@ -321,6 +331,10 @@ final class TacacsAgent implements Agent {
         work += selector.selectNow(keyHandler); // without the selected-key set's iterator: no allocation
         work += resumeHandshakes();
         work += dispatcher.read(); // the workers' and the cluster's answers
+        for (java.util.Set<Integer> closing = deviceCloses.poll(); closing != null; closing = deviceCloses.poll()) {
+            closeDevices(closing); // S4b: devices a reload removed, moved or changed
+            work++;
+        }
         if (listeners.changing()) { // a reload's ports, or a moved-away port closed (V5)
             listeners.change(selector, KINDS, this::openListener, this::closeAccepted);
             work++;
@@ -410,7 +424,7 @@ final class TacacsAgent implements Agent {
             if (!tls) { // bound to its device at once: the address must belong to one with a key, of its listener's
                 NasClient nas = registry.lookup(
                         listener.virtualServer(), ((InetSocketAddress) channel.getRemoteAddress()).getAddress());
-                Integer index = nas == null ? null : plainIndex.get(nas.name());
+                Integer index = nas == null ? null : devices().plain().get(nas.name()); // as reloaded (S4b)
                 if (index == null) {
                     counts.increment(Counter.NAS_REFUSED);
                     LOG.info(
@@ -472,14 +486,15 @@ final class TacacsAgent implements Agent {
 
     /** The TLS handshake is done: the connection belongs to the device of its address or certificate, if allowed. */
     private void established(TacacsConnection c) throws IOException {
+        TacacsDevices d = devices(); // one table for the whole decision, as a reload may replace it
         int device = RadsecPeers.bind(
                 registry,
                 c.virtualServer, // its listener's devices only
                 c.engine,
                 c.remote,
-                tlsIndex,
-                name -> devices[tlsIndex.get(name)].identity(),
-                certificateOnly.of(c.virtualServer),
+                d.tls(),
+                name -> d.device(d.tls().get(name)).identity(),
+                d.byCertificate().of(c.virtualServer),
                 "TACACS+");
         if (device < 0) {
             c.counters.increment(Counter.NAS_REFUSED);
@@ -568,8 +583,48 @@ final class TacacsAgent implements Agent {
         }
     }
 
+    /** The devices in use, by index. */
+    TacacsDevices devices() {
+        return table.get();
+    }
+
+    /** The next devices from a reloaded configuration, indexes kept (S4b). */
+    TacacsDevices nextDevices(io.radiusward.common.config.Config raw, NasRegistry fresh) {
+        return TacacsDevices.of(fresh, TacacsConfig.devices(raw), devices());
+    }
+
+    /**
+     * Publishes a reload's devices (S4b), after the NAS registry; the connections of devices removed, moved, matched
+     * differently or with other settings close when the agent next works.
+     */
+    void devices(TacacsDevices next) {
+        java.util.Set<Integer> closing = next.closing(devices());
+        if (link != null) {
+            link.clients = next.clients; // first: a login carrying a new index finds its entry
+        }
+        table.set(next);
+        if (!closing.isEmpty()) {
+            deviceCloses.add(closing);
+        }
+    }
+
+    private final java.util.concurrent.ConcurrentLinkedQueue<java.util.Set<Integer>> deviceCloses =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+    /** Closes the connections of devices a reload removed, moved or changed, on the agent's thread. */
+    private void closeDevices(java.util.Set<Integer> indexes) {
+        for (int i = 0; i < connections.capacity(); i++) {
+            TacacsConnection c = connections.get(i);
+            if (c != null && c.device >= 0 && indexes.contains(c.device)) {
+                c.counters.increment(Counter.CLOSED_BY_RELOAD);
+                close(c);
+            }
+        }
+    }
+
     /** The virtual servers after a reload (V5): their listeners changed when the agent next works. */
     void virtualServersChanged(VirtualServers servers) {
+        dispatcher.virtualServerNames(virtualServerNames(servers)); // a new one's records name it
         connections.resize(servers, ConnectionPool.TACACS); // before the listeners: a new port finds its pool
         listeners.plan(servers);
     }

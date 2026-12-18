@@ -240,13 +240,11 @@ final class ServerAssembly {
         TacacsAgent tacacsAgent = null;
         if (tacacs.enabled()) {
             TacacsLink tacacsLink = null;
+            // the devices by index, published by the agent and read by the authorization workers (S4b)
+            java.util.concurrent.atomic.AtomicReference<TacacsDevices> tacacsDevices =
+                    new java.util.concurrent.atomic.AtomicReference<>(TacacsDevices.NONE);
             if (authAgent != null) { // logins decided by the workers, as Access-Requests (ADR 0070)
-                tacacsLink = new TacacsLink(tacacs.deviceNames().stream()
-                        .map(name -> registry.clients().stream()
-                                .filter(n -> n.name().equals(name))
-                                .findFirst()
-                                .orElse(null))
-                        .toArray(NasClient[]::new));
+                tacacsLink = new TacacsLink(new NasClient[0]); // the agent puts its devices in
                 authAgent.tacacs(tacacsLink);
             }
             TacacsAuthorizations authorizations = null;
@@ -262,7 +260,8 @@ final class ServerAssembly {
                 TacacsAuthorizer.Groups groups = handler instanceof StoreAccessHandler stores
                         ? TacacsAuthorizer.of(stores)
                         : TacacsAuthorizer.Groups.NONE;
-                String[] devices = tacacs.deviceNames().toArray(String[]::new);
+                java.util.function.IntFunction<String> devices =
+                        i -> tacacsDevices.get().name(i); // as reloaded
                 for (int w = 0; w < tacacs.authorization().workers(); w++) {
                     // workers may wait on a directory: a parking idle strategy, never a busy spin
                     runnerList.add(new AgentRunner(
@@ -282,7 +281,8 @@ final class ServerAssembly {
                     authorizations,
                     tacacsCluster,
                     config.serverId(),
-                    virtualServers); // their TACACS+ listeners and pools (V5d)
+                    virtualServers, // their TACACS+ listeners and pools (V5d)
+                    tacacsDevices);
             socketAgents.add(tacacsAgent);
         }
         ClusterQueries queries = null;
@@ -379,16 +379,6 @@ final class ServerAssembly {
                 byVirtualServer,
                 ownHandlers,
                 directory));
-        java.util.Map<String, Integer> streamEntries = new java.util.TreeMap<>(); // fixed at start (ADR 0074)
-        // TACACS+ devices change with a restart still; RadSec, DTLS and TCP entries with a reload (S4)
-        java.util.Set<String> streamNames =
-                new java.util.TreeSet<>(tacacs.enabled() ? tacacs.deviceNames() : java.util.List.<String>of());
-        for (NasClient c : registry.clients()) {
-            if (streamNames.contains(c.name())) {
-                streamEntries.put(c.name(), registry.virtualServerOf(c));
-            }
-        }
-        radiusServer.streamEntries(streamEntries);
         LOG.info(
                 "RADIUS server {} started: {} NAS, cluster {}, {} threads",
                 config.serverId(),

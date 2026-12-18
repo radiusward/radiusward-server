@@ -278,6 +278,8 @@ class TacacsAuthorizationIT {
         Config config = Config.of(Map.of(
                 "nas.local.address", "127.0.0.1",
                 "nas.local.secret", "radius-secret",
+                "nas.local.tacacs", "true", // the device as at start: a reload without it would remove it
+                "nas.local.tacacs.key", KEY,
                 "auth.stores", "dir",
                 "auth.store.dir.type", "memory-directory",
                 "auth.plugins.dir", dir.resolve("no-plugins").toString()));

@@ -483,17 +483,7 @@ public final class RadiusServer implements AutoCloseable {
      * restart only (ADR 0074). Nothing is opened or kept; the write API checks a change with it first (V6c).
      */
     public synchronized void checkReload(io.radiusward.common.config.Config raw) {
-        reloads.check(raw, virtualServers, streamEntries);
-    }
-
-    /**
-     * The NAS entries reached over RadSec, DTLS, TCP or TACACS+ and their virtual servers, as read at start: their
-     * connections are bound to them, so they change with a restart only.
-     */
-    private volatile java.util.Map<String, Integer> streamEntries = java.util.Map.of();
-
-    void streamEntries(java.util.Map<String, Integer> entries) {
-        this.streamEntries = java.util.Map.copyOf(entries);
+        reloads.check(raw, virtualServers);
     }
 
     /**
@@ -506,7 +496,7 @@ public final class RadiusServer implements AutoCloseable {
      * @throws io.radiusward.common.config.ConfigException if the configuration does not load
      */
     public synchronized String reload(io.radiusward.common.config.Config raw) {
-        try (ServerReload.Plan plan = reloads.prepare(raw, virtualServers, streamEntries)) {
+        try (ServerReload.Plan plan = reloads.prepare(raw, virtualServers)) {
             String summary = plan.commit(tracer, retireGrace);
             this.virtualServers = plan.next();
             configReloads.incrementAndGet();

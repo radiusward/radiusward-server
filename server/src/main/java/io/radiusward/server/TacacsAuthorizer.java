@@ -63,13 +63,20 @@ final class TacacsAuthorizer extends SlotWorker {
     private final TacacsAuthorizations slots;
     private final TacacsRulesFile rules;
     private final Groups groups;
-    private final String[] devices;
+    /** The devices by index, as reloaded (S4b). */
+    private final java.util.function.IntFunction<String> devices;
+
     private final TacacsPacket header = new TacacsPacket();
     private final AuthorRequest request = new AuthorRequest();
     private final TacacsEncoder encoder = new TacacsEncoder();
 
     /** @param devices the devices' NAS entry names by index */
-    TacacsAuthorizer(int index, TacacsAuthorizations slots, TacacsRulesFile rules, Groups groups, String[] devices) {
+    TacacsAuthorizer(
+            int index,
+            TacacsAuthorizations slots,
+            TacacsRulesFile rules,
+            Groups groups,
+            java.util.function.IntFunction<String> devices) {
         super(index, slots.work, slots.done, slots.replyLength);
         this.slots = slots;
         this.rules = rules;
@@ -95,7 +102,10 @@ final class TacacsAuthorizer extends SlotWorker {
         }
         DirectBuffer b = slots.requests;
         String user = text(b, request.userOffset(), request.userLength());
-        String device = devices[slots.device[slot]];
+        String device = devices.apply(slots.device[slot]);
+        if (device == null) {
+            return error(slot, UNAVAILABLE); // its device was removed by a reload while the request waited
+        }
         String service = null;
         String cmd = null;
         List<String> cmdArgs = new ArrayList<>();

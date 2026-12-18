@@ -9,10 +9,7 @@ import io.radiusward.common.config.ConfigException;
 import io.radiusward.radius.dictionary.Dictionary;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.TreeMap;
 import org.agrona.CloseHelper;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -68,26 +65,12 @@ final class ServerReload {
      * What a reload of {@code raw} refuses before it changes anything: virtual servers and ports that change with a
      * restart only. Nothing is built.
      *
-     * @param streamEntries the NAS entries reached over RadSec, DTLS, TCP or TACACS+ and their virtual servers
      * @return the virtual servers {@code raw} defines, indexes kept
      */
-    VirtualServers check(Config raw, VirtualServers current, Map<String, Integer> streamEntries) {
+    VirtualServers check(Config raw, VirtualServers current) {
         VirtualServers.VirtualServer first = current.get(0);
         // ADR 0074, V5a: virtual servers come and go and move their ports with a reload; default's ports do not
         VirtualServers next = VirtualServers.from(raw, first.host(), first.accountingPort(), first.authPort(), current);
-        if (!streamEntries.isEmpty()) { // their open connections would be decided by another virtual server
-            NasRegistry fresh = NasRegistry.configured(raw, current);
-            Map<String, NasClient> byName = new HashMap<>();
-            fresh.clients().forEach(c -> byName.put(c.name(), c));
-            for (Map.Entry<String, Integer> e : new TreeMap<>(streamEntries).entrySet()) {
-                NasClient now = byName.get(e.getKey());
-                if (now == null || fresh.virtualServerOf(now) != e.getValue()) {
-                    throw new ConfigException("nas." + e.getKey() + ": an entry reached over TACACS+ is removed or"
-                            + " moved to another virtual server with a restart only, as its connections are bound to"
-                            + " it; nothing was reloaded");
-                }
-            }
-        }
         for (VirtualServers.VirtualServer v : next.all()) {
             if (v.index() > 0 && current.byIndex(v.index()) == null && VirtualServerProxy.own(raw, v.name())) {
                 throw new ConfigException("virtual-server." + v.name() + ".proxy: a new virtual server with proxy"
@@ -111,8 +94,8 @@ final class ServerReload {
      * Checks {@code raw} and builds everything it needs; nothing is in use until {@link Plan#commit}. Whatever was
      * built before a step that fails is closed again before the failure is thrown.
      */
-    Plan prepare(Config raw, VirtualServers current, Map<String, Integer> streamEntries) {
-        Plan plan = new Plan(raw, current, check(raw, current, streamEntries));
+    Plan prepare(Config raw, VirtualServers current) {
+        Plan plan = new Plan(raw, current, check(raw, current));
         try {
             plan.build();
             return plan;
@@ -146,6 +129,7 @@ final class ServerReload {
         private TacacsRulesFile tacacsRules;
         private TacacsRules nextTacacs;
         private StreamClients nextEntries; // S4: the NAS entries reached over RadSec, DTLS and TCP
+        private TacacsDevices nextDevices; // S4b: the TACACS+ devices
         private VirtualServerTls nextRadsecTls; // S3: certificates of virtual servers with their own
         private VirtualServerTls nextTacacsTls;
 
@@ -202,6 +186,9 @@ final class ServerReload {
             if (radsecAgent != null) { // S4: indexes kept, new entries after them
                 nextEntries = radsecAgent.nextEntries(raw, fresh);
             }
+            if (tacacsAgent != null) {
+                nextDevices = tacacsAgent.nextDevices(raw, fresh);
+            }
             if (radsecAgent != null) { // a certificate that does not load fails the reload before anything changed
                 nextRadsecTls = VirtualServerTls.of(next, VirtualServers.RADSEC_TLS, radsecAgent.ownTls());
             }
@@ -255,6 +242,9 @@ final class ServerReload {
             registry.replace(fresh);
             if (radsecAgent != null) { // after the registry: an index's entry and its address lookup agree
                 radsecAgent.entries(nextEntries);
+            }
+            if (tacacsAgent != null) {
+                tacacsAgent.devices(nextDevices);
             }
             if (authAgent != null) {
                 authAgent.rejectDelay(delay);

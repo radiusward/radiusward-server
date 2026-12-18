@@ -37,7 +37,6 @@ final class TacacsDispatcher {
 
     private final TacacsAgent agent;
     private final TacacsConfig config;
-    private final TacacsConfig.Device[] devices;
     private final PeerSlots<TacacsConnection> connections;
 
     /** The packet being handled: wrapped by {@link #packet}, read by the services. */
@@ -66,23 +65,19 @@ final class TacacsDispatcher {
     TacacsDispatcher(
             TacacsAgent agent,
             TacacsConfig config,
-            TacacsConfig.Device[] devices,
             PeerSlots<TacacsConnection> connections,
             TacacsLink link,
             TacacsAuthorizations authorizations,
             TacacsClusterLink cluster,
             int serverId,
-            String[] names,
-            int[] deviceIds,
             UnsafeBuffer[] virtualServerNames) {
         this.agent = agent;
         this.config = config;
-        this.devices = devices;
         this.connections = connections;
         this.authorizations = authorizations;
-        this.logins = new TacacsLogins(this, header, link, names);
-        this.accounting = new TacacsAccounting(
-                this, header, cluster, config.accountingPending(), serverId, deviceIds, virtualServerNames);
+        this.logins = new TacacsLogins(this, header, link);
+        this.accounting =
+                new TacacsAccounting(this, header, cluster, config.accountingPending(), serverId, virtualServerNames);
     }
 
     /** The answers of the workers (logins, authorization) and the cluster (accounting); the work done. */
@@ -95,6 +90,33 @@ final class TacacsDispatcher {
     }
 
     /** The agent's clock, read once per pass; the services time their sessions by it. */
+    /**
+     * The plain key of a connection's device, as reloaded; a device a reload removed or changed has its connection
+     * closed (S4b), and until then its packets cannot be read.
+     */
+    private byte[] key(TacacsConnection c) throws IOException {
+        TacacsConfig.Device d = agent.devices().device(c.device);
+        if (d == null || d.key() == null) {
+            throw new IOException("its device no longer has a key: removed or changed by a reload");
+        }
+        return d.key();
+    }
+
+    /** Device {@code index}'s name, as reloaded; {@code null} for one removed. */
+    String deviceName(int index) {
+        return agent.devices().name(index);
+    }
+
+    /** Device {@code index}'s NAS entry id, as reloaded. */
+    int nasId(int index) {
+        return agent.devices().nasId(index);
+    }
+
+    /** The virtual servers' names after a reload (S4b): a new one's records name it. */
+    void virtualServerNames(UnsafeBuffer[] names) {
+        accounting.virtualServerNames(names);
+    }
+
     long now() {
         return agent.now();
     }
@@ -144,7 +166,7 @@ final class TacacsDispatcher {
             throw new IOException(c.tls() ? "obfuscated TACACS+ over TLS" : "unobfuscated plain TACACS+");
         }
         if (!c.tls()) {
-            obfuscation.apply(header, buffer, devices[c.device].key());
+            obfuscation.apply(header, buffer, key(c));
         }
         if (c.single == TacacsConnection.SINGLE_UNKNOWN) {
             c.single = config.singleConnect() && header.singleConnect()
@@ -343,7 +365,7 @@ final class TacacsDispatcher {
     /** A reply written in clear to {@code view} (over {@code bytes}): obfuscated by its own header, then sent. */
     void send(TacacsConnection c, UnsafeBuffer view, ByteBuffer bytes, int length) throws IOException {
         if (!c.tls()) {
-            obfuscation.apply(view, 0, length, devices[c.device].key());
+            obfuscation.apply(view, 0, length, key(c));
         }
         bytes.clear().limit(length);
         c.send(bytes);

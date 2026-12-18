@@ -30,8 +30,11 @@ final class TacacsLink {
      */
     static final int MAX_CONNECTIONS = 0xFFFF;
 
-    /** The devices, as the NAS entries whose secret signs their Access-Requests; a request carries its index. */
-    final NasClient[] clients;
+    /**
+     * The devices, as the NAS entries whose secret signs their Access-Requests; a request carries its index. Replaced
+     * by a reload (S4b); {@code null} at an index it removed.
+     */
+    volatile NasClient[] clients;
 
     final RingBuffer toAuth = ring();
     final RingBuffer fromAuth = ring();
