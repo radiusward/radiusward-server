@@ -26,6 +26,7 @@ java -jar distribution/target/radiusward.jar server --config config/local/server
 | Wiring | `RadiusServer`, `ServerAssembly`, `ServerMain`: dictionary, embedded media driver, rings, agents and threads; SIGHUP reload, drain on SIGTERM |
 | Accounting | `UdpAgent` and `ClusterClientAgent`: validate, deduplicate, extract, submit to the cluster, answer after the commit ([ADR 0006](../docs/adr/0006-nio-udp-transport.md), [ADR 0011](../docs/adr/0011-gateway-pipeline.md)) |
 | NAS entries | `NasRegistry`, `DynamicClients`: NAS by source address, secret and Message-Authenticator policy, optionally looked up in SQL |
+| Virtual servers | `VirtualServers`, `ServerReload`, `ConfigDatabase`, `VirtualServersApi`: several RADIUS and TACACS+ services on ports of their own, each with its NAS entries, from the file or a configuration database, changed by a reload ([ADR 0074](../docs/adr/0074-virtual-servers.md)) |
 | Authentication | `AuthAgent`, `AccessWorker`, `AuthStores`: Access-Requests decided on worker threads from identity stores and credential verifiers ([ADR 0020](../docs/adr/0020-authentication-path.md)) |
 | EAP | `EapAuthenticator`: MD5, TLS, PEAP, TTLS, TEAP, pwd, SIM, AKA and AKA′ ([ADR 0026](../docs/adr/0026-eap-framework.md)) |
 | RadSec, DTLS, TCP | `RadsecAgent`, `DtlsServer`: RADIUS over TLS, DTLS 1.2 and plain TCP ([ADR 0034](../docs/adr/0034-radsec.md)) |
@@ -45,6 +46,13 @@ recovered.
 | **Wiring** | |
 | `RadiusServer`, `ServerAssembly`, `ServerConfig`, `ServerMain`, `ServerStats` | the RADIUS server and how it is put together: dictionary, embedded media driver, rings, agents and threads, management; `server.*`; the `radiusward server` entry point (SIGHUP reload, drain on SIGTERM); counters |
 | `AuthPlugins` | identity stores and credential verifiers given in code to a server started in code (an embedded one, a test), besides the plug-ins on the class path and in `auth.plugins.dir` |
+| **Virtual servers** | |
+| `VirtualServers`, `VirtualServerDirectory`, `VirtualServerAuth`, `VirtualServerProxy`, `VirtualServerHandlers`, `VirtualServerStats` | `default` and the ones of `virtual-server.<name>.*` ([ADR 0074](../docs/adr/0074-virtual-servers.md)): the port a request arrives on decides which answers it; who each index is, for agents, workers and CoA; a virtual server's own `auth.*` and proxy settings or `default`'s, never a mix; a handler per virtual server; requests counted per virtual server |
+| `VirtualServerSockets`, `Listeners`, `PortPlan`, `PortKind`, `ConnectionPool`, `VirtualServerTls`, `StreamAgentCore` | the UDP sockets and stream listeners of every virtual server; what a reload does to a port (opened, closed, moved with the old one draining, a failed one tried again); a connection pool per virtual server and transport; certificates of virtual servers with their own; what `RadsecAgent` and `TacacsAgent` share of this |
+| `StreamClients`, `TacacsDevices`, `StableIndexes`, `ReloadCloses` | the NAS entries reached over RadSec, DTLS and TCP and the TACACS+ devices, by an index that a reload keeps and never gives to another entry; which connections a reload closes: those bound before its table |
+| `ServerReload`, `ReloadPart`, `ReloadSummary`, `RestartOnly`, `Rollback` | a reload in two steps, check and commit, a failure leaving everything as it was; what each stream agent takes from it; what it changed, for the log and `POST /reload`; settings only a restart changes, refused by a reload; what a start or reload opened, closed again on failure |
+| `ConfigDatabase`, `ConfigJdbc`, `ConfigStore`, `ConfigSource`, `ConfigRow`, `ConfigRowProperties`, `ConfigWrites`, `ConfigDatabaseSchema`, `SecretSeal`, `PortStateRow` | virtual servers from PostgreSQL (`radiusward_config.virtual_server`), read every `config.sql.poll` and applied as a reload; writes through the API with `If-Match`; catch-all secrets sealed with AES-256-GCM under `config.secrets.key-file`; each server's ports in `server_port_state`; the SQL for a DBA |
+| `VirtualServersApi`, `ApiTokens`, `JsonBody`, `ServerState` | `/virtual-servers` on the management port; an API's own token and each virtual server's, compared in constant time; strict JSON request bodies; `/health`, `/ready`, `/state`, `/metrics` |
 | **Accounting** | |
 | `UdpAgent`, `UdpReceiver` | owns the accounting socket: validate, NAS lookup, authenticators, response cache, extract, event keys, submit; builds and sends the response after commit; the socket read in batches, shared with RadSec's requests |
 | `ClusterClientAgent` | owns the Aeron Cluster client: `tryClaim` into the cluster, polls egress while back-pressured, reconnects |
@@ -74,7 +82,7 @@ recovered.
 | **RadSec, DTLS, TCP** | |
 | `RadsecAgent`, `StreamConnection`, `StreamPeer`, `DtlsServer`, `PeerSlots`, `EngineLoop`, `RadsecPeers`, `RadsecLink`, `RadsecConfig`, `HandshakeTasks` | RadSec: TLS over TCP with `SSLEngine`, NAS by address and certificate, packets to the auth and accounting agents and replies back through rings by connection and generation, the socket, TLS records, handshake tasks and output of a stream connection, RADIUS or TACACS+, in `StreamPeer`, the slots and generations of either transport in `PeerSlots`, the `SSLEngine` loops of these and of the TLS and DTLS home server clients once in `EngineLoop` ([ADR 0034](../docs/adr/0034-radsec.md)); RADIUS over DTLS 1.2 on the same agent ([ADR 0038](../docs/adr/0038-dtls.md)); RADIUS over plain TCP ([ADR 0045](../docs/adr/0045-radius-over-tcp.md)); certificate checks and OCSP of TLS and DTLS handshakes on a small pool of their own (`HandshakeTasks`), a full pool refusing the handshake ([ADR 0033](../docs/adr/0033-client-certificates.md)) |
 | **TACACS+** | |
-| `TacacsAgent`, `TacacsConnection`, `TacacsConfig` | TACACS+ ([ADR 0070](../docs/adr/0070-tacacs-plus.md)): TLS 1.3 and plain listeners on one thread, devices bound by certificate or address and key through `RadsecPeers.bind`, each packet checked whole with `radiusward-tacacs-codec`, single-connection mode, limits in total and per device |
+| `TacacsAgent`, `TacacsDispatcher`, `TacacsConnection`, `TacacsConfig` | TACACS+ ([ADR 0070](../docs/adr/0070-tacacs-plus.md)): TLS 1.3 and plain listeners on one thread, devices bound by certificate or address and key through `RadsecPeers.bind`, each packet checked whole with `radiusward-tacacs-codec`, single-connection mode, limits in total and per device |
 | `TacacsRules`, `TacacsRulesFile`, `TacacsAuthorizations`, `TacacsAuthorizer` | TACACS+ command authorization: the rules file (device groups, command sets, rules; first match, deny by default) read again when it changes, and the slots through which the agent hands requests to workers of their own that look up the user's groups in the identity stores and decide |
 | `TacacsLogins`, `TacacsSessions`, `TacacsAccessRequests`, `TacacsLink`, `TacacsVersionWarnings` | TACACS+ authentication (`TacacsLogins`): the START checked, ASCII prompts and CONTINUEs, a login with the wrong header minor version refused with ERROR and logged at most once a minute per device; the sessions of a connection (prompts, sequence numbers, timeouts), each login written as a signed Access-Request (PAP, CHAP, MS-CHAPv1/v2, ASCII, `enable` as `$enab<level>$`) and decided by the `AuthAgent`'s workers through a ring, its answer routed back by connection, session and their generations |
 | `TacacsAccounting`, `TacacsAccountingPending`, `TacacsClusterLink` | TACACS+ accounting: each record to the cluster as a `TacacsAccounting` command and answered SUCCESS only after its commit, as for RADIUS; kept until then and sent again after a new leader; without a cluster ERROR |
@@ -121,9 +129,14 @@ nas.local.message-authenticator=optional
 | `tacacs.*` | [TACACS+](../docs/configuration.md#tacacs-server) |
 | `proxy.enabled`, `realm.<id>.*`, `pool.<id>.*`, `home.<id>.*` | [Proxying](../docs/configuration.md#proxying-server) |
 | `coa.*` | [CoA and Disconnect](../docs/configuration.md#coa-and-disconnect-server) |
+| `virtual-server.<name>.*`, `config.api.token` | [Virtual servers](../docs/configuration.md#virtual-servers-server) |
+| `config.sql.*`, `config.secrets.key-file` | [Virtual servers from the configuration database](../docs/configuration.md#virtual-servers-from-the-configuration-database-server) |
 
-NAS entries, identity stores, counters, pools, TOTP, CUI, the reject delay, rules, the TACACS+ rules and trace conditions reload on
-SIGHUP or `POST /reload` ([ADR 0054](../docs/adr/0054-config-reload.md)); everything else needs a restart.
+NAS entries, identity stores, counters, pools, TOTP, CUI, the reject delay, rules, the TACACS+ rules and trace conditions, and
+the virtual servers with their ports, connection pools, certificates, the NAS entries reached over RadSec, DTLS and TCP and
+the TACACS+ devices reload on SIGHUP or `POST /reload` ([ADR 0054](../docs/adr/0054-config-reload.md)); `default`'s listeners
+and pools, which transports run and each virtual server's proxy settings need a restart, and a reload that changes them is
+refused.
 
 ## Requirements
 

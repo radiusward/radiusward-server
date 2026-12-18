@@ -44,6 +44,7 @@ sink.partner.secret  = ${env:PARTNER_ACCT_SECRET}
 |---|---|---|
 | `sink.<name>.mode` | — | must be `sessions+events` (the sink forwards events) |
 | `sink.<name>.realms` | — (required) | realms to forward, comma-separated, case-insensitive; `*` for every realm |
+| `sink.<name>.virtual-servers` | `default` | the virtual servers whose events are forwarded, comma-separated; `*` for every one |
 | `sink.<name>.servers` | — (required) | home servers, `host[:port]`, tried in order; port `1813`, or `2083` with `tls` |
 | `sink.<name>.secret` | — (`radsec` with `tls`) | the home servers' shared secret; required over UDP |
 | `sink.<name>.transport` | `udp` | `udp` or `tls` (RadSec) |

@@ -35,6 +35,7 @@ LINUX_TESTS_ARGS="-Dradiusward.outage.minutes=3 -Dradiusward.purge.minutes=8" sc
 | `PurgeIT` | steady load (`radiusward.purge.minutes`, default 60), snapshots every minute | archive bounded, nothing acknowledged missing |
 | `UpgradeFromReleaseIT` | members, RADIUS servers and the PostgreSQL export on the previous release's image (`radiusward.previous.image`, now 0.5.0) with sessions, snapshots and rows; each member replaced in turn by the build under test (followers first, the leader last, same data volume), then each RADIUS server, under load | nothing acknowledged before or during the upgrade missing from the state or PostgreSQL; the release's events sent again are duplicates; the new state version active |
 | `SystemdFailoverIT` | systemd as PID 1, the shipped units: leader's member SIGKILLed, a follower stopped and started, a RADIUS server reloaded, another stopped (drain) | `Restart=on-failure` brings the member back, a stop ends `inactive`, the draining RADIUS server is not ready, nothing acknowledged missing, every unit `active` again |
+| `ConfigDatabaseOutageIT` | the configuration database (PostgreSQL) stopped while a virtual server written through the API runs | the virtual server keeps answering its NAS, `/state` says the database cannot be read, writes get 503; once it is back a deletion reaches both RADIUS servers |
 
 `ContainerCluster` is the harness: static addresses, `kill`, `restart`, `powerLoss`, `isolate`/`heal`, `upgrade` (a
 release container replaced by the build under test), `awaitLeader`, `awaitConverged`, `tacacsLoad` and

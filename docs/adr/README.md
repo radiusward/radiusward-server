@@ -44,7 +44,7 @@
 | [0040](0040-ttls-inner-methods.md) | TTLS with CHAP, MS-CHAPv1 and EAP inside (MS-CHAPv2, GTC, MD5); challenges from the tunnel, MS-CHAPv1 exported at its own length | Accepted |
 | [0041](0041-teap.md) | TEAP (RFC 7170/9930): inner EAP or Basic-Password-Auth, Crypto-Binding as wpa_supplicant/hostapd, machine and user chaining | Accepted |
 | [0042](0042-eap-pwd.md) | EAP-pwd (RFC 5931), group 19, cleartext or NT-hash preparation, own P-256 arithmetic | Accepted |
-| [0043](0043-coa-relay.md) | CoA and Disconnect from home servers relayed to the NAS of the user's session, answered with their Proxy-State | Accepted |
+| [0043](0043-coa-relay.md) | CoA and Disconnect from home servers relayed to the NAS of the user's session, answered with their Proxy-State; only for users of realms proxied to that home server | Accepted |
 | [0044](0044-inner-tunnel-proxying.md) | Tunnels end here, the inner user of a proxied realm is checked by its home server (PAP, CHAP, MS-CHAPv2 with its keys) | Accepted |
 | [0045](0045-radius-over-tcp.md) | RADIUS over plain TCP (RFC 6613) in the RadSec agent: NAS by address, its own secret, ports keep their kind | Accepted |
 | [0046](0046-dynamic-clients.md) | NAS entries looked up on demand in SQL (`nas` table), off the packet path, copy-on-write table, lifetimes | Accepted |
@@ -75,6 +75,6 @@
 | [0071](0071-exporter-allocation.md) | Exporter allocation: the PostgreSQL sink writes its COPY data as bytes straight from the attributes (X2), the attribute JSON and export records as bytes for PostgreSQL, File and Kafka (X4); decode-once (X1) and attribute views instead of copies (X3) measured and dropped | Accepted |
 | [0072](0072-bounded-sweep.md) | Bounded sweep: at most 10,000 idle sessions closed per sweep, the next one 100 ms later (state version 9; chosen by session key, the same on every member, from state version 11), and exporter batches bounded by their rows plus one log entry | Accepted |
 | [0073](0073-http-identity-store.md) | An HTTP identity store and credential verifier: a fixed JSON contract with every request attribute (canonical JSON version 2, vendor-specific and unknown ones included), reply items for any attribute, bounded waiting, HTTPS by default | Accepted |
-| [0074](0074-virtual-servers.md) | Virtual RADIUS servers split by ports: own NAS clients, secrets, stores, EAP and certificates, state keyed by virtual server; from the file or a configuration database written through an API; port state as written rows | Accepted |
+| [0074](0074-virtual-servers.md) | Virtual RADIUS servers split by ports: own NAS clients, secrets, stores, EAP and certificates, state keyed by virtual server; from the file or a configuration database written through an API; port state as written rows; listeners, pools, certificates and entries changed by a reload | Accepted |
 
 Format: context, decision, consequences. A superseded ADR stays and links to its replacement.

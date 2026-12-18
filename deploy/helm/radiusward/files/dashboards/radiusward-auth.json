@@ -563,8 +563,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (store, result) (rate(radiusward_server_store_lookups_total{namespace=~\"$namespace\",server=~\"$server\"}[5m]))",
-          "legendFormat": "{{store}} {{result}}",
+          "expr": "sum by (virtual_server, store, result) (rate(radiusward_server_store_lookups_total{namespace=~\"$namespace\",server=~\"$server\"}[5m]))",
+          "legendFormat": "{{store}} {{virtual_server}} {{result}}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -605,8 +605,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.5, sum by (store, le) (rate(radiusward_server_store_lookup_seconds_bucket{namespace=~\"$namespace\",server=~\"$server\"}[5m])))",
-          "legendFormat": "p50 {{store}}",
+          "expr": "histogram_quantile(0.5, sum by (virtual_server, store, le) (rate(radiusward_server_store_lookup_seconds_bucket{namespace=~\"$namespace\",server=~\"$server\"}[5m])))",
+          "legendFormat": "p50 {{store}} {{virtual_server}}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -614,8 +614,8 @@
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (store, le) (rate(radiusward_server_store_lookup_seconds_bucket{namespace=~\"$namespace\",server=~\"$server\"}[5m])))",
-          "legendFormat": "p95 {{store}}",
+          "expr": "histogram_quantile(0.95, sum by (virtual_server, store, le) (rate(radiusward_server_store_lookup_seconds_bucket{namespace=~\"$namespace\",server=~\"$server\"}[5m])))",
+          "legendFormat": "p95 {{store}} {{virtual_server}}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -623,8 +623,8 @@
         },
         {
           "refId": "C",
-          "expr": "histogram_quantile(0.99, sum by (store, le) (rate(radiusward_server_store_lookup_seconds_bucket{namespace=~\"$namespace\",server=~\"$server\"}[5m])))",
-          "legendFormat": "p99 {{store}}",
+          "expr": "histogram_quantile(0.99, sum by (virtual_server, store, le) (rate(radiusward_server_store_lookup_seconds_bucket{namespace=~\"$namespace\",server=~\"$server\"}[5m])))",
+          "legendFormat": "p99 {{store}} {{virtual_server}}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"

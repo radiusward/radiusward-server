@@ -94,11 +94,11 @@ groups:
           description: Look at radiusward_server_access_rejects_total by cause; a store that lost its users or a NAS with a wrong secret are common reasons.
 
       - alert: RadiuswardIdentityStoreUnavailable
-        expr: sum by (server, store) (rate(radiusward_server_store_lookups_total{result="unavailable"}[5m])) > 0
+        expr: sum by (server, virtual_server, store) (rate(radiusward_server_store_lookups_total{result="unavailable"}[5m])) > 0
         for: 5m
         labels: {severity: critical}
         annotations:
-          summary: "Identity store {{ $labels.store }} does not answer RADIUS server {{ $labels.server }}"
+          summary: "Identity store {{ $labels.store }}{{ if $labels.virtual_server }} of virtual server {{ $labels.virtual_server }}{{ end }} does not answer RADIUS server {{ $labels.server }}"
           description: Users it might know are not answered (never rejected on its behalf); the NAS retransmits.
 
       - alert: RadiuswardAuthWorkersSaturated
@@ -183,7 +183,7 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "Virtual server {{ $labels.virtual_server }}'s {{ $labels.pool }} pool on RADIUS server {{ $labels.server }} is over 90 % used"
-          description: "Its next connections will be refused once it is full; the other virtual servers are not affected. Raise virtual-server.<name>.radsec.connections, .dtls.associations or .tacacs.connections (default's: radsec.connections, radsec.dtls.associations, tacacs.connections) and restart, or look for a NAS or a flood opening connections it does not need."
+          description: "Its next connections will be refused once it is full; the other virtual servers are not affected. Raise virtual-server.<name>.radsec.connections, .dtls.associations or .tacacs.connections (a reload applies it; default's are radsec.connections, radsec.dtls.associations, tacacs.connections, with a restart), or look for a NAS or a flood opening connections it does not need."
 
       - alert: RadiuswardConnectionPoolRefusing
         expr: sum by (server, virtual_server, pool) (rate(radiusward_server_virtual_server_connections_refused_total[5m])) > 0
@@ -191,7 +191,7 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "RADIUS server {{ $labels.server }} refuses {{ $labels.pool }} connections of virtual server {{ $labels.virtual_server }}: its pool is full"
-          description: "Connections to this virtual server's ports are closed right after accepting (DTLS: ClientHellos dropped); the other virtual servers connect as before. Raise its pool and restart, or find the NAS or flood holding the slots."
+          description: "Connections to this virtual server's ports are closed right after accepting (DTLS: ClientHellos dropped); the other virtual servers connect as before. Raise its pool (a reload applies it; default's needs a restart), or find the NAS or flood holding the slots."
 
       # cluster backup (ADR 0065)
       - alert: RadiuswardBackupNotBackingUp

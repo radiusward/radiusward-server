@@ -36,7 +36,7 @@ The classes behind them:
 | Class | Role |
 |---|---|
 | `RadClient`, `Options` | the command line; a minimal `--key value` / `--flag` parser |
-| `PacketBuilder`, `PacketPrinter`, `UdpExchange`, `FixtureWriter` | `acct`, `auth`, `replay` and `decode` |
+| `PacketBuilder`, `PacketPrinter`, `UdpExchange`, `StreamExchange`, `FixtureWriter` | `acct`, `auth`, `replay` and `decode`; one request over UDP, or over a fresh TCP or RadSec connection |
 | `LoadCommand` | `load`: accounting, Access-Requests or EAP logins at a rate, over UDP or long-lived links |
 | `LoadGenerator`, `AccessLoad`, `EapLoad` over `RequestPorts` | the sessions; the Access-Requests beside them; whole EAP logins with the TLS-based methods |
 | `Transport`, `StreamLink` | how load travels: UDP, or long-lived links (TCP, RadSec, DTLS); one such link to one server, as a NAS keeps it |

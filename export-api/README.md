@@ -31,7 +31,7 @@ Gradle: `compileOnly("io.radiusward:radiusward-export-api")` for a plug-in (vers
 | `ExportedSessions` | a sink's stored sessions read back (`session(key)`: stopped, session seconds), and optionally its TACACS+ records (`tacacsRecords(device, task)`: their types in log order, one per event id), for `radiusward admin verify-export` |
 | `Batch` | the log range (`fromPosition`, `toPosition`], the lease `epoch`, the applied events, at most one snapshot per session, and the TACACS+ accounting records (the 7-argument constructor without them stays) |
 | `TacacsRecord` | one committed TACACS+ accounting record ([ADR 0070](../docs/adr/0070-tacacs-plus.md)): its record key as `eventId`, position, device, record type, user, port, remote address and arguments; exported in every storage mode |
-| `ExportEvent`, `SessionSnapshot` | an accounting event with its outcome, keys and raw attributes; a session's state with its `projectionVersion` |
+| `ExportEvent`, `SessionSnapshot` | an accounting event with its outcome, keys and raw attributes; a session's state with its `projectionVersion`; both, and `TacacsRecord`, name the virtual server the requests arrived on (`virtualServer`, `default` unless another; [ADR 0074](../docs/adr/0074-virtual-servers.md)), which `ExportJson` writes as `virtual_server` only for one other than `default` |
 | `SinkContext` | the sink's name, the member, its `sink.<name>.*` settings, the storage mode, and `attributes()` to decode raw attributes |
 | `Attributes` | `common(raw)` for typed columns, `json(raw, exclude)` for the canonical attribute JSON |
 | `ExportJson` | the JSON record of an event, session or TACACS+ record (`{"type":"event",…}`, `{"type":"session",…}`, `{"type":"tacacs",…}`), the one the file and Kafka sinks write |

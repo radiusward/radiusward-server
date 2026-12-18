@@ -653,8 +653,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "min(radiusward_tls_certificate_expiry_timestamp_seconds{namespace=~\"$namespace\",server=~\"$server\",use=\"tacacs\"}) - time()",
-          "legendFormat": "TACACS+ certificate",
+          "expr": "min by (use) (radiusward_tls_certificate_expiry_timestamp_seconds{namespace=~\"$namespace\",server=~\"$server\",use=~\"tacacs(:.*)?\"}) - time()",
+          "legendFormat": "{{use}}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"

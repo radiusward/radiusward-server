@@ -49,6 +49,7 @@ Status: ✅ covered · 🔜 planned (phase).
 | identical retransmit, same RADIUS server | answered from the response cache, no cluster round trip | e2e `RetransmitIT`, `UdpAgentTest` | ✅ |
 | retransmit with new Identifier / Acct-Delay-Time / other RADIUS server | same event keys, cluster duplicate, state unchanged | e2e `RetransmitIT`, `UdpAgentTest.eventKeysIgnoreIdentifierAndDelayForAllFixtures` | ✅ |
 | follower killed (-9) and restarted at once | waits for the stale mark file, catches up, same digest | e2e `NodeRestartIT` | ✅ |
+| leader restarted as the same member before the others notice | the RADIUS server's commands wait `server.cluster.answer.timeout`, then it drops its cluster session, connects again and answers (`cluster_unanswered` counted) | e2e `LeaderRestartIT` | ✅ |
 | snapshot + restart of every member | dedup state restored, old events are duplicates | e2e `SnapshotRestoreIT`, `SnapshotAndReplayTest` | ✅ |
 | Accounting-On/Off | all active sessions of the NAS stopped | e2e `AccountingOnOffIT`, `AccountingStateMachineTest` | ✅ |
 | Rolling upgrade with a state-machine rule change | old rule until every member runs the release, then all switch at one log position; an older member stops | e2e `RollingUpgradeIT`, `LocalClusterIT`, `StateVersionsTest` | ✅ |
@@ -88,6 +89,6 @@ Status: ✅ covered · 🔜 planned (phase).
 | the archive closes the exporter's control session (seen while busy in an election) | the exporter steps back, connects to the archive with a new client and takes the lease again; before 2026-12-08 it kept the closed client, failed on every retry and kept renewing its lease, so nobody exported | `ExporterIT.aLostArchiveConnectionIsMadeAgain` | ✅ |
 | re-export a range | `admin resync`; idempotent, same rows | `PostgresExportIT`, `ExportStateTest` | ✅ |
 | three members migrate the schema at once | migrated once; `validate` refuses a changed or missing schema; `none` runs no DDL | `PostgresSinkTest` | ✅ |
-| log grows without bound | purged below second-latest snapshot / slowest required sink / slowest member; a stopped member still catches up | `LogPurgeIT`, linux `PurgeIT` | ✅ |
+| log grows without bound | purged below second-latest snapshot / the snapshot at or below the slowest required sink's checkpoint / slowest member; a stopped member still catches up | `LogPurgeIT`, linux `PurgeIT` | ✅ |
 | backlog drain rate | faster than intake for every storage variant | linux `ExportThroughputIT` | ✅ |
 | 2M sessions with the exporter and its replica | members stay within 1 GiB | linux `OverloadIT` | ✅ |

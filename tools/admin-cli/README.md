@@ -27,7 +27,7 @@ docker run --rm radiusward:dev admin state --members h0,h1,h2     # the image
 | `verify-acks` | every session's last acknowledged event (from `radclient load --ack-log`) is in the replicated state |
 | `sinks` | per sink: checkpoint, lag in bytes, lease owner and epoch, required, detached, resync pending |
 | `resync` | moves a sink's checkpoint (also backwards), fences its exporter with a new epoch and re-attaches it; the next exporter re-exports from there. Sinks are idempotent, so exporting again changes nothing; the log must still hold the position (`radiusward_log_start_bytes`) |
-| `export-schema` | the full SQL of a built-in sink (`postgres`), with its `schema_version` rows, for DBAs (`schema.manage=none`) |
+| `export-schema` | the full SQL of a built-in sink (`postgres`), with its `schema_version` rows, for DBAs (`schema.manage=none`); `--type config`: the RADIUS servers' configuration database (`config.sql.schema.manage=none`) |
 | `verify-export` | every session of an ack log is in the export with at least the acknowledged progress; with `--members` it must equal the replicated session. The export: the PostgreSQL sink's `accounting_session` (`--jdbc-url`), or a sink read back through its plug-in (`--config` with the members' file, `--sink <name>`; the Kafka sink). With `--tacacs-ack-log` (from `radclient tacacs load`) instead: every acknowledged TACACS+ accounting record is in the export, none more than once; records sent but never acknowledged may be there or not ([ADR 0070](../../docs/adr/0070-tacacs-plus.md)) |
 | `activate-version` | switches the cluster to a newer state-machine version at this log position; refused unless every member runs a release that knows it (normally automatic, see [release.md](../../docs/operations/release.md#upgrading-a-cluster)) |
 | `disconnect`, `coa` | Disconnect-Request or CoA-Request to every session of `--user`, or to `--nas` + `--session`, through a RADIUS server's CoA API (`--server`, token from `--token` or `RADIUSWARD_COA_API_TOKEN`); exit 1 unless every session acknowledged ([ADR 0036](../../docs/adr/0036-coa-and-session-identity.md)) |
@@ -43,7 +43,7 @@ radiusward admin state          --members h0,h1,h2 [--base-port 9000] [--egress-
 radiusward admin verify-acks    --members h0,h1,h2 --ack-log acks.csv --nas-id 1001
 radiusward admin sinks          --members h0,h1,h2
 radiusward admin resync         --members h0,h1,h2 --sink pg --position 0
-radiusward admin export-schema  [--type postgres]
+radiusward admin export-schema  [--type postgres|config]
 radiusward admin verify-export  --jdbc-url jdbc:postgresql://db/radius --jdbc-user u --jdbc-password p \
                                 --ack-log acks.csv --nas-id 1001 [--members h0,h1,h2]
 radiusward admin verify-export  --config /etc/radiusward/cluster.properties --sink kafka \
@@ -52,6 +52,7 @@ radiusward admin verify-export  --jdbc-url jdbc:postgresql://db/radius --tacacs-
                                 --nas-id 1001                       # TACACS+ records; or --config … --sink kafka
 radiusward admin activate-version --members h0,h1,h2 --version 7
 radiusward admin disconnect     --server http://server-a:9190 --user alice          # or --nas <entry> --session <id>
+                                [--virtual-server <name>]            # whose user; default: default's
 radiusward admin coa            --server http://server-a:9190 --user alice --attributes 'Session-Timeout = 600'
 radiusward admin tacacs-check   --rules /etc/radiusward/tacacs.rules --user dave --groups Helpdesk \
                                 --device access-1 --command 'configure terminal'      # DENY denied by show-only of line 16

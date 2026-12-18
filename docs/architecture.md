@@ -88,8 +88,8 @@ SIM sequence numbers — in the cluster: [ADR 0020](adr/0020-authentication-path
     an event that is not newer is a duplicate and gets the original outcome;
   - Stop tombstones and a short exact-key window for events without a monotonic field;
   - memory scales with concurrent sessions (~80 B each), not with event volume — see ADR 0003/0004;
-  - streamed snapshots; hourly automatic snapshot + log purge below
-    `min(snapshot position, slowest required sink checkpoint)`.
+  - streamed snapshots; hourly automatic snapshot + log purge below the second-latest snapshot, the snapshot under
+    the slowest required sink's checkpoint and the slowest member (ADR 0014).
 - Logical event key excludes `Acct-Delay-Time` and the RADIUS Identifier; one key for every vendor (`EventKeys`),
   checked against the fixtures of Cisco, Juniper, MikroTik, Huawei, Meraki, Ruckus and the others.
 

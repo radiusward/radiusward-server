@@ -32,7 +32,7 @@ A TACACS+ device is a NAS entry with a RADIUS secret like any other: the RADIUS 
 Access-Request of its logins with it.
 
 A [virtual server](configuration.md#virtual-servers-server) may have TACACS+ ports of its own
-(`virtual-server.<name>.tacacs.tls.port`, `.tacacs.plain.port`) with the same certificate and CA: its devices
+(`virtual-server.<name>.tacacs.tls.port`, `.tacacs.plain.port`) with `default`'s certificate and CA, or its own (`virtual-server.<name>.tacacs.tls.*`): its devices
 (`nas.<name>.virtual-server`) connect there, are found only among its entries, and log in with its identity stores.
 The rules file is shared and names devices.
 

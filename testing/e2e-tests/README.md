@@ -27,5 +27,11 @@ logs in the message, since the temp directory is not kept in CI.
 | `VendorFixturesIT` | all 33 vendor fixtures acknowledged and replicated |
 | `ConfigReloadIT` | SIGHUP to a RADIUS server whose NAS entry named the wrong address and now names the right one: the NAS is answered after the reload, the process keeps running |
 | `KafkaPluginIT` | the release's Kafka plug-in zip in `export.plugins.dir` of members started from `radiusward.jar`: the sink type is found and opened, the Kafka client logs into the member's log (no broker needed) |
+| `CoaAcrossServersIT` | a session accounted through one RADIUS server is disconnected through the other's API |
+| `LeaderRestartIT` | the leader restarts and is elected again before the others notice: the RADIUS servers connect again and accounting goes on |
+| `RadsecFailoverIT` | a RADIUS server killed under RadSec load: waiting requests go through the other, nothing acknowledged is lost |
+| `TacacsFailoverIT` | `kill -9` of the leader under TACACS+ accounting: every record acknowledged in the end and committed once |
+| `VirtualServersIT` | virtual servers with their own ports, NAS entries and users; one added by SIGHUP; a NAS that is not its entry gets no answer |
+| `VirtualServersDatabaseIT` | a virtual server written through one RADIUS server's API serves on both, survives a restart, and is deleted from both (PostgreSQL: skipped without Docker, required in CI) |
 
 Process logs of failed tests stay in their temp directory (path in the failure message).
