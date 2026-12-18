@@ -389,7 +389,7 @@ class VirtualServersTest {
                         "virtual-server.h.tacacs.tls.port",
                         "2300"),
                 -1,
-                "virtual-server.h.tacacs.tls.port: needs tacacs.tls.ca");
+                "virtual-server.h.tacacs.tls.port: needs a certificate, its own");
         refused(
                 config(
                         "tacacs.enabled",

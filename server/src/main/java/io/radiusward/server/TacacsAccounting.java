@@ -84,16 +84,15 @@ final class TacacsAccounting {
 
     /** Virtual server {@code index}'s name as written to the cluster; empty for default's and an unknown index. */
     private UnsafeBuffer virtualServerName(int index) {
-        return index > 0 && index < virtualServerNames.length && virtualServerNames[index] != null
-                ? virtualServerNames[index]
-                : NO_NAME;
+        UnsafeBuffer[] names = virtualServerNames; // once: a reload may replace it with a shorter one meanwhile
+        return index > 0 && index < names.length && names[index] != null ? names[index] : NO_NAME;
     }
 
     private static final UnsafeBuffer NO_NAME = new UnsafeBuffer(new byte[0]);
 
     /**
-     * The names of the virtual servers with TACACS+ listeners, by index, encoded once: their listeners are fixed at
-     * start, so no record allocates its name.
+     * The names of the virtual servers with TACACS+ listeners, by index, encoded once per change of the virtual
+     * servers, so no record allocates its name.
      */
     private volatile UnsafeBuffer[] virtualServerNames; // replaced when a reload adds a virtual server
 

@@ -240,10 +240,13 @@ nas.harbour-aps.virtual-server = harbour-guests
   has its connections closed, as an open plain connection would go on with a key the device no longer uses; up to
   65,535 devices may be given an index between restarts.
 
-  Still with a restart only: `default`'s ports, pools and certificates; giving an existing virtual server authentication
-  settings of its own or taking them away; a new virtual
-  server with proxy settings of its own; and API tokens (a reload that tries any but the last is refused and changes
-  nothing). A removed virtual server's number is not given to another until a restart; after 255 added since start a
+  Still with a restart only, and refused by a reload that changes them rather than accepted and ignored: `default`'s
+  address, ports and pools (`server.listen.*`, `server.auth.port`, `radsec.port`, `radsec.connections`,
+  `radsec.dtls.*`, `radius.tcp.*` ports, `tacacs.*` ports, `tacacs.connections`); turning authentication, RadSec, DTLS,
+  TCP or TACACS+ on or off; `default`'s certificates; an existing virtual server's proxy settings (`proxy`, `realm`,
+  `pool`, `home`), a new virtual server with its own; giving an existing virtual server authentication settings of its
+  own or taking them away; a TACACS+ TLS port of a virtual server left without a certificate, its own or `default`'s;
+  and API tokens (a reload that tries any but the last is refused and changes nothing). A removed virtual server's number is not given to another until a restart; after 255 added since start a
   reload asks for one. Its own stores close 30 s after it is removed, so requests already with the workers finish.
 - **Renaming** a virtual server is removing one and adding another: open sessions keep the old name's user keys, so
   Simultaneous-Use and CoA by user under the new name do not see them until they end.
@@ -304,7 +307,13 @@ UPDATE radiusward_config.virtual_server
   previous one is kept, sealed, with the time it stops being accepted.
 - **An unreachable database** keeps every virtual server as it is and is reported (`configDatabase.error`); a start
   waits `config.sql.start.timeout` for it, then fails.
-- **Reload** (SIGHUP, `POST /reload`) reads the file again with the rows in use.
+- **Reload** (SIGHUP, `POST /reload`) reads the file again with the rows in use. Rows a reload refused stay
+  refused and do not fail it: when the file and every row do not reload together, the file goes in with the rows
+  that run and the others are tried one at a time. A file that does not reload even then is refused whole.
+- **A refused row** is named by the key at fault (two rows on one port: the one that came second), and is tried again
+  at the next check when it failed for something other than its settings (a store that would not open, a file
+  missing a moment), though nothing changed. Rows tried one at a time get as many passes as apply something, so a row
+  taking the port another leaves gets in.
 - **Seen in** `/state` (`configDatabase`: rows, applied, last check, error, refused; a virtual server's `source` is
   `database`) and `GET /virtual-servers` (`source`).
 - **Port state** (V6d): on every check each RADIUS server writes its ports to `server_port_state` (server id, virtual

@@ -302,8 +302,12 @@ public final class RadiusServer implements AutoCloseable {
         for (int i = 1; i < delays.length; i++) {
             server.rejectDelay(i, delays[i]);
         }
+        server.restartOnly = RestartOnly.of(config); // what a reload may not change
         return server;
     }
+
+    /** The settings read at start only, which a reload may not change; {@code null} for a server built in a test. */
+    private volatile RestartOnly restartOnly;
 
     public static java.util.function.Function<Dictionary, AccessHandler> storeHandler(
             io.radiusward.common.config.Config config, AuthConfig auth) {
@@ -483,7 +487,7 @@ public final class RadiusServer implements AutoCloseable {
      * restart only (ADR 0074). Nothing is opened or kept; the write API checks a change with it first (V6c).
      */
     public synchronized void checkReload(io.radiusward.common.config.Config raw) {
-        reloads.check(raw, virtualServers);
+        reloads.check(raw, virtualServers, restartOnly);
     }
 
     /**
@@ -496,7 +500,7 @@ public final class RadiusServer implements AutoCloseable {
      * @throws io.radiusward.common.config.ConfigException if the configuration does not load
      */
     public synchronized String reload(io.radiusward.common.config.Config raw) {
-        try (ServerReload.Plan plan = reloads.prepare(raw, virtualServers)) {
+        try (ServerReload.Plan plan = reloads.prepare(raw, virtualServers, restartOnly)) {
             String summary = plan.commit(tracer, retireGrace);
             this.virtualServers = plan.next();
             configReloads.incrementAndGet();
@@ -555,6 +559,11 @@ public final class RadiusServer implements AutoCloseable {
 
     /** How long a removed virtual server's own handler stays open for requests already with the workers. */
     private volatile java.time.Duration retireGrace = java.time.Duration.ofSeconds(30);
+
+    /** The handlers by virtual server index; for tests. */
+    VirtualServerHandlers virtualServerHandlers() {
+        return virtualServerHandlers;
+    }
 
     /** For tests: a shorter grace than 30 s before a removed virtual server's own handler closes. */
     void retireGrace(java.time.Duration grace) {

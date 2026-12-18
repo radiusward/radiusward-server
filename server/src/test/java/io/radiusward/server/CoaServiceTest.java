@@ -246,6 +246,33 @@ class CoaServiceTest {
         assertThat(await(f).outcome()).isEqualTo(DynamicAuthorization.Outcome.ACK);
     }
 
+    /**
+     * A device behind an entry of another virtual server is found there, not in default's alone; an address that is
+     * an entry of two virtual servers is ambiguous, so none is guessed (default's secret would be the wrong one).
+     */
+    @Test
+    void aDeviceIsFoundBehindTheEntryOfWhicheverVirtualServerHasItAndNeverGuessed() throws Exception {
+        io.radiusward.common.config.Config config = io.radiusward.common.config.Config.of(Map.of(
+                "virtual-server.harbour.accounting.port", "0",
+                "nas.campus.address", "10.1.0.0/24",
+                "nas.campus.secret", "campus-secret",
+                "nas.lobby.address", "10.1.0.0/24",
+                "nas.lobby.secret", "lobby-secret",
+                "nas.lobby.virtual-server", "harbour",
+                "nas.dock.address", "10.2.0.0/24",
+                "nas.dock.secret", "dock-secret",
+                "nas.dock.virtual-server", "harbour"));
+        CoaService coa = service("127.0.0.1", NasRegistry.configured(config));
+        ClusterQueries.Session behindDock = session(77, attrs(4, new byte[] {10, 2, 0, 5}, 44, "s-1"));
+        assertThat(coa.nasOf(behindDock).name())
+                .as("harbour's entry: default has none there")
+                .isEqualTo("dock");
+        ClusterQueries.Session ambiguous = session(78, attrs(4, new byte[] {10, 1, 0, 5}, 44, "s-2"));
+        assertThat(coa.nasOf(ambiguous))
+                .as("an entry of default and of harbour: not known whose, so none")
+                .isNull();
+    }
+
     @Test
     void aSessionWithoutIdentityOrNasIsUnreachable() throws Exception {
         CoaService coa = service("127.0.0.1", single("ap", 1));

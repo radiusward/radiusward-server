@@ -8,6 +8,7 @@ import io.radiusward.common.config.Config;
 import io.radiusward.common.config.ConfigException;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -27,19 +28,29 @@ final class ConfigRowProperties {
         this.seal = seal;
     }
 
-    /** The name of the row a message is about: one whose {@code virtual-server.<name>.} it names. */
+    /**
+     * The name of the row a message is about: the one it names first, as a refusal starts with the key at fault
+     * ("virtual-server.pier.accounting.port: … already taken by virtual-server.harbour…" is pier's, not harbour's).
+     */
     static String rowOf(String message, Set<String> names) {
         if (message == null) {
             return null;
         }
+        String first = null;
+        int at = Integer.MAX_VALUE;
         for (String name : names) {
-            if (message.contains("virtual-server." + name + ".")
-                    || message.contains("virtual-server." + name + ":")
-                    || message.contains("nas." + catchAllEntry(name) + ".")) {
-                return name;
+            for (String mention : List.of(
+                    "virtual-server." + name + ".",
+                    "virtual-server." + name + ":",
+                    "nas." + catchAllEntry(name) + ".")) {
+                int i = message.indexOf(mention);
+                if (i >= 0 && i < at) {
+                    at = i;
+                    first = name;
+                }
             }
         }
-        return null;
+        return first;
     }
 
     /**

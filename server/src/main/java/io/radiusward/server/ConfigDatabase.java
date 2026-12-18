@@ -263,29 +263,51 @@ final class ConfigDatabase implements AutoCloseable {
         }
         error = null;
         lastCheck = Instant.now();
-        if (rows.equals(lastRead)) {
+        if (rows.equals(lastRead) && !retry) {
             return false;
         }
         lastRead = rows;
         refused = new TreeMap<>();
         Map<String, ConfigRow> wanted = shaped(rows);
         if (wanted.equals(applied)) {
+            retry = false;
             return false; // only rows that stay refused changed
         }
         try {
             String summary = reload.apply(file.with(rowProperties.properties(wanted, file)));
             applied = wanted;
+            retry = false;
             LOG.info("configuration database applied: {}", summary);
             return true;
         } catch (RuntimeException e) { // any failure, not only a mistake in the settings: one at a time below
             if (!(e instanceof ConfigException)) {
                 LOG.warn("configuration database: the reload failed, trying one virtual server at a time", e);
             }
-            // one at a time from what runs now: each change kept only if it validates on its own
-            Map<String, ConfigRow> now = new TreeMap<>(applied);
+            return oneAtATime(wanted, reload);
+        }
+    }
+
+    /** Set when a row was refused for something other than its settings: tried again at the next check. */
+    private boolean retry;
+
+    /**
+     * From what runs now, each wanted change applied on its own and kept only if it reloads; refused otherwise. Passes
+     * go on while one applies something, so a row that waits for another (taking the port that one leaves) gets in.
+     * A refusal for something other than the settings (a store that would not open, a file missing a moment) is
+     * tried again at the next check, though no row changed.
+     *
+     * @return whether anything was applied
+     */
+    private boolean oneAtATime(Map<String, ConfigRow> wanted, Function<Config, String> reload) {
+        Map<String, ConfigRow> now = new TreeMap<>(applied);
+        Map<String, RuntimeException> failed = new TreeMap<>();
+        boolean any = false;
+        boolean progress = true;
+        while (progress) {
+            progress = false;
+            failed.clear();
             Set<String> names = new TreeSet<>(now.keySet());
             names.addAll(wanted.keySet());
-            boolean any = false;
             for (String name : names) {
                 ConfigRow want = wanted.get(name);
                 if (Objects.equals(want, now.get(name))) {
@@ -301,18 +323,28 @@ final class ConfigDatabase implements AutoCloseable {
                     reload.apply(file.with(rowProperties.properties(trial, file)));
                     now = trial;
                     any = true;
+                    progress = true;
                 } catch (RuntimeException one) {
-                    refuse(name, want == null ? -1 : want.version(), why(one));
+                    failed.put(name, one);
                 }
             }
-            applied = now;
-            return any;
         }
+        boolean temporary = false;
+        for (Map.Entry<String, RuntimeException> f : failed.entrySet()) {
+            ConfigRow want = wanted.get(f.getKey());
+            refuse(f.getKey(), want == null ? -1 : want.version(), why(f.getValue()));
+            temporary |= !(f.getValue() instanceof ConfigException);
+        }
+        applied = now;
+        retry = temporary;
+        return any;
     }
 
     /**
      * A SIGHUP or {@code POST /reload}: the file read again with the rows as last read, shaped against the new file
-     * (a name the file now defines is the file's). A failure keeps everything, the file before included.
+     * (a name the file now defines is the file's). When they do not reload together, the file goes in with the rows
+     * that run now and the others are tried one at a time: a row refused before stays refused, the file is not. A
+     * file that does not reload even with the running rows keeps everything, the file before included.
      */
     synchronized String reloadFile(Config next, Function<Config, String> reload) {
         Config previous = file;
@@ -321,9 +353,19 @@ final class ConfigDatabase implements AutoCloseable {
         try {
             refused = new TreeMap<>();
             Map<String, ConfigRow> wanted = shaped(lastRead == null ? List.of() : lastRead);
-            String summary = reload.apply(next.with(rowProperties.properties(wanted, file)));
-            applied = wanted;
-            return summary;
+            try {
+                String summary = reload.apply(next.with(rowProperties.properties(wanted, file)));
+                applied = wanted;
+                retry = false;
+                return summary;
+            } catch (RuntimeException together) {
+                Map<String, ConfigRow> running = new TreeMap<>(applied);
+                running.keySet().retainAll(wanted.keySet()); // a row the file now names is the file's
+                String summary = reload.apply(next.with(rowProperties.properties(running, file)));
+                applied = running;
+                oneAtATime(wanted, reload);
+                return summary;
+            }
         } catch (RuntimeException e) {
             file = previous;
             refused = refusedBefore;

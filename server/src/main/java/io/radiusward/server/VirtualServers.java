@@ -302,9 +302,11 @@ public final class VirtualServers {
             }
             int tacacsTls = tacacsPort(config, tacacs, usedTcp, ownHost, prefix + "tacacs.tls.port");
             int tacacsPlain = tacacsPort(config, tacacs, usedTcp, ownHost, prefix + "tacacs.plain.port");
-            if (tacacsTls >= 0 && config.string("tacacs.tls.ca", "").isBlank()) {
-                throw new ConfigException(prefix + "tacacs.tls.port: needs tacacs.tls.ca and the server certificate"
-                        + " of tacacs.tls.*, which it uses");
+            if (tacacsTls >= 0
+                    && config.string("tacacs.tls.ca", "").isBlank()
+                    && !config.has(prefix + TACACS_TLS + "certificate")) {
+                throw new ConfigException(prefix + "tacacs.tls.port: needs a certificate, its own (" + prefix
+                        + "tacacs.tls.*) or default's (tacacs.tls.ca and the server certificate of tacacs.tls.*)");
             }
             if (tacacsTls >= 0
                     && config.namesWhere("nas", "tacacs").stream()

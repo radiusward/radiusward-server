@@ -374,7 +374,11 @@ public final class CoaService {
                 new DynamicAuthorization.Result(DynamicAuthorization.Outcome.UNREACHABLE, 0));
     }
 
-    /** The NAS entry of a session: by its id, or for devices behind an entry by the session's NAS-IP-Address. */
+    /**
+     * The NAS entry of a session: by its id, or for devices behind an entry by the session's NAS-IP-Address, among
+     * the entries of every virtual server (a session does not say whose it is). An address that is an entry of
+     * several virtual servers is ambiguous: none, never default's by guess, whose secret would be the wrong one.
+     */
     NasClient nasOf(ClusterQueries.Session s) {
         for (NasClient c : registry.clients()) {
             if (c.id() == s.nasId()) {
@@ -382,7 +386,7 @@ public final class CoaService {
             }
         }
         InetAddress ip = nasIp(s);
-        return ip == null ? null : registry.lookup(ip);
+        return ip == null ? null : registry.lookupInAny(ip);
     }
 
     /** The entry's own address if it is a single one, else the session's NAS-IP-Address or NAS-IPv6-Address. */

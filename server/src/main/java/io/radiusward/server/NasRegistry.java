@@ -172,6 +172,26 @@ public final class NasRegistry {
     }
 
     /**
+     * The one entry of any virtual server for {@code address}; {@code null} when none has it, or when entries of
+     * several do (the same device in two virtual servers, each with its own secret): which one is not known. Not on
+     * the hot path (CoA).
+     */
+    public NasClient lookupInAny(InetAddress address) {
+        Table[] all = tables;
+        NasClient found = null;
+        for (int v = 0; v < all.length; v++) {
+            NasClient c = lookup(v, address);
+            if (c != null) {
+                if (found != null && found != c) {
+                    return null;
+                }
+                found = c;
+            }
+        }
+        return found;
+    }
+
+    /**
      * The NAS of virtual server {@code virtualServer} for a source address, or {@code null}: as {@link
      * #lookup(InetAddress)}, among that virtual server's entries only; entries looked up on demand are {@code
      * default}'s.

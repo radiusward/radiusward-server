@@ -447,35 +447,47 @@ final class TacacsAgent implements Agent {
                 channel.close();
                 continue;
             }
-            channel.configureBlocking(false);
-            channel.setOption(StandardSocketOptions.TCP_NODELAY, true);
-            channel.setOption(StandardSocketOptions.SO_KEEPALIVE, true);
-            SSLEngine engine = null;
-            if (tls) {
-                engine = credentialsOf(listener.virtualServer()).current().createSSLEngine(); // ADR 0074
-                engine.setUseClientMode(false);
-                engine.setNeedClientAuth(true);
-                engine.setEnabledProtocols(TacacsConfig.VERSIONS.toArray(String[]::new));
+            TacacsConnection c;
+            try { // a setup that fails leaves no socket open: the next connections are still accepted
+                channel.configureBlocking(false);
+                channel.setOption(StandardSocketOptions.TCP_NODELAY, true);
+                channel.setOption(StandardSocketOptions.SO_KEEPALIVE, true);
+                SSLEngine engine = null;
+                if (tls) {
+                    TlsCredentials credentials = credentialsOf(listener.virtualServer());
+                    if (credentials == null) { // no certificate, its own or default's: nothing to offer the device
+                        throw new IOException("no certificate for this TACACS+ over TLS listener");
+                    }
+                    engine = credentials.current().createSSLEngine(); // its listener's certificate (ADR 0074)
+                    engine.setUseClientMode(false);
+                    engine.setNeedClientAuth(true);
+                    engine.setEnabledProtocols(TacacsConfig.VERSIONS.toArray(String[]::new));
+                }
+                c = new TacacsConnection(
+                        slot,
+                        connections.generation(slot),
+                        channel,
+                        engine,
+                        now,
+                        config.maxBody(),
+                        config.sessionsPerConnection(),
+                        counts,
+                        handshakes,
+                        packets,
+                        tasks);
+                if (engine != null) {
+                    engine.beginHandshake();
+                }
+                c.virtualServer = listener.virtualServer();
+                c.listener = listener;
+                c.key = channel.register(selector, SelectionKey.OP_READ, c);
+                connections.open(slot, c);
+            } catch (IOException | RuntimeException e) {
+                counts.increment(Counter.CONNECTIONS_REFUSED);
+                LOG.debug("TACACS+ connection not set up: {}", e.toString());
+                quietly(channel);
+                continue;
             }
-            TacacsConnection c = new TacacsConnection(
-                    slot,
-                    connections.generation(slot),
-                    channel,
-                    engine,
-                    now,
-                    config.maxBody(),
-                    config.sessionsPerConnection(),
-                    counts,
-                    handshakes,
-                    packets,
-                    tasks);
-            if (engine != null) {
-                engine.beginHandshake();
-            }
-            c.virtualServer = listener.virtualServer();
-            c.listener = listener;
-            c.key = channel.register(selector, SelectionKey.OP_READ, c);
-            connections.open(slot, c);
             if (device >= 0) {
                 c.device = device;
                 connections.established(device);
@@ -730,5 +742,13 @@ final class TacacsAgent implements Agent {
     @Override
     public String roleName() {
         return "tacacs-agent";
+    }
+
+    private static void quietly(java.io.Closeable c) {
+        try {
+            c.close();
+        } catch (IOException e) {
+            // closing anyway
+        }
     }
 }
