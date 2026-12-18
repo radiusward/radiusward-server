@@ -18,7 +18,8 @@ twice. A larger heap only moves the limit. The tests never met it: `OverloadIT` 
 minutes of a 2-hour timeout; the idle tests close a few sessions.
 
 ## Decision
-- **The cluster closes at most `SWEEP_MAX_IDLE` = 10,000 idle sessions per sweep**, the lowest slots first; expired
+- **The cluster closes at most `SWEEP_MAX_IDLE` = 10,000 idle sessions per sweep**, the lowest slots first (the
+  smallest session keys first from state version 11, see the correction below); expired
   tombstones are removed without a limit (they are not rows). A sweep that reached the limit reports it
   (`sweepIncomplete`) and the service schedules the next one after `SWEEP_AGAIN_MS` = 100 ms instead of the interval:
   2M expiring sessions close in about 20 s, 10,000 per log entry. A state-machine rule: state version 9, the old
@@ -53,3 +54,23 @@ minutes of a 2-hour timeout; the idle tests close a few sessions.
   exported through a backlog: the largest batch 10,000 rows; 25,000 without the cluster's limit, 25,001 without the
   reader's). Nightly, linux `IdleExpiryIT`: 2M sessions in 1 GiB containers reach a 4-minute idle timeout together,
   no member stops, PostgreSQL ends with 2M closed sessions.
+
+## Correction (2026-12-18): the sessions closed are chosen by key, state version 11
+
+"The slot order follows from the log alone" was wrong. A snapshot holds the sessions without their slots, so a member
+restored from one has them packed from slot 0 and no free slots, while a member that ran on gives a new session the
+slot it freed last. The two then hold the same sessions in different slots, and above the limit "the lowest slots
+first" closed different sessions on each. An Interim for a session closed on one and not on the other is a new
+session there and progress here: `firstSeen`, the outcome and the digest differ from then on. An exporter replica
+starts from a snapshot too, so a lease moving between two partial sweeps could leave closures never exported. It
+needed more than 10,000 sessions idle at once on a cluster where a member had restarted after sessions were freed.
+
+- **From state version 11 a sweep closes the idle sessions with the smallest session keys**, unsigned, and closes
+  them in key order: every member has the same keys, whatever their slots. One pass keeps the 10,000 smallest in a
+  heap over a scratch array (40 kB, not state); nothing else about the sweep changes, the limit and the schedule
+  included. The rule before stays behind `atLeast(11)` for logs applied with it.
+- Not chosen: keeping slot numbers and the free list in the snapshot, which is a snapshot format change and makes
+  every later use of a slot part of the replicated state.
+- Tests in `BoundedSweepTest`: a member restored from a snapshot and one that ran on answer the same Interim alike
+  after a sweep over the limit (and differently before version 11); the smallest keys are closed in key order over
+  two sweeps; exactly the limit is one complete sweep; keys compare unsigned.

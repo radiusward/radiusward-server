@@ -97,8 +97,8 @@ class BoundedSweepTest {
     @Test
     void membersSweepingTheSameLogEndInTheSameState() {
         int n = SWEEP_MAX_IDLE + 1234;
-        AccountingStateMachine a = machine(9, n);
-        AccountingStateMachine b = machine(9, n);
+        AccountingStateMachine a = machine(AccountingStateMachine.STATE_VERSION, n);
+        AccountingStateMachine b = machine(AccountingStateMachine.STATE_VERSION, n);
         open(a, n);
         open(b, n);
         for (long now = T + IDLE; a.sweepIncomplete() || now == T + IDLE; now += AccountingService.SWEEP_AGAIN_MS) {
@@ -108,5 +108,113 @@ class BoundedSweepTest {
             assertThat(b.store().size()).isEqualTo(a.store().size());
         }
         assertThat(a.store().size()).isZero();
+    }
+
+    private static AccountingStateMachine restored(AccountingStateMachine from, int version, int sessions) {
+        List<byte[]> messages = new ArrayList<>();
+        new SnapshotCodec().write(from, (buffer, offset, length) -> {
+            byte[] copy = new byte[length];
+            buffer.getBytes(offset, copy);
+            messages.add(copy);
+        });
+        AccountingStateMachine sm = new AccountingStateMachine(
+                AccountingStateMachine.Settings.defaults(sessions + 100).withSupportedVersion(version));
+        SnapshotCodec codec = new SnapshotCodec();
+        for (byte[] m : messages) {
+            codec.onMessage(sm, new org.agrona.concurrent.UnsafeBuffer(m), 0, m.length);
+        }
+        assertThat(codec.complete()).isTrue();
+        assertThat(sm.atLeast(version)).isTrue();
+        assertThat(sm.digest()).isEqualTo(from.digest());
+        return sm;
+    }
+
+    /**
+     * A member restored from a snapshot has its sessions packed from slot 0; one that ran on gives a new session the
+     * slot it freed. Returns the outcomes of the same Interim on both after a sweep over its limit: the session the
+     * two hold in different slots.
+     */
+    private static int[] interimAfterASweepOverTheLimit(int version) {
+        int n = SWEEP_MAX_IDLE;
+        AccountingStateMachine ran = machine(version, n + 1);
+        long early = T - 3_600_000;
+        MachineEvents.apply(ran, 1, ~1L, 1, 1, NAS, STATUS_START, 0, 0, early / 1000, 0, 0, early); // slot 0
+        for (long i = 2; i <= n + 1; i++) {
+            MachineEvents.apply(ran, i, ~i, i, 1, NAS, STATUS_START, 0, 0, T / 1000, 0, 0, T);
+        }
+        long first = early + IDLE;
+        assertThat(ran.sweep(first)).as("the early one only: slot 0 is free").isEqualTo(1);
+        AccountingStateMachine restored = restored(ran, version, n + 1);
+
+        long z = Long.MAX_VALUE; // the largest key but one bit: a slot-ordered sweep closes it first on the one that
+        // ran on
+        long opened = first + 1_000;
+        long sweep = opened + IDLE; // n + 1 idle sessions: one more than a sweep closes
+        int[] outcomes = new int[2];
+        int at = 0;
+        for (AccountingStateMachine sm : List.of(ran, restored)) {
+            MachineEvents.apply(sm, z, ~z, z, 1, NAS, STATUS_START, 0, 0, opened / 1000, 0, 0, opened);
+            assertThat(sm.sweep(sweep)).isEqualTo(n);
+            assertThat(sm.sweepIncomplete()).isTrue();
+            outcomes[at++] = MachineEvents.apply(
+                    sm, z, ~z, z, 2, NAS, AccountingStateMachine.STATUS_INTERIM, 0, 60, sweep / 1000, 0, 0, sweep + 50);
+        }
+        if (outcomes[0] == outcomes[1]) {
+            assertThat(restored.digest()).isEqualTo(ran.digest());
+            assertThat(restored.store().size()).isEqualTo(ran.store().size());
+        }
+        return outcomes;
+    }
+
+    @Test
+    void aMemberRestoredFromASnapshotSweepsTheSameSessionsAsOneThatRanOn() {
+        int[] outcomes = interimAfterASweepOverTheLimit(11);
+        assertThat(outcomes[1]).as("the same outcome for the same event").isEqualTo(outcomes[0]);
+    }
+
+    /** The rule before state version 11, kept for logs applied with it: this is the fault version 11 ends. */
+    @Test
+    void beforeVersionElevenTheLowestSlotsAreClosedWhichARestoredMemberNumbersDifferently() {
+        int[] outcomes = interimAfterASweepOverTheLimit(10);
+        assertThat(outcomes[1]).isNotEqualTo(outcomes[0]);
+    }
+
+    @Test
+    void fromVersionElevenTheSmallestKeysAreClosedInKeyOrder() {
+        int n = SWEEP_MAX_IDLE + 500;
+        AccountingStateMachine sm = machine(11, n);
+        for (long i = n; i >= 1; i--) { // the largest keys in the lowest slots
+            MachineEvents.apply(sm, i, ~i, i, 1, NAS, STATUS_START, 0, 0, T / 1000, 0, 0, T);
+        }
+        List<Long> closed = new ArrayList<>();
+        sm.sessionListener((slot, cause, now) -> closed.add(sm.store().keyHi(slot)));
+
+        assertThat(sm.sweep(T + IDLE)).isEqualTo(SWEEP_MAX_IDLE);
+        assertThat(sm.sweepIncomplete()).isTrue();
+        assertThat(closed).hasSize(SWEEP_MAX_IDLE).isSorted();
+        assertThat(closed.get(0)).isEqualTo(1L);
+        assertThat(closed.get(SWEEP_MAX_IDLE - 1)).isEqualTo((long) SWEEP_MAX_IDLE);
+
+        closed.clear();
+        assertThat(sm.sweep(T + IDLE + AccountingService.SWEEP_AGAIN_MS)).isEqualTo(500);
+        assertThat(sm.sweepIncomplete()).isFalse();
+        assertThat(closed).isSorted().first().isEqualTo(SWEEP_MAX_IDLE + 1L);
+        assertThat(sm.store().size()).isZero();
+        assertThat(sm.expired()).isEqualTo(n);
+    }
+
+    @Test
+    void exactlyTheLimitIsOneCompleteSweepAndKeysAreOrderedUnsigned() {
+        AccountingStateMachine sm = machine(11, SWEEP_MAX_IDLE);
+        open(sm, SWEEP_MAX_IDLE - 1);
+        MachineEvents.apply(sm, -1L, 0, 77, 1, NAS, STATUS_START, 0, 0, T / 1000, 0, 0, T); // the largest key, unsigned
+        List<Long> closed = new ArrayList<>();
+        sm.sessionListener((slot, cause, now) -> closed.add(sm.store().keyHi(slot)));
+        assertThat(sm.sweep(T + IDLE)).isEqualTo(SWEEP_MAX_IDLE);
+        assertThat(sm.sweepIncomplete()).as("none left").isFalse();
+        assertThat(closed.get(closed.size() - 1))
+                .as("0xFFFF… sorts last, not first")
+                .isEqualTo(-1L);
+        assertThat(sm.sweep(T + IDLE + 1)).isZero();
     }
 }

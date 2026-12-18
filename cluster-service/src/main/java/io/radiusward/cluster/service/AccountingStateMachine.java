@@ -41,9 +41,10 @@ public final class AccountingStateMachine {
      * NAS entry = {@link StateVersions#BASELINE}. From 6 on, new rules check {@link #atLeast(int)}: 6 users and
      * devices of sessions, {@code AuthReservation} (simultaneous use); 7 identifying attributes and first event of
      * sessions; 8 SIM sequence numbers (ADR 0061); 9 at most {@link #SWEEP_MAX_IDLE} idle sessions closed per sweep
-     * (ADR 0072); 10 TACACS+ accounting records (ADR 0070).
+     * (ADR 0072); 10 TACACS+ accounting records (ADR 0070); 11 a sweep over its limit closes the idle sessions with
+     * the smallest keys, not those in the lowest slots, which a member restored from a snapshot numbers differently.
      */
-    public static final int STATE_VERSION = 10;
+    public static final int STATE_VERSION = 11;
 
     /** {@link #tacacsAccounting} before state version 10 is active: nothing recorded, nothing changed. */
     public static final int TACACS_UNSUPPORTED = -1;
@@ -567,10 +568,92 @@ public final class AccountingStateMachine {
     }
 
     /**
+     * The idle sessions a sweep closes from state version 11: the slots of the {@link #SWEEP_MAX_IDLE} smallest keys
+     * seen so far, a max-heap by key, so a larger key gives way to a smaller one. Scratch space of a sweep, not state.
+     */
+    private int[] idleSlots;
+
+    private int idleCount;
+
+    /** Unsigned order of the session keys of two slots: every member has the same keys, whatever their slots. */
+    private int compareKeys(int a, int b) {
+        int c = Long.compareUnsigned(store.keyHi(a), store.keyHi(b));
+        return c != 0 ? c : Long.compareUnsigned(store.keyLo(a), store.keyLo(b));
+    }
+
+    /** Keeps {@code slot} if its key is among the smallest {@link #SWEEP_MAX_IDLE}; otherwise it waits for a sweep. */
+    private void offerIdle(int slot) {
+        if (idleSlots == null) {
+            idleSlots = new int[SWEEP_MAX_IDLE];
+        }
+        int[] heap = idleSlots;
+        if (idleCount < heap.length) {
+            int at = idleCount++;
+            while (at > 0) { // sift up
+                int parent = (at - 1) >>> 1;
+                if (compareKeys(slot, heap[parent]) <= 0) {
+                    break;
+                }
+                heap[at] = heap[parent];
+                at = parent;
+            }
+            heap[at] = slot;
+            return;
+        }
+        sweepIncomplete = true; // one of the two is left for the next sweep
+        if (compareKeys(slot, heap[0]) < 0) {
+            siftDown(slot, 0, idleCount);
+        }
+    }
+
+    /** Puts {@code slot} at {@code at} of the heap's first {@code size} entries and moves it down to its place. */
+    private void siftDown(int slot, int at, int size) {
+        int[] heap = idleSlots;
+        while (true) {
+            int child = 2 * at + 1;
+            if (child >= size) {
+                break;
+            }
+            if (child + 1 < size && compareKeys(heap[child + 1], heap[child]) > 0) {
+                child++;
+            }
+            if (compareKeys(slot, heap[child]) >= 0) {
+                break;
+            }
+            heap[at] = heap[child];
+            at = child;
+        }
+        heap[at] = slot;
+    }
+
+    /** Closes the sessions kept by {@link #offerIdle}, smallest key first; returns how many. */
+    private int closeIdleInKeyOrder(long now) {
+        int[] heap = idleSlots;
+        int count = idleCount;
+        for (int size = count; size > 1; size--) { // heap sort: the largest key to the end, each time
+            int largest = heap[0];
+            siftDown(heap[size - 1], 0, size - 1);
+            heap[size - 1] = largest;
+        }
+        for (int i = 0; i < count; i++) {
+            int slot = heap[i];
+            expired++;
+            if (sessionListener != null) {
+                sessionListener.onSessionClosed(slot, SessionListener.CAUSE_IDLE_TIMEOUT, now);
+            }
+            store.remove(slot);
+        }
+        idleCount = 0;
+        return count;
+    }
+
+    /**
      * Housekeeping, run from a cluster timer: removes stopped sessions whose tombstone expired, idle active
-     * sessions, and expired exact keys. Iterates slots in order, so it is deterministic. From state version 9 it closes
-     * at most {@link #SWEEP_MAX_IDLE} idle sessions, the lowest slots first, and {@link #sweepIncomplete()} tells the
-     * service to sweep again soon.
+     * sessions, and expired exact keys. From state version 9 it closes at most {@link #SWEEP_MAX_IDLE} idle sessions
+     * and {@link #sweepIncomplete()} tells the service to sweep again soon. Which ones: from state version 11 those
+     * with the smallest session keys, closed in key order, the same on every member. Before, the lowest slots first,
+     * which is not: a member restored from a snapshot has its sessions packed from slot 0 while one that ran on
+     * reuses the slots it freed, so above the limit two members closed different sessions.
      *
      * @return number of sessions removed
      */
@@ -578,14 +661,20 @@ public final class AccountingStateMachine {
         int nowSeconds = seconds(now);
         int idleBefore = seconds(now - settings.idleTimeoutMs());
         int maxIdle = atLeast(9) ? SWEEP_MAX_IDLE : Integer.MAX_VALUE;
+        boolean byKey = atLeast(11);
         int closedIdle = 0;
         int removed = 0;
         sweepIncomplete = false;
+        idleCount = 0;
         for (int slot = 0, end = store.highWater(); slot < end; slot++) {
             byte state = store.state(slot);
             int idle = store.idleMinutes(slot);
             int before = idle == 0 ? idleBefore : nowSeconds - idle * 60; // per NAS entry, else the default
             boolean idleActive = state == SessionStore.ACTIVE && store.lastSeen(slot) <= before;
+            if (idleActive && byKey) {
+                offerIdle(slot); // closed after the pass, the smallest keys only
+                continue;
+            }
             if (idleActive && closedIdle == maxIdle) {
                 sweepIncomplete = true; // left for the next sweep
                 continue;
@@ -601,6 +690,9 @@ public final class AccountingStateMachine {
                 store.remove(slot);
                 removed++;
             }
+        }
+        if (byKey) {
+            removed += closeIdleInKeyOrder(now);
         }
         window.evict(now);
         if (removed > 0) {

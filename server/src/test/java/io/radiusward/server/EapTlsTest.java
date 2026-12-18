@@ -727,6 +727,45 @@ class EapTlsTest {
                 .isEqualTo(AccessHandler.ACCEPT);
     }
 
+    /**
+     * After the handshake, which needs no credential, a peer may close the tunnel and send more in the same message.
+     * The closed engine reads none of it: the conversation fails, and the worker goes on with the next request.
+     */
+    @Test
+    void aPeerThatClosesTheTunnelAndSendsMoreFailsWithoutHoldingTheWorker() throws Exception {
+        for (String protocol : List.of("TLSv1.3", "TLSv1.2")) {
+            for (int type : List.of(Peap.TYPE, Ttls.TYPE)) {
+                EapTlsPeer client = type == Peap.TYPE
+                        ? peapClient(protocol, new PeapPeer("alice", "Alice-Pw"))
+                        : ttlsClient(protocol, new TtlsPeer("carol", "Carol-Pw", false, false));
+                boolean[] closed = {false};
+                tamper = answer -> {
+                    if (closed[0] || !client.established()) {
+                        return answer;
+                    }
+                    closed[0] = true;
+                    try {
+                        byte[] alert = client.closeNotify();
+                        byte[] data = new byte[1 + alert.length + 7]; // no flags, the alert, then seven more bytes
+                        System.arraycopy(alert, 0, data, 1, alert.length);
+                        java.util.Arrays.fill(data, 1 + alert.length, data.length, (byte) 0x17);
+                        return data;
+                    } catch (javax.net.ssl.SSLException e) {
+                        throw new IllegalStateException(e);
+                    }
+                };
+                StoreAccessHandler h = type == Peap.TYPE ? peap() : ttls(Map.of(), Map.of(), Map.of());
+                int code = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+                        java.time.Duration.ofSeconds(20), () -> converse(h, "anonymous", client, type));
+                assertThat(closed[0])
+                        .as("the tunnel was established and closed")
+                        .isTrue();
+                assertThat(code).as(protocol + ", EAP type " + type).isEqualTo(AccessHandler.REJECT);
+                tamper = a -> a;
+            }
+        }
+    }
+
     @Test
     void peapMayRequireAClientCertificate() throws Exception {
         store.user(
