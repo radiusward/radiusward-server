@@ -363,11 +363,10 @@ class DtlsIT {
                 "a handshake started beside the association",
                 () -> agent().getDtls(RadsecAgent.Counter.CONNECTIONS_ACCEPTED) == 2);
         before.abandon();
-        Await.until(
+        Await.until( // the timeout is counted a moment before its association is closed: wait for both
                 Duration.ofSeconds(5),
                 "the association idled out, the handshake beside it is still there",
-                () -> agent().getDtls(RadsecAgent.Counter.TIMED_OUT) == 1);
-        assertThat(agent().openAssociations()).isEqualTo(1);
+                () -> agent().getDtls(RadsecAgent.Counter.TIMED_OUT) == 1 && agent().openAssociations() == 1);
 
         DatagramSocket same = new DatagramSocket(localPort, InetAddress.getLoopbackAddress());
         try (DtlsClient after =

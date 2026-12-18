@@ -200,6 +200,12 @@ A review of virtual servers found, and this change fixes, with a test each:
   tried again; two rows on one port refused the one that held it; a row waiting for another's port stayed refused.
 - Settings read at start only (`default`'s listeners and pools, which transports run, an existing virtual server's
   proxy settings) were accepted by a reload and ignored: a reload that changes one is refused (`RestartOnly`).
+- A connection opened right after a reload that changed its entry was closed with the old ones (2026-12-18): the
+  new table is in use at once, the closing happens when the agent next works, and a connection bound in between
+  was among those closed, though it already had the new settings. Each table now carries the serial of its
+  publication, a connection keeps the serial it was bound with, and a reload closes those bound before its table
+  (TACACS+ devices, RadSec and TCP entries, DTLS associations). Found as a test that failed now and then in CI;
+  `TacacsReloadTest` reproduces it without timing.
 - Two servers rotating one catch-all secret at once (a later review, 2026-12-18): each checked the overlap in its
   own process and then replaced the row, so the second pushed the original secret out while devices still used it.
   The check is now part of the `UPDATE` (`previous_until IS NULL OR previous_until <= now`): the second is `409`.

@@ -38,6 +38,13 @@ final class TacacsDevices {
             StableIndexes.NONE,
             new PeerSlots.CertificateOnly(Map.of()));
 
+    /**
+     * Which publication of the table this is, set by the agent before a reload puts it in use (0: the one at
+     * start). A connection keeps the serial of the table it was bound with, so a reload closes those bound before
+     * it and none it was bound with itself.
+     */
+    volatile long serial;
+
     private final String[] names;
     private final TacacsConfig.Device[] devices;
     /** Each device's NAS entry, which the workers decide its logins with; {@code null} at a removed index. */

@@ -316,26 +316,33 @@ final class RadsecAgent extends StreamAgentCore {
      */
     void entries(StreamClients next) {
         java.util.Set<Integer> closing = next.closing(link.entries());
+        next.serial = published.incrementAndGet(); // before it is in use: whoever binds with it carries this serial
         link.entries(next);
         if (!closing.isEmpty()) {
-            entryCloses.add(closing);
+            entryCloses.add(new ReloadCloses(closing, next.serial));
         }
     }
 
-    private final java.util.concurrent.ConcurrentLinkedQueue<java.util.Set<Integer>> entryCloses =
+    private final java.util.concurrent.atomic.AtomicLong published = new java.util.concurrent.atomic.AtomicLong();
+
+    private final java.util.concurrent.ConcurrentLinkedQueue<ReloadCloses> entryCloses =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
 
-    /** Closes what entries a reload removed, moved or rebound had open, on the agent's thread. */
-    private void closeEntries(java.util.Set<Integer> indexes) {
+    /**
+     * Closes what entries a reload removed, moved or rebound had open, on the agent's thread: the connections and
+     * associations bound before that reload's table. One opened since was bound with the new entries and stays.
+     */
+    private void closeEntries(ReloadCloses closing) {
+        java.util.Set<Integer> indexes = closing.indexes();
         for (int i = 0; i < connections.used(); i++) {
             StreamConnection c = connections.get(i);
-            if (c != null && c.nas >= 0 && indexes.contains(c.nas)) {
+            if (c != null && c.nas >= 0 && indexes.contains(c.nas) && c.boundSerial < closing.serial()) {
                 c.counters.increment(Counter.CLOSED_BY_RELOAD);
                 close(c);
             }
         }
         if (dtls != null) {
-            dtls.closeEntries(indexes);
+            dtls.closeEntries(closing);
         }
     }
 
@@ -381,7 +388,7 @@ final class RadsecAgent extends StreamAgentCore {
         }
         work += link.fromAccounting.read(replyHandler, 64);
         work += link.toNas.read(coaHandler, 64);
-        for (java.util.Set<Integer> closing = entryCloses.poll(); closing != null; closing = entryCloses.poll()) {
+        for (ReloadCloses closing = entryCloses.poll(); closing != null; closing = entryCloses.poll()) {
             closeEntries(closing); // S4: entries a reload removed, moved or rebound
             work++;
         }
@@ -560,7 +567,8 @@ final class RadsecAgent extends StreamAgentCore {
         while ((channel = ((ServerSocketChannel) listener.channel()).accept()) != null) {
             InetSocketAddress remote = (InetSocketAddress) channel.getRemoteAddress();
             NasClient nas = registry.lookup(listener.virtualServer(), remote.getAddress()); // its listener's only
-            Integer nasIndex = nas == null ? null : link.entries().tcp().get(nas.name()); // as reloaded (S4)
+            StreamClients entries = link.entries(); // as reloaded (S4)
+            Integer nasIndex = nas == null ? null : entries.tcp().get(nas.name());
             int index = nasIndex == null ? -1 : connections.free(listener.virtualServer()); // its own pool
             if (nasIndex == null || index < 0) {
                 tcpCounts.increment(nasIndex == null ? Counter.NAS_REFUSED : Counter.CONNECTIONS_REFUSED);
@@ -584,6 +592,7 @@ final class RadsecAgent extends StreamAgentCore {
                         handshakes,
                         tasks);
                 c.nas = nasIndex;
+                c.boundSerial = entries.serial;
                 c.virtualServer = listener.virtualServer();
                 c.listener = listener;
                 c.key = channel.register(selector, SelectionKey.OP_READ, c);
@@ -615,6 +624,7 @@ final class RadsecAgent extends StreamAgentCore {
         if (c.engine.getSession().getCreationTime() < c.acceptedAt) {
             increment(Counter.HANDSHAKES_RESUMED); // a session from an earlier connection
         }
+        c.boundSerial = entries.serial;
     }
 
     /** Whether a NAS index of {@link RadsecLink#clients} has an established connection (CoA goes there). */

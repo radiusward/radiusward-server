@@ -34,6 +34,8 @@ final class StreamConnection extends StreamPeer {
 
     /** Index in {@link RadsecLink#clients} once the handshake is done and the NAS known; -1 before. */
     int nas = -1;
+    /** The {@link StreamClients#serial} of the table it was bound to its NAS entry with. */
+    long boundSerial;
 
     /** The virtual server whose listener it connected to (V5b): its NAS is one of that virtual server's entries. */
     int virtualServer;
