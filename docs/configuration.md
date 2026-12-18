@@ -224,12 +224,19 @@ nas.harbour-aps.virtual-server = harbour-guests
   - a **removed** one closes its ports (its NAS entries went with it);
   - one whose **port or address changed** opens the new port and keeps the old one answering, `draining`, so NAS
     clients can be moved over; close it with `POST /virtual-servers/<name>/ports/<port>/close` (`202`; `404` for an
-    unknown virtual server; the full token only) or a restart. RadSec, TCP, DTLS and TACACS+ ports move alike: the
+    unknown virtual server or a port it does not have; `409` for the port it listens on now, or a port of `default`'s;
+    the full token only) or a restart. The API lists a draining port with what still uses it: `requests` received
+    there (UDP) or `connections` still open (RadSec, TCP, TACACS+), so it is closed once NAS clients have moved. RadSec, TCP, DTLS and TACACS+ ports move alike: the
     old one keeps accepting connections until it is closed, and closing it closes the connections it accepted, so
     their devices reconnect to the new one; a virtual server's port of a kind it no longer has closes at once, with
     its connections. A new port that cannot be bound is reported `failed`
-    with the reason and tried again in its place on the next reload, and the old one keeps listening; moving back to
-    a port still draining listens there again.
+    with the reason (in `/state` and the API) and tried again in its place every 10 seconds and on the next reload,
+    and the old one keeps listening; moving back to a port still draining listens there again. A reload that gives
+    another virtual server a port still draining is refused: close the draining one first.
+
+  Each reload logs, and `POST /reload` answers, what it changed: virtual servers added, removed and those whose ports
+  moved, NAS entries added, removed and changed (addresses, secret, vendor or virtual server; never the secret
+  itself), or `nothing changed`.
 
   NAS entries reached over RadSec, DTLS and plain TCP come, go and change with a reload too: a new one is found by
   its next connection; one removed, moved to another virtual server or matched differently (its addresses or its
@@ -344,6 +351,8 @@ own, so a slow database never holds up `/health` or `/ready`; a database failure
 which go to the log. Port state is `stale` by the database's clock; rows of a server gone for a day are removed.
 What only a restart changes (a RadSec port, authentication settings of its own for one that runs without) is refused before it is stored. A write that is
 stored but that this server then cannot apply says `"applied": false` with the reason, also listed in `/state`. A
+write applied whose port does not listen within 2 seconds (taken by another program) lists it in `"failedPorts"`
+(`socket`, `transport`, `port`, `error`); it is tried again until it is free. A
 virtual server of the file is `409`, as is a write without a configuration database.
 
 ## NAS entries from a database (server)

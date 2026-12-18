@@ -169,4 +169,25 @@ class PeerSlotsTest {
                 .as("default's only")
                 .containsExactly(Map.entry(0, 16));
     }
+
+    /** Loops over the peers stop at the highest slot taken, which reuse keeps near the most open at once. */
+    @Test
+    void theSlotsUsedStayNearTheMostPeersOpenAtOnce() {
+        PeerSlots<String> slots = new PeerSlots<>(ConnectionPool.TABLE, Map.of(0, 100), new AtomicIntegerArray(1));
+        assertThat(slots.used()).isZero();
+        int a = slots.free();
+        slots.open(a, "a");
+        int b = slots.free();
+        slots.open(b, "b");
+        int c = slots.free();
+        slots.open(c, "c");
+        assertThat(slots.used()).isEqualTo(3);
+        for (int round = 0; round < 1_000; round++) { // connections come and go
+            slots.close(b, "b", slots.generation(b), -1);
+            b = slots.free();
+            slots.open(b, "b");
+        }
+        assertThat(slots.used()).as("a freed slot is taken again first").isEqualTo(3);
+        assertThat(slots.capacity()).isEqualTo(ConnectionPool.TABLE);
+    }
 }

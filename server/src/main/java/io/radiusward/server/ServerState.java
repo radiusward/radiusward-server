@@ -61,17 +61,22 @@ final class ServerState {
         this.virtualServerHandlers = p.virtualServerHandlers();
     }
 
-    /** A virtual server's draining ports and the reason a new one failed (V5a), next to the one it listens on. */
-    private static void otherPorts(JsonWriter json, java.util.List<VirtualServerSockets.Port> ports, int index) {
+    /**
+     * Virtual server {@code index}'s ports of {@code kinds} other than the ones it listens on: the draining ones, and
+     * the reason a new one failed (V5a).
+     */
+    private static void otherPorts(
+            JsonWriter json, java.util.List<RadiusServer.PortReport> reports, int index, PortKind... kinds) {
         StringBuilder draining = new StringBuilder();
         String failed = null;
-        for (VirtualServerSockets.Port p : ports) {
-            if (p.virtualServer() != index) {
+        java.util.List<PortKind> wanted = java.util.List.of(kinds);
+        for (RadiusServer.PortReport p : reports) {
+            if (p.virtualServer() != index || !wanted.contains(p.kind())) {
                 continue;
             }
-            if (p.state() == VirtualServerSockets.State.DRAINING) {
+            if (p.state() == RadiusServer.PortState.DRAINING) {
                 draining.append(draining.isEmpty() ? "" : ",").append(p.port());
-            } else if (p.state() == VirtualServerSockets.State.FAILED) {
+            } else if (p.state() == RadiusServer.PortState.FAILED) {
                 failed = p.error();
             }
         }
@@ -83,27 +88,17 @@ final class ServerState {
         }
     }
 
-    /** A virtual server's draining stream ports and the reason a new one failed (V5), as {@link #otherPorts}. */
-    private void otherStreamPorts(JsonWriter json, int index, PortKind... kinds) {
-        StringBuilder draining = new StringBuilder();
-        String failed = null;
-        java.util.List<PortKind> wanted = java.util.List.of(kinds);
-        for (Listeners.Port p : server.streamPorts()) {
-            if (p.virtualServer() != index || !wanted.contains(p.kind())) {
-                continue;
-            }
-            if (p.state() == Listeners.State.DRAINING) {
-                draining.append(draining.isEmpty() ? "" : ",").append(p.port());
-            } else if (p.state() == Listeners.State.FAILED) {
-                failed = p.error();
+    /** Listening; failed when its socket could not be bound (the reason follows); else starting. */
+    static String udpState(int localPort, java.util.List<RadiusServer.PortReport> reports, int index, PortKind kind) {
+        if (localPort >= 0) {
+            return "listening";
+        }
+        for (RadiusServer.PortReport p : reports) {
+            if (p.virtualServer() == index && p.kind() == kind && p.state() == RadiusServer.PortState.FAILED) {
+                return "failed";
             }
         }
-        if (!draining.isEmpty()) {
-            json.field("draining", draining.toString());
-        }
-        if (failed != null) {
-            json.field("failed", failed);
-        }
+        return "starting";
     }
 
     /** Request counts and when they were taken, by virtual server and socket: for requests per minute (V6d). */
@@ -227,36 +222,37 @@ final class ServerState {
             json.end();
         }
         json.object("virtualServers");
+        java.util.List<RadiusServer.PortReport> reports = server.portReports();
         for (VirtualServers.VirtualServer v : server.virtualServers().all()) {
             json.object(v.name())
                     .field("source", server.source(v.name()))
                     .field("host", v.host())
                     .object("accounting")
                     .field("port", udpAgent.localPort(v.index()))
-                    .field("state", udpAgent.localPort(v.index()) >= 0 ? "listening" : "starting")
+                    .field("state", udpState(udpAgent.localPort(v.index()), reports, v.index(), PortKind.ACCOUNTING))
                     .field("requests", virtualServerStats.accounting(v.index()));
-            otherPorts(json, udpAgent.ports(), v.index());
+            otherPorts(json, reports, v.index(), PortKind.ACCOUNTING);
             json.end();
             if (authAgent != null) {
                 json.object("auth")
                         .field("port", authAgent.localPort(v.index()))
-                        .field("state", authAgent.localPort(v.index()) >= 0 ? "listening" : "starting")
+                        .field("state", udpState(authAgent.localPort(v.index()), reports, v.index(), PortKind.AUTH))
                         .field("requests", virtualServerStats.access(v.index()));
-                otherPorts(json, authAgent.ports(), v.index());
+                otherPorts(json, reports, v.index(), PortKind.AUTH);
                 json.end();
             }
             if (v.radsecPort() >= 0) { // V5b; default's are in the radsec block
                 json.object("radsec")
                         .field("port", server.port(v, PortKind.RADSEC))
                         .field("state", server.port(v, PortKind.RADSEC) > 0 ? "listening" : "failed");
-                otherStreamPorts(json, v.index(), PortKind.RADSEC);
+                otherPorts(json, reports, v.index(), PortKind.RADSEC);
                 json.end();
             }
             if (v.dtlsPort() >= 0) { // V5c
                 json.object("dtls")
                         .field("port", server.port(v, PortKind.DTLS))
                         .field("state", server.port(v, PortKind.DTLS) > 0 ? "listening" : "failed");
-                otherStreamPorts(json, v.index(), PortKind.DTLS);
+                otherPorts(json, reports, v.index(), PortKind.DTLS);
                 json.end();
             }
             if (v.tacacsTlsPort() >= 0 || v.tacacsPlainPort() >= 0) { // V5d
@@ -272,7 +268,7 @@ final class ServerState {
                         server.port(v, PortKind.TACACS_TLS) > 0 || server.port(v, PortKind.TACACS_PLAIN) > 0
                                 ? "listening"
                                 : "failed");
-                otherStreamPorts(json, v.index(), PortKind.TACACS_TLS, PortKind.TACACS_PLAIN);
+                otherPorts(json, reports, v.index(), PortKind.TACACS_TLS, PortKind.TACACS_PLAIN);
                 json.end();
             }
             if (v.tcpAuthPort() >= 0) {
@@ -280,7 +276,7 @@ final class ServerState {
                         .field("authPort", server.port(v, PortKind.TCP_AUTH))
                         .field("accountingPort", server.port(v, PortKind.TCP_ACCOUNTING))
                         .field("state", server.port(v, PortKind.TCP_AUTH) > 0 ? "listening" : "failed");
-                otherStreamPorts(json, v.index(), PortKind.TCP_AUTH, PortKind.TCP_ACCOUNTING);
+                otherPorts(json, reports, v.index(), PortKind.TCP_AUTH, PortKind.TCP_ACCOUNTING);
                 json.end();
             }
             boolean pools = false;
@@ -399,6 +395,24 @@ final class ServerState {
         for (VirtualServers.VirtualServer v : server.virtualServers().all()) {
             w.sample(virtualServerStats.unknownNas(v.index()), "server", id, "virtual_server", v.name());
         }
+        if (authAgent != null) {
+            w.counter(
+                    "radiusward_server_virtual_server_access_results_total",
+                    "Access-Requests decided per virtual server: accepted, rejected or challenged");
+            String[] results = {"accepted", "rejected", "challenged"};
+            for (VirtualServers.VirtualServer v : server.virtualServers().all()) {
+                for (int r = 0; r < results.length; r++) {
+                    w.sample(
+                            virtualServerStats.decisions(v.index(), r),
+                            "server",
+                            id,
+                            "virtual_server",
+                            v.name(),
+                            "result",
+                            results[r]);
+                }
+            }
+        }
     }
 
     private void poolSamples(
@@ -434,7 +448,9 @@ final class ServerState {
                     .sample(authStats.inFlight(), "server", id);
             w.gauge("radiusward_server_access_reply_cache_entries", "Replies kept for retransmissions")
                     .sample(authStats.cached(), "server", id);
-            if (handler != null) {
+            if (virtualServerHandlers != null) { // default's, and the virtual servers' own stores (ADR 0074)
+                virtualServerHandlers.writeMetrics(w, id);
+            } else if (handler != null) {
                 handler.writeMetrics(w, id);
             }
             if (reservations != null) {

@@ -284,6 +284,14 @@ class VirtualServersIT {
             int marinaPort = radius.authPort("marina");
 
             assertThat(decide(harbourPort, "guest-1", "harbour-pass")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+            String metrics = radius.metrics();
+            io.radiusward.common.management.PrometheusWriter.validate(metrics);
+            assertThat(metrics)
+                    .as("harbour's own store, in the same family as default's")
+                    .contains("radiusward_server_store_lookups_total{server=\"1\",virtual_server=\"harbour\","
+                            + "store=\"guests\",result=\"found\"} 1")
+                    .contains("radiusward_server_store_lookup_seconds_count{server=\"1\",virtual_server=\"harbour\","
+                            + "store=\"guests\"} 1");
             long started = System.nanoTime();
             assertThat(decide(harbourPort, "nemo", "arctangent"))
                     .as("default's user is unknown to harbour's own store")
@@ -292,6 +300,18 @@ class VirtualServersIT {
                     .as("harbour's own reject delay, 0s")
                     .isLessThan(Duration.ofMillis(700));
             assertThat(decide(defaultPort, "nemo", "arctangent")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+            assertThat(radius.metrics())
+                    .as(
+                            "decided per virtual server: harbour's guest and default's nemo, accepted; nemo on harbour, rejected")
+                    .contains("radiusward_server_virtual_server_access_results_total{server=\"1\","
+                            + "virtual_server=\"harbour\",result=\"accepted\"} 1")
+                    .contains("radiusward_server_virtual_server_access_results_total{server=\"1\","
+                            + "virtual_server=\"harbour\",result=\"rejected\"} 1")
+                    .contains("radiusward_server_virtual_server_access_results_total{server=\"1\","
+                            + "virtual_server=\"default\",result=\"accepted\"} 1");
+            assertThat(radius.metrics())
+                    .as("default's store, as before: no virtual_server label")
+                    .contains("radiusward_server_store_lookups_total{server=\"1\",store=\"staff\",result=\"found\"} 1");
             started = System.nanoTime();
             assertThat(decide(defaultPort, "guest-1", "harbour-pass"))
                     .as("harbour's guest is unknown to default")
@@ -586,7 +606,7 @@ class VirtualServersIT {
                 String base = "http://127.0.0.1:" + http.getAddress().getPort() + "/virtual-servers";
                 HttpResponse<String> listed = get(client, base, TOKEN);
                 assertThat(listed.body())
-                        .contains("\"port\":" + before + ",\"state\":\"draining\"")
+                        .contains("\"port\":" + before + ",\"state\":\"draining\",\"requests\":")
                         .contains("\"port\":" + after + ",\"state\":\"listening\"");
                 assertThat(post(client, base + "/nowhere/ports/" + before + "/close", TOKEN)
                                 .statusCode())
@@ -594,6 +614,18 @@ class VirtualServersIT {
                 assertThat(post(client, base + "/harbour/ports/" + before + "/close", null)
                                 .statusCode())
                         .isEqualTo(401);
+                HttpResponse<String> current = post(client, base + "/harbour/ports/" + after + "/close", TOKEN);
+                assertThat(current.statusCode())
+                        .as("the port it listens on now")
+                        .isEqualTo(409);
+                assertThat(current.body()).contains("listens on port " + after + " now");
+                assertThat(post(client, base + "/harbour/ports/1/close", TOKEN).statusCode())
+                        .as("not a port of harbour's")
+                        .isEqualTo(404);
+                assertThat(post(client, base + "/default/ports/" + after + "/close", TOKEN)
+                                .statusCode())
+                        .as("default's change with a restart")
+                        .isEqualTo(409);
                 HttpResponse<String> closed = post(client, base + "/harbour/ports/" + before + "/close", TOKEN);
                 assertThat(closed.statusCode()).isEqualTo(202);
                 assertThat(closed.body()).contains("\"closing\":" + before);

@@ -100,6 +100,16 @@ final class PeerSlots<P> {
         return peers.length;
     }
 
+    /**
+     * One past the highest slot ever taken: a loop over the peers stops here, not at the whole table. Free slots are
+     * handed out lowest first and reused, so this stays near the most peers ever open at once. The agent's thread.
+     */
+    int used() {
+        return used;
+    }
+
+    private int used;
+
     /** The peer in a slot; {@code null} for a free slot or one out of range. */
     @SuppressWarnings("unchecked")
     P get(int slot) {
@@ -163,6 +173,9 @@ final class PeerSlots<P> {
             throw new IllegalStateException("slot " + slot + " was not the one offered");
         }
         freeCount--;
+        if (slot >= used) {
+            used = slot + 1;
+        }
         peers[slot] = peer;
         owner[slot] = offeredTo;
         open.incrementAndGet();

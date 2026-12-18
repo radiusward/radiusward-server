@@ -575,6 +575,43 @@ public final class RadiusServer implements AutoCloseable {
      * sockets, and a stream listener with the connections it accepted (V5); {@code false} for an unknown virtual
      * server.
      */
+    /** What asking to close a port of a virtual server found. */
+    enum PortClose {
+        /** It drains: closed when the agents next work, with what it accepted. */
+        CLOSING,
+        NO_SUCH_VIRTUAL_SERVER,
+        /** {@code default}'s ports change with a restart. */
+        DEFAULT,
+        /** The virtual server listens there now: moving it away comes first. */
+        LISTENING,
+        /** Not a port of the virtual server. */
+        NO_SUCH_PORT
+    }
+
+    /** Closes {@code port} of virtual server {@code name} if it is one it moved away from; else says why not. */
+    public PortClose closeDrainingPort(String name, int port) {
+        VirtualServers.VirtualServer v = virtualServers.named(name);
+        if (v == null) {
+            return PortClose.NO_SUCH_VIRTUAL_SERVER;
+        }
+        if (v.index() == 0) {
+            return PortClose.DEFAULT;
+        }
+        boolean draining = false;
+        boolean listening = false;
+        for (PortReport p : portReports()) {
+            if (p.virtualServer() == v.index() && p.port() == port) {
+                draining |= p.state() == PortState.DRAINING;
+                listening |= p.state() == PortState.LISTENING;
+            }
+        }
+        if (draining) {
+            closePort(name, port);
+            return PortClose.CLOSING;
+        }
+        return listening ? PortClose.LISTENING : PortClose.NO_SUCH_PORT;
+    }
+
     public boolean closePort(String name, int port) {
         VirtualServers.VirtualServer v = virtualServers.named(name);
         if (v == null || v.index() == 0) {
@@ -606,6 +643,68 @@ public final class RadiusServer implements AutoCloseable {
     }
 
     /** Every socket of the virtual servers and its state: accounting, then authentication. */
+    /** A port's state, UDP or stream alike. */
+    enum PortState {
+        LISTENING,
+        /** Moved away from: still answers until closed. */
+        DRAINING,
+        /** Could not be bound: tried again, the reason in {@code error}. */
+        FAILED
+    }
+
+    /**
+     * One port of a virtual server, UDP socket or stream listener, as {@code /state} and the API report it.
+     *
+     * @param port as bound, or as configured when it failed
+     * @param requests datagrams received on it (UDP only)
+     * @param connections its connections open (TCP-based only)
+     */
+    record PortReport(
+            int virtualServer,
+            PortKind kind,
+            String host,
+            int port,
+            PortState state,
+            String error,
+            long requests,
+            int connections) {}
+
+    /** Every port of every virtual server: UDP accounting and authentication sockets, then the stream listeners. */
+    java.util.List<PortReport> portReports() {
+        java.util.List<PortReport> out = new java.util.ArrayList<>();
+        udp(out, PortKind.ACCOUNTING, udpAgent.ports());
+        if (authAgent != null) {
+            udp(out, PortKind.AUTH, authAgent.ports());
+        }
+        for (Listeners.Port p : streamPorts()) {
+            out.add(new PortReport(
+                    p.virtualServer(),
+                    p.kind(),
+                    p.host(),
+                    p.port(),
+                    PortState.valueOf(p.state().name()),
+                    p.error(),
+                    0,
+                    p.connections()));
+        }
+        return out;
+    }
+
+    private static void udp(
+            java.util.List<PortReport> out, PortKind kind, java.util.List<VirtualServerSockets.Port> ports) {
+        for (VirtualServerSockets.Port p : ports) {
+            out.add(new PortReport(
+                    p.virtualServer(),
+                    kind,
+                    p.host(),
+                    p.port(),
+                    PortState.valueOf(p.state().name()),
+                    p.error(),
+                    p.requests(),
+                    0));
+        }
+    }
+
     public java.util.List<VirtualServerSockets.Port> ports(String socket) {
         return socket.equals("auth") ? (authAgent == null ? java.util.List.of() : authAgent.ports()) : udpAgent.ports();
     }

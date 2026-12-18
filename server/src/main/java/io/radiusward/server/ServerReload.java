@@ -68,6 +68,7 @@ final class ServerReload {
      * @return the virtual servers {@code raw} defines, indexes kept
      */
     VirtualServers check(Config raw, VirtualServers current, RestartOnly restartOnly) {
+        currentServers = current;
         VirtualServers.VirtualServer first = current.get(0);
         // ADR 0074, V5a: virtual servers come and go and move their ports with a reload; default's ports do not
         VirtualServers next = VirtualServers.from(raw, first.host(), first.accountingPort(), first.authPort(), current);
@@ -80,6 +81,7 @@ final class ServerReload {
             }
             restartOnly.check(raw, kept);
         }
+        drainingPorts(next);
         for (VirtualServers.VirtualServer v : next.all()) {
             if (v.index() > 0
                     && v.port(PortKind.TACACS_TLS) >= 0
@@ -145,10 +147,8 @@ final class ServerReload {
         private final List<AccessHandler> retired = new ArrayList<>();
         private TacacsRulesFile tacacsRules;
         private TacacsRules nextTacacs;
-        private StreamClients nextEntries; // S4: the NAS entries reached over RadSec, DTLS and TCP
-        private TacacsDevices nextDevices; // S4b: the TACACS+ devices
-        private VirtualServerTls nextRadsecTls; // S3: certificates of virtual servers with their own
-        private VirtualServerTls nextTacacsTls;
+        /** The stream agents' entries, devices and certificates (S3, S4, S4b). */
+        private final List<ReloadPart> parts = new ArrayList<>();
 
         private Plan(Config raw, VirtualServers current, VirtualServers next) {
             this.raw = raw;
@@ -200,17 +200,10 @@ final class ServerReload {
             if (handlers != null) {
                 buildHandlers();
             }
-            if (radsecAgent != null) { // S4: indexes kept, new entries after them
-                nextEntries = radsecAgent.nextEntries(raw, fresh);
-            }
-            if (tacacsAgent != null) {
-                nextDevices = tacacsAgent.nextDevices(raw, fresh);
-            }
-            if (radsecAgent != null) { // a certificate that does not load fails the reload before anything changed
-                nextRadsecTls = VirtualServerTls.of(next, VirtualServers.RADSEC_TLS, radsecAgent.ownTls());
-            }
-            if (tacacsAgent != null) {
-                nextTacacsTls = VirtualServerTls.of(next, VirtualServers.TACACS_TLS, tacacsAgent.ownTls());
+            for (StreamAgentCore agent : java.util.Arrays.asList(radsecAgent, tacacsAgent)) {
+                if (agent != null) { // a certificate that does not load fails the reload before anything changed
+                    parts.add(agent.reloadPart(raw, fresh, next));
+                }
             }
         }
 
@@ -254,17 +247,13 @@ final class ServerReload {
         String commit(Tracer tracer, Duration retireGrace) {
             built.keep(); // from here on, what was built belongs to what uses it
             int before = registry.clients().size();
+            String changes = ReloadSummary.of(current, next, registry, fresh); // before the registry is replaced
             directory.publish(next); // the agent, the workers and CoA see the new virtual servers at once
             if (nextHandlers != null) {
                 handlers.replace(nextHandlers);
             }
             registry.replace(fresh);
-            if (radsecAgent != null) { // after the registry: an index's entry and its address lookup agree
-                radsecAgent.entries(nextEntries);
-            }
-            if (tacacsAgent != null) {
-                tacacsAgent.devices(nextDevices);
-            }
+            parts.forEach(ReloadPart::tables); // after the registry: an index's entry and its address lookup agree
             if (authAgent != null) {
                 authAgent.rejectDelay(delay);
                 for (int i = 1; i < delays.length; i++) {
@@ -291,21 +280,15 @@ final class ServerReload {
             if (authAgent != null) {
                 authAgent.virtualServersChanged(next);
             }
-            if (radsecAgent != null) { // V5: RadSec, TCP and DTLS listeners the same way, certificates first (S3)
-                radsecAgent.ownTls(nextRadsecTls);
-                radsecAgent.virtualServersChanged(next);
-            }
-            if (tacacsAgent != null) {
-                tacacsAgent.ownTls(nextTacacsTls);
-                tacacsAgent.virtualServersChanged(next);
-            }
+            parts.forEach(ReloadPart::sockets); // stream listeners the same way, certificates first
             retire(retired, retireGrace);
             String summary = "NAS entries: " + fresh.clients().size() + " (were " + before + ")"
                     + ", virtual servers: " + next.all().size() + " (were "
                     + current.all().size() + ")"
                     + (stores != null ? ", stores: " + String.join(", ", nextStores.order()) : "")
                     + (nextTacacs != null ? ", TACACS+ rules: " + nextTacacs.size() : "")
-                    + (own.isEmpty() ? "" : ", virtual servers with their own stores: " + own.size());
+                    + (own.isEmpty() ? "" : ", virtual servers with their own stores: " + own.size())
+                    + "; " + changes;
             LOG.info("configuration reloaded: {}", summary);
             return summary;
         }
@@ -315,6 +298,79 @@ final class ServerReload {
         public void close() {
             built.close();
         }
+    }
+
+    /** A port a virtual server moved away from and that still answers. */
+    private record Draining(int virtualServer, PortKind kind, String host, int port) {}
+
+    /**
+     * Refuses a port another virtual server, or another of its kinds, still drains on the same protocol: it cannot be
+     * bound until that one is closed. Moving back to one's own draining port is fine: that socket listens again.
+     */
+    private void drainingPorts(VirtualServers next) {
+        List<Draining> draining = new ArrayList<>();
+        for (VirtualServerSockets.Port p : udpAgent.ports()) {
+            if (p.state() == VirtualServerSockets.State.DRAINING) {
+                draining.add(new Draining(p.virtualServer(), PortKind.ACCOUNTING, p.host(), p.port()));
+            }
+        }
+        if (authAgent != null) {
+            for (VirtualServerSockets.Port p : authAgent.ports()) {
+                if (p.state() == VirtualServerSockets.State.DRAINING) {
+                    draining.add(new Draining(p.virtualServer(), PortKind.AUTH, p.host(), p.port()));
+                }
+            }
+        }
+        List<Listeners.Port> streams = new ArrayList<>();
+        if (radsecAgent != null) {
+            streams.addAll(radsecAgent.ports());
+        }
+        if (tacacsAgent != null) {
+            streams.addAll(tacacsAgent.ports());
+        }
+        for (Listeners.Port p : streams) {
+            if (p.state() == Listeners.State.DRAINING) {
+                draining.add(new Draining(p.virtualServer(), p.kind(), p.host(), p.port()));
+            }
+        }
+        for (VirtualServers.VirtualServer v : next.all()) {
+            if (v.index() == 0) {
+                continue;
+            }
+            for (java.util.Map.Entry<PortKind, Integer> e : v.ports().entrySet()) {
+                PortKind kind = e.getKey();
+                int port = e.getValue();
+                for (Draining d : draining) {
+                    if (port > 0
+                            && d.port() == port
+                            && d.kind().protocol.equals(kind.protocol)
+                            && overlap(d.host(), v.host())
+                            && !(d.virtualServer() == v.index() && d.kind() == kind)) {
+                        VirtualServers.VirtualServer holder = currentServers.byIndex(d.virtualServer());
+                        String who = holder == null ? "a removed virtual server" : "virtual server " + holder.name();
+                        String close = holder == null
+                                ? "a restart"
+                                : "POST /virtual-servers/" + holder.name() + "/ports/" + port + "/close";
+                        throw new ConfigException("virtual-server." + v.name() + "." + kind.key + ": "
+                                + kind.protocol.toUpperCase(java.util.Locale.ROOT) + " port " + port
+                                + " is still draining for " + who + " (a port it moved away from): close it first, "
+                                + close + "; nothing was reloaded");
+                    }
+                }
+            }
+        }
+    }
+
+    /** The virtual servers the last check started from: whose draining port is whose. */
+    private VirtualServers currentServers;
+
+    /** Whether two listen addresses take the same port: the same, or one of them every address. */
+    private static boolean overlap(String a, String b) {
+        return a.equals(b) || wildcard(a) || wildcard(b);
+    }
+
+    private static boolean wildcard(String host) {
+        return host.isEmpty() || host.equals("0.0.0.0") || host.equals("::") || host.equals("[::]");
     }
 
     /** Closes the own handlers of removed virtual servers once requests already with the workers are decided. */

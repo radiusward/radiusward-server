@@ -271,4 +271,66 @@ class ListenersTest {
             listeners.closeAll();
         }
     }
+
+    /** A port that could not be bound is tried again: when it is freed, the listener takes it without a reload. */
+    @Test
+    void aFailedPortIsTriedAgainOnceItIsFree() throws Exception {
+        int first = Ports.freePort();
+        Listeners listeners = new Listeners();
+        listeners.retryEvery(java.time.Duration.ofMillis(50));
+        try (Selector selector = Selector.open()) {
+            VirtualServers start = harbourOn(null, first);
+            int harbour = start.named("harbour").index();
+            listeners.tcp(selector, "127.0.0.1", first, harbour, PortKind.RADSEC);
+            int busy;
+            try (ServerSocketChannel other = ServerSocketChannel.open().bind(new InetSocketAddress("127.0.0.1", 0))) {
+                busy = ((InetSocketAddress) other.getLocalAddress()).getPort();
+                change(listeners, selector, harbourOn(start, busy));
+                assertThat(listeners.localPort(harbour, PortKind.RADSEC))
+                        .as("the old one stays")
+                        .isEqualTo(first);
+            }
+            io.radiusward.testing.Await.until(java.time.Duration.ofSeconds(5), "the freed port taken", () -> {
+                if (listeners.changing()) {
+                    listeners.change(selector, EnumSet.of(PortKind.RADSEC), (v, l) -> null, closed::add);
+                }
+                return listeners.localPort(harbour, PortKind.RADSEC) == busy;
+            });
+            assertThat(states(listeners)).containsExactlyInAnyOrder(first + ":DRAINING", busy + ":LISTENING");
+            listeners.closeAll();
+        }
+    }
+
+    /** A port another virtual server drains is taken as soon as that one is closed, not at the next reload. */
+    @Test
+    void aPortWaitingForADrainingOneIsTakenWhenItCloses() throws Exception {
+        int first = Ports.freePort();
+        int second = Ports.freePort();
+        Listeners listeners = new Listeners();
+        try (Selector selector = Selector.open()) {
+            VirtualServers start = harbourOn(null, first);
+            int harbour = start.named("harbour").index();
+            listeners.tcp(selector, "127.0.0.1", first, harbour, PortKind.RADSEC);
+            VirtualServers moved = servers(
+                    start,
+                    "virtual-server.harbour.accounting.port",
+                    "0",
+                    "virtual-server.harbour.radsec.port",
+                    Integer.toString(second),
+                    "virtual-server.marina.accounting.port",
+                    "0",
+                    "virtual-server.marina.radsec.port",
+                    Integer.toString(first));
+            int marina = moved.named("marina").index();
+            change(listeners, selector, moved);
+            assertThat(listeners.localPort(marina, PortKind.RADSEC))
+                    .as("harbour still drains it")
+                    .isEqualTo(-1);
+
+            listeners.close(harbour, first);
+            listeners.change(selector, EnumSet.of(PortKind.RADSEC), (v, l) -> null, closed::add);
+            assertThat(listeners.localPort(marina, PortKind.RADSEC)).isEqualTo(first);
+            listeners.closeAll();
+        }
+    }
 }

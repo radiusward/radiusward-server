@@ -9,6 +9,7 @@ import com.sun.net.httpserver.HttpHandler;
 import io.radiusward.common.config.ConfigException;
 import io.radiusward.common.management.JsonWriter;
 import java.io.IOException;
+import java.util.List;
 
 /**
  * {@code /virtual-servers} on the management port (ADR 0074), with {@code Authorization: Bearer <config.api.token>}:
@@ -77,9 +78,32 @@ final class VirtualServersApi implements HttpHandler {
                 HttpJson.error(exchange, 403, "a virtual server's own token reads only");
                 return;
             }
-            if (!scope.reaches(name) || !server.closePort(name, Integer.parseInt(close.group(2)))) {
-                HttpJson.error(exchange, 404, "no such virtual server");
-                return;
+            int port = Integer.parseInt(close.group(2));
+            RadiusServer.PortClose result = scope.reaches(name)
+                    ? server.closeDrainingPort(name, port)
+                    : RadiusServer.PortClose.NO_SUCH_VIRTUAL_SERVER;
+            switch (result) {
+                case NO_SUCH_VIRTUAL_SERVER -> {
+                    HttpJson.error(exchange, 404, "no such virtual server");
+                    return;
+                }
+                case DEFAULT -> {
+                    HttpJson.error(exchange, 409, "default's ports change with a restart");
+                    return;
+                }
+                case LISTENING -> {
+                    HttpJson.error(
+                            exchange,
+                            409,
+                            "virtual server " + name + " listens on port " + port
+                                    + " now; only a port it moved away from (draining) is closed");
+                    return;
+                }
+                case NO_SUCH_PORT -> {
+                    HttpJson.error(exchange, 404, "virtual server " + name + " has no port " + port);
+                    return;
+                }
+                case CLOSING -> {}
             }
             HttpJson.respond(
                     exchange,
@@ -244,7 +268,7 @@ final class VirtualServersApi implements HttpHandler {
                             422, java.util.List.of(new ConfigWrites.Problem("name", "a string, required")));
                 }
                 ConfigWrites.Written w = database.writes().create(n, settings(body), by);
-                written(exchange, 201, n, w);
+                written(exchange, 201, n, w, failedPorts(n, w));
             } else if (method.equals("PUT") && one.matches()) {
                 Long expected = ifMatch(exchange);
                 if (expected == null) {
@@ -252,7 +276,7 @@ final class VirtualServersApi implements HttpHandler {
                 }
                 ConfigWrites.Written w =
                         database.writes().replace(one.group(1), settings(body(exchange)), expected, by);
-                written(exchange, 200, one.group(1), w);
+                written(exchange, 200, one.group(1), w, failedPorts(one.group(1), w));
             } else if (method.equals("DELETE") && one.matches()) {
                 Long expected = ifMatch(exchange);
                 if (expected == null) {
@@ -306,6 +330,75 @@ final class VirtualServersApi implements HttpHandler {
 
     private static void written(HttpExchange exchange, int status, String name, ConfigWrites.Written w)
             throws IOException {
+        written(exchange, status, name, w, List.of());
+    }
+
+    /** A port of a virtual server just written that did not bind: what and why. */
+    record FailedPort(PortKind kind, int port, String error) {}
+
+    /** How long a write waits for its virtual server's ports before it answers. */
+    static final java.time.Duration PORTS_WAIT = java.time.Duration.ofSeconds(2);
+
+    /**
+     * Applied here, the written virtual server's ports are opened when the agents next work: waits up to
+     * {@link #PORTS_WAIT} for each to listen, and names those that failed to bind (taken by another program) or are
+     * not listening yet. Stored and applied all the same: the answer only says it.
+     */
+    private List<FailedPort> failedPorts(String name, ConfigWrites.Written w) {
+        if (w.refusal() != null) {
+            return List.of();
+        }
+        long until = System.nanoTime() + PORTS_WAIT.toNanos();
+        while (true) {
+            VirtualServers.VirtualServer v = server.virtualServers().named(name);
+            if (v == null) {
+                return List.of();
+            }
+            List<FailedPort> problems = new java.util.ArrayList<>();
+            boolean waiting = false;
+            for (java.util.Map.Entry<PortKind, Integer> e : v.ports().entrySet()) {
+                PortKind kind = e.getKey();
+                int want = e.getValue();
+                int listening = server.port(v, kind);
+                if (listening > 0 && (want == 0 || listening == want)) {
+                    continue;
+                }
+                String error = failure(v.index(), kind, want);
+                if (error == null) {
+                    waiting = true;
+                    problems.add(new FailedPort(kind, want, "not listening yet"));
+                } else {
+                    problems.add(new FailedPort(kind, want, error));
+                }
+            }
+            if (!waiting || System.nanoTime() - until >= 0) {
+                return problems;
+            }
+            try {
+                Thread.sleep(20); // the management server's thread: the agents open the sockets meanwhile
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return problems;
+            }
+        }
+    }
+
+    /** Why virtual server {@code index}'s {@code kind} port {@code want} failed to bind; {@code null} if it did not. */
+    private String failure(int index, PortKind kind, int want) {
+        for (RadiusServer.PortReport p : server.portReports()) {
+            if (p.virtualServer() == index
+                    && p.kind() == kind
+                    && p.state() == RadiusServer.PortState.FAILED
+                    && (p.port() == want || !kind.protocol.equals("udp"))) { // a stream kind fails one port at a time
+                return p.error();
+            }
+        }
+        return null;
+    }
+
+    private static void written(
+            HttpExchange exchange, int status, String name, ConfigWrites.Written w, List<FailedPort> failed)
+            throws IOException {
         JsonWriter json = new JsonWriter().field("name", name).field("version", w.version());
         if (w.secret() != null) { // shown this once: the database has it sealed, nothing logs it
             json.field("secret", w.secret());
@@ -316,6 +409,18 @@ final class VirtualServersApi implements HttpHandler {
         json.field("applied", w.refusal() == null); // stored either way; this server's verdict
         if (w.refusal() != null) {
             json.field("refused", w.refusal());
+        }
+        if (!failed.isEmpty()) { // applied, but these ports do not listen: taken by another program, or not yet
+            json.array("failedPorts");
+            for (FailedPort f : failed) {
+                json.object()
+                        .field("socket", f.kind().apiSocket)
+                        .field("transport", f.kind().apiTransport)
+                        .field("port", f.port())
+                        .field("error", f.error())
+                        .end();
+            }
+            json.end();
         }
         exchange.getResponseHeaders().set("ETag", "\"" + w.version() + "\"");
         exchange.getResponseHeaders().set("Cache-Control", "no-store");
@@ -402,6 +507,34 @@ final class VirtualServersApi implements HttpHandler {
         HttpJson.respond(exchange, 200, json.finish());
     }
 
+    /**
+     * Virtual server {@code index}'s {@code kind} ports other than the one it listens on: draining (with the requests
+     * or connections still there, which tell whether NAS clients have moved over) and failed (with why).
+     */
+    private static void others(JsonWriter json, PortKind kind, List<RadiusServer.PortReport> reports, int index) {
+        for (RadiusServer.PortReport p : reports) {
+            if (p.virtualServer() != index || p.kind() != kind || p.state() == RadiusServer.PortState.LISTENING) {
+                continue;
+            }
+            json.object()
+                    .field("socket", kind.apiSocket)
+                    .field("transport", kind.apiTransport)
+                    .field("port", p.port())
+                    .field("state", p.state().name().toLowerCase(java.util.Locale.ROOT));
+            if (p.state() == RadiusServer.PortState.DRAINING) {
+                if (kind == PortKind.ACCOUNTING || kind == PortKind.AUTH) {
+                    json.field("requests", p.requests()); // rising: NAS clients still send there
+                } else if (kind != PortKind.DTLS) { // DTLS associations are not counted by listener
+                    json.field("connections", p.connections()); // still open there: closing the port ends them
+                }
+            }
+            if (p.error() != null) {
+                json.field("error", p.error());
+            }
+            json.end();
+        }
+    }
+
     /** One virtual server's fields, into the object {@code json} has open: name, source, ports, its NAS entries. */
     private void write(JsonWriter json, VirtualServers.VirtualServer v) {
         VirtualServerStats stats = server.virtualServerStats();
@@ -409,15 +542,16 @@ final class VirtualServersApi implements HttpHandler {
                 .field("source", server.source(v.name())) // file or database (V6a)
                 .field("host", v.host())
                 .array("ports");
+        List<RadiusServer.PortReport> reports = server.portReports();
         port(json, "accounting", server.accountingPort(v.name()), stats.accounting(v.index()));
-        others(json, "accounting", server.ports("accounting"), v.index());
+        others(json, PortKind.ACCOUNTING, reports, v.index());
         if (v.authPort() >= 0) {
             port(json, "auth", server.authPort(v.name()), stats.access(v.index()));
-            others(json, "auth", server.ports("auth"), v.index());
+            others(json, PortKind.AUTH, reports, v.index());
         }
         for (PortKind kind : v.peerPorts().keySet()) { // RadSec, DTLS, TACACS+, TCP (V5b–V5d), in kind order
             stream(json, kind.apiSocket, kind.apiTransport, server.port(v, kind), certificate(v, kind));
-            streamOthers(json, kind, server.streamPorts(), v.index());
+            others(json, kind, reports, v.index());
         }
         json.end();
         boolean pools = false;
@@ -474,43 +608,6 @@ final class VirtualServersApi implements HttpHandler {
             json.end();
         }
         json.end();
-    }
-
-    /** A virtual server's draining and failed sockets (V5a), after the one it listens on. */
-    private static void others(
-            JsonWriter json, String socket, java.util.List<VirtualServerSockets.Port> ports, int index) {
-        for (VirtualServerSockets.Port p : ports) {
-            if (p.virtualServer() != index || p.state() == VirtualServerSockets.State.LISTENING) {
-                continue;
-            }
-            json.object()
-                    .field("socket", socket)
-                    .field("transport", "udp")
-                    .field("port", p.port())
-                    .field("state", p.state().name().toLowerCase(java.util.Locale.ROOT));
-            if (p.error() != null) {
-                json.field("error", p.error());
-            }
-            json.end();
-        }
-    }
-
-    /** A virtual server's draining and failed listeners of {@code kind} (V5), after the one it listens on. */
-    private static void streamOthers(JsonWriter json, PortKind kind, java.util.List<Listeners.Port> ports, int index) {
-        for (Listeners.Port p : ports) {
-            if (p.virtualServer() != index || p.kind() != kind || p.state() == Listeners.State.LISTENING) {
-                continue;
-            }
-            json.object()
-                    .field("socket", kind.apiSocket)
-                    .field("transport", kind.apiTransport)
-                    .field("port", p.port())
-                    .field("state", p.state().name().toLowerCase(java.util.Locale.ROOT));
-            if (p.error() != null) {
-                json.field("error", p.error());
-            }
-            json.end();
-        }
     }
 
     /** A RadSec or plain TCP listener (V5b); its requests are counted with the UDP socket of their kind. */

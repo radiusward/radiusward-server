@@ -43,8 +43,16 @@ final class VirtualServerSockets {
         FAILED
     }
 
-    /** One socket of a virtual server. */
-    record Port(int virtualServer, String host, int port, State state, String error) {}
+    /**
+     * One socket of a virtual server.
+     *
+     * @param requests the datagrams it received since it opened: on a draining port, whether NAS clients still use it
+     */
+    record Port(int virtualServer, String host, int port, State state, String error, int slot, long requests) {}
+
+    /** Datagrams received by each slot's socket; counted on the agent's thread, read from any. */
+    private final java.util.concurrent.atomic.AtomicLongArray requests =
+            new java.util.concurrent.atomic.AtomicLongArray(VirtualServers.MAX);
 
     private record Close(int virtualServer, int port) {}
 
@@ -124,7 +132,10 @@ final class VirtualServerSockets {
         int slot = used++;
         long route = RadsecLink.udpRoute(slot);
         slots[slot] = new UdpReceiver("RADIUS " + socket + " of virtual server " + v.name(), first);
-        handlers[slot] = (from, length) -> packets.onPacket(from, route, length); // made once, not per packet
+        handlers[slot] = (from, length) -> { // made once, not per packet
+            requests.getAndIncrement(slot);
+            packets.onPacket(from, route, length);
+        };
         virtualServerOf[slot] = v.index();
         names[slot] = v.name();
         hosts[slot] = v.host();
@@ -174,6 +185,8 @@ final class VirtualServerSockets {
     int receive(int batch) throws IOException {
         if (pending.get() != null || !closes.isEmpty()) {
             change();
+        } else if (failed > 0 && System.nanoTime() - nextRetry >= 0) { // the clock only while a port failed
+            retry();
         }
         int work = 0;
         int[] o = open;
@@ -188,20 +201,53 @@ final class VirtualServerSockets {
     private void change() {
         VirtualServers next = pending.getAndSet(null);
         if (next != null) {
+            applied = next;
             apply(next);
         }
+        boolean closed = false;
         for (Close c = closes.poll(); c != null; c = closes.poll()) {
             for (int slot = 1; slot < used; slot++) {
                 if (virtualServerOf[slot] == c.virtualServer()
                         && states[slot] == State.DRAINING
                         && slots[slot].localPort() == c.port()) {
                     closeSlot(slot);
+                    closed = true;
                     LOG.info("closed the moved-away {} port {} of a virtual server", socket, c.port());
                 }
             }
         }
+        if (closed && applied != null) {
+            apply(applied); // a port that failed may have waited for the one closed: tried again at once
+        }
         reopenList();
     }
+
+    /** Ports that failed, tried again every {@link #RETRY_NS}: the port may have been freed meanwhile. */
+    private void retry() {
+        if (applied != null) {
+            apply(applied);
+            reopenList();
+        }
+        nextRetry = System.nanoTime() + retryNs;
+    }
+
+    /** How often ports that failed to bind are tried again. */
+    static final long RETRY_NS = 10_000_000_000L;
+
+    private long retryNs = RETRY_NS;
+
+    /** For tests: a shorter time between retries. */
+    void retryEvery(java.time.Duration every) {
+        this.retryNs = every.toNanos();
+    }
+
+    /** The virtual servers last applied, which a retry applies again; the agent's thread only. */
+    private VirtualServers applied;
+
+    /** The ports that failed now, and when they are tried next; the agent's thread only. */
+    private int failed;
+
+    private long nextRetry;
 
     private void apply(VirtualServers next) {
         for (int slot = 1; slot < used; slot++) {
@@ -223,32 +269,45 @@ final class VirtualServerSockets {
                 }
                 if (states[slot] == State.LISTENING) {
                     current = slot;
-                } else if (states[slot] == State.DRAINING && matches(slot, v.host(), wanted)) {
+                } else if (states[slot] == State.DRAINING && socket(slot).on(v.host(), wanted)) {
                     draining = slot;
                 } else if (states[slot] == State.FAILED) {
                     failed = slot;
                 }
             }
-            if (current >= 0
-                    && hosts[current].equals(v.host())
-                    && (wanted == 0 || wanted == configuredPorts[current])) {
-                retire(failed); // as it was (0: any free port, kept); an earlier failed attempt is over
-                continue;
-            }
-            if (draining >= 0) { // moved back to a port still draining: that socket listens again
-                states[draining] = State.LISTENING;
-                if (current >= 0) {
-                    states[current] = State.DRAINING;
-                }
-                retire(failed);
-                continue;
-            }
+            PortPlan.Step step = PortPlan.decide(
+                    v.host(),
+                    wanted,
+                    current >= 0 ? socket(current) : null,
+                    draining >= 0 ? socket(draining) : null,
+                    failed >= 0 ? socket(failed) : null);
             int slot;
-            if (failed >= 0 && matches(failed, v.host(), wanted)) {
-                slot = failed; // the same port tried again in its own slot: retries never use up slots
-            } else {
-                retire(failed);
-                slot = add(v, wanted);
+            switch (step) {
+                case CLOSE -> {
+                    for (int s = 1; s < used; s++) {
+                        if (states[s] != null && virtualServerOf[s] == v.index()) {
+                            closeSlot(s);
+                        }
+                    }
+                    continue;
+                }
+                case KEEP -> {
+                    retire(failed);
+                    continue;
+                }
+                case LISTEN_AGAIN -> {
+                    states[draining] = State.LISTENING;
+                    if (current >= 0) {
+                        states[current] = State.DRAINING;
+                    }
+                    retire(failed);
+                    continue;
+                }
+                case RETRY -> slot = failed;
+                default -> {
+                    retire(failed);
+                    slot = add(v, wanted);
+                }
             }
             if (slot < 0) {
                 LOG.error(
@@ -274,10 +333,8 @@ final class VirtualServerSockets {
     }
 
     /** Whether {@code slot} is on {@code host} and port {@code wanted}, as configured or as bound (0: any port). */
-    private boolean matches(int slot, String host, int wanted) {
-        return hosts[slot].equals(host)
-                && wanted != 0
-                && (wanted == configuredPorts[slot] || wanted == slots[slot].localPort());
+    private PortPlan.Socket socket(int slot) {
+        return new PortPlan.Socket(hosts[slot], configuredPorts[slot], slots[slot].localPort());
     }
 
     /** A failed attempt no longer wanted: off the report, its slot not used again. */
@@ -295,6 +352,16 @@ final class VirtualServerSockets {
     }
 
     private void reopenList() {
+        int f = 0;
+        for (int slot = 1; slot < used; slot++) {
+            if (states[slot] == State.FAILED) {
+                f++;
+            }
+        }
+        if (f > 0 && failed == 0) {
+            nextRetry = System.nanoTime() + retryNs;
+        }
+        failed = f;
         List<Integer> list = new ArrayList<>();
         List<Port> ports = new ArrayList<>();
         for (int slot = 0; slot < used; slot++) {
@@ -309,7 +376,9 @@ final class VirtualServerSockets {
                         hosts[slot] == null ? "" : hosts[slot],
                         bound >= 0 ? bound : configuredPorts[slot],
                         s,
-                        errors[slot]));
+                        errors[slot],
+                        slot,
+                        0));
             }
         }
         open = list.stream().mapToInt(Integer::intValue).toArray();
@@ -341,7 +410,12 @@ final class VirtualServerSockets {
 
     /** Every socket, {@code default}'s included, for {@code /state} and the API; any thread. */
     List<Port> ports() {
-        return report;
+        List<Port> now = new ArrayList<>(report.size());
+        for (Port p : report) { // the counts as they are now
+            now.add(new Port(
+                    p.virtualServer(), p.host(), p.port(), p.state(), p.error(), p.slot(), requests.get(p.slot())));
+        }
+        return now;
     }
 
     void close() {

@@ -52,6 +52,20 @@ final class Listeners {
         private final int configuredPort;
 
         private volatile NetworkChannel channel; // null while it failed
+        /** The connections it accepted that are open: on a draining port, who still uses it. The agent writes. */
+        private final java.util.concurrent.atomic.AtomicInteger connections =
+                new java.util.concurrent.atomic.AtomicInteger();
+
+        /** A connection it accepted opened; the agent's thread. */
+        void accepted() {
+            connections.incrementAndGet();
+        }
+
+        /** A connection it accepted closed; the agent's thread. */
+        void released() {
+            connections.decrementAndGet();
+        }
+
         private volatile State state;
         private volatile String error;
 
@@ -94,13 +108,17 @@ final class Listeners {
         }
 
         /** Whether it is on {@code host} and port {@code wanted}, as configured or as bound (0: any port, never). */
-        boolean on(String host, int wanted) {
-            return this.host.equals(host) && wanted != 0 && (wanted == configuredPort || wanted == localPort());
+        PortPlan.Socket socket() {
+            return new PortPlan.Socket(host, configuredPort, localPort());
         }
     }
 
-    /** One listener as reported: the port as bound, or as configured when it failed. */
-    record Port(int virtualServer, PortKind kind, String host, int port, State state, String error) {}
+    /**
+     * One listener as reported: the port as bound, or as configured when it failed.
+     *
+     * @param connections the connections it accepted that are open (DTLS sockets: 0, their associations are not counted)
+     */
+    record Port(int virtualServer, PortKind kind, String host, int port, State state, String error, int connections) {}
 
     /**
      * Opens the socket of a listener a reload adds, as the agent's start would: a kind the agent binds itself (DTLS's)
@@ -168,8 +186,28 @@ final class Listeners {
 
     /** Whether a plan or a close waits: what the agent checks on every duty cycle, allocation-free. */
     boolean changing() {
-        return pending.get() != null || !closes.isEmpty();
+        return pending.get() != null
+                || !closes.isEmpty()
+                || (failed > 0 && System.nanoTime() - nextRetry >= 0); // the clock only while a port failed
     }
+
+    /** How often listeners that failed to bind are tried again: the port may have been freed meanwhile. */
+    static final long RETRY_NS = 10_000_000_000L;
+
+    private long retryNs = RETRY_NS;
+
+    /** For tests: a shorter time between retries. */
+    void retryEvery(java.time.Duration every) {
+        this.retryNs = every.toNanos();
+    }
+
+    /** The virtual servers last applied, which a retry applies again; the agent's thread only. */
+    private VirtualServers applied;
+
+    /** The listeners that failed now (read by {@link #changing} on the agent's thread), and when they are tried next. */
+    private int failed;
+
+    private long nextRetry;
 
     /**
      * Applies a plan and the closes asked for, on the agent's thread.
@@ -180,8 +218,10 @@ final class Listeners {
     void change(Selector selector, Set<PortKind> kinds, Opener opener, Closed closed) {
         VirtualServers next = pending.getAndSet(null);
         if (next != null) {
+            applied = next;
             apply(next, selector, kinds, opener, closed);
         }
+        boolean closedOne = false;
         for (Close c = closes.poll(); c != null; c = closes.poll()) {
             for (Listener l : all) {
                 if (l.virtualServer == c.virtualServer() && l.state == State.DRAINING && l.localPort() == c.port()) {
@@ -190,9 +230,24 @@ final class Listeners {
                             l.kind.wireName,
                             c.port());
                     closeListener(l, selector, closed);
+                    closedOne = true;
                 }
             }
         }
+        boolean due = failed > 0 && System.nanoTime() - nextRetry >= 0;
+        if (applied != null && next == null && (closedOne || due)) {
+            apply(applied, selector, kinds, opener, closed); // a failed one may have waited for the port closed
+        }
+        int f = 0;
+        for (Listener l : all) {
+            if (l.state == State.FAILED) {
+                f++;
+            }
+        }
+        if (f > 0 && (failed == 0 || due)) {
+            nextRetry = System.nanoTime() + retryNs;
+        }
+        failed = f;
     }
 
     private void apply(VirtualServers next, Selector selector, Set<PortKind> kinds, Opener opener, Closed closed) {
@@ -228,40 +283,47 @@ final class Listeners {
             }
             if (l.state == State.LISTENING) {
                 current = l;
-            } else if (l.state == State.DRAINING && wanted >= 0 && l.on(v.host(), wanted)) {
+            } else if (l.state == State.DRAINING && l.socket().on(v.host(), wanted)) {
                 draining = l;
             } else if (l.state == State.FAILED) {
                 failed = l;
             }
         }
-        if (wanted < 0) { // the kind is gone from the virtual server: its devices cannot use it any more
-            for (Listener l : all) {
-                if (l.virtualServer == v.index() && l.kind == kind) {
-                    closeListener(l, selector, closed);
-                }
-            }
-            return;
-        }
-        if (current != null && current.host.equals(v.host()) && (wanted == 0 || wanted == current.configuredPort)) {
-            retire(failed); // as it was (0: any free port, kept); an earlier failed attempt is over
-            return;
-        }
-        if (draining != null) { // moved back to a port still draining: it is the listener again
-            draining.state = State.LISTENING;
-            if (current != null) {
-                current.state = State.DRAINING;
-            }
-            retire(failed);
-            return;
-        }
+        PortPlan.Step step = PortPlan.decide(
+                v.host(),
+                wanted,
+                current == null ? null : current.socket(),
+                draining == null ? null : draining.socket(),
+                failed == null ? null : failed.socket());
         Listener listener;
-        if (failed != null && failed.host.equals(v.host()) && failed.configuredPort == wanted) {
-            listener = failed; // the same port tried again
-        } else {
-            retire(failed);
-            listener = new Listener(v.index(), kind, v.host(), wanted, null);
-            listener.state = State.FAILED; // until it is open
-            all.add(listener);
+        switch (step) {
+            case CLOSE -> {
+                for (Listener l : all) {
+                    if (l.virtualServer == v.index() && l.kind == kind) {
+                        closeListener(l, selector, closed);
+                    }
+                }
+                return;
+            }
+            case KEEP -> {
+                retire(failed);
+                return;
+            }
+            case LISTEN_AGAIN -> {
+                draining.state = State.LISTENING;
+                if (current != null) {
+                    current.state = State.DRAINING;
+                }
+                retire(failed);
+                return;
+            }
+            case RETRY -> listener = failed;
+            default -> {
+                retire(failed);
+                listener = new Listener(v.index(), kind, v.host(), wanted, null);
+                listener.state = State.FAILED; // until it is open
+                all.add(listener);
+            }
         }
         try {
             NetworkChannel opened = opener.open(v, listener);
@@ -356,7 +418,7 @@ final class Listeners {
         for (Listener l : all) {
             if (l.virtualServer > 0) {
                 int port = l.state == State.FAILED ? l.configuredPort : l.localPort();
-                out.add(new Port(l.virtualServer, l.kind, l.host, port, l.state, l.error));
+                out.add(new Port(l.virtualServer, l.kind, l.host, port, l.state, l.error, l.connections.get()));
             }
         }
         return out;

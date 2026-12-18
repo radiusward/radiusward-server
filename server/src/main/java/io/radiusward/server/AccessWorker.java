@@ -37,6 +37,13 @@ final class AccessWorker extends SlotWorker {
         this.directory = directory;
     }
 
+    private volatile VirtualServerStats virtualServerStats;
+
+    /** Where it counts its decisions per virtual server (ADR 0074); before it starts. */
+    void virtualServerStats(VirtualServerStats stats) {
+        this.virtualServerStats = stats;
+    }
+
     AccessWorker(int index, AccessSlots slots, AccessHandler handler, AuthStats stats) {
         this(index, slots, handler, stats, SessionLimits.NONE);
     }
@@ -92,6 +99,10 @@ final class AccessWorker extends SlotWorker {
                                     ? withoutTrailingColon(context.reason())
                                     : "credentials or method rejected")
                             : null));
+        }
+        VirtualServerStats perVirtualServer = virtualServerStats;
+        if (perVirtualServer != null) {
+            perVirtualServer.decided(virtualServer, code);
         }
         switch (code) {
             case AccessHandler.ACCEPT -> stats.increment(AuthStats.Counter.ACCEPTED);

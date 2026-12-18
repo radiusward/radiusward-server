@@ -176,7 +176,10 @@ class ConfigReloadIT {
                     .isEqualTo(405);
             HttpResponse<String> ok = client.send(post.build(), HttpResponse.BodyHandlers.ofString());
             assertThat(ok.statusCode()).isEqualTo(200);
-            assertThat(ok.body()).contains("\"reloaded\":\"NAS entries: 1 (were 1)");
+            assertThat(ok.body())
+                    .contains("\"reloaded\":\"NAS entries: 1 (were 1)")
+                    .as("and what changed: its secret rotated")
+                    .endsWith("; NAS entries changed: local\"}");
             byte[] back = AuthAgentTest.accessRequest(5, "arctangent", true, false);
             AuthAgentTest.assertSignedReplyTo(exchange(back), back, RadiusCode.ACCESS_ACCEPT);
 
