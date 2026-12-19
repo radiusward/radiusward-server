@@ -150,9 +150,32 @@ class TacacsConfigTest {
         none.remove("nas.core.tacacs");
         none.remove("nas.core.tacacs.identity");
         none.remove("nas.lab.tacacs.key");
-        assertThatThrownBy(() -> TacacsConfig.from(Config.of(none), "0.0.0.0"))
-                .isInstanceOf(ConfigException.class)
-                .hasMessageContaining("no NAS entry allows it");
+        TacacsConfig noDevices = TacacsConfig.from(Config.of(none), "0.0.0.0");
+        assertThat(noDevices.enabled())
+                .as("on with no device yet: they may come with a reload")
+                .isTrue();
+        assertThat(noDevices.tlsPort())
+                .as("no device and no port set: nothing to open")
+                .isEqualTo(-1);
+        assertThat(noDevices.plainPort()).isEqualTo(-1);
+        assertThat(TransportWarnings.of(Config.of(none)))
+                .containsExactly("tacacs.enabled: no NAS entry may use TACACS+ yet (nas.<name>.tacacs = true for TLS,"
+                        + " nas.<name>.tacacs.key for plain); it is on, but nothing can connect until one does");
+        Map<String, String> portsSet = new HashMap<>(none);
+        portsSet.put("tacacs.tls.port", "3300");
+        portsSet.put("tacacs.plain.port", "4949");
+        TacacsConfig open = TacacsConfig.from(Config.of(portsSet), "0.0.0.0");
+        assertThat(open.tlsPort()).as("set: open for devices a reload adds").isEqualTo(3300);
+        assertThat(open.plainPort()).isEqualTo(4949);
+        assertThat(open.credentials())
+                .as("default's certificate for its TLS port")
+                .isNotNull();
+        Map<String, String> portNoCa = new HashMap<>(portsSet);
+        portNoCa.remove("tacacs.tls.ca");
+        assertThat(TacacsConfig.from(Config.of(portNoCa), "0.0.0.0").tlsPort())
+                .as("a set TLS port without default's certificate waits for a TLS device, as before (the Compose"
+                        + " example sets its ports and has plain devices only)")
+                .isEqualTo(-1);
 
         Map<String, String> noCa = base();
         noCa.remove("tacacs.tls.ca");

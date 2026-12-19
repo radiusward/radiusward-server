@@ -277,8 +277,8 @@ final class TacacsAgent extends StreamAgentCore {
                 String prefix = "virtual-server." + v.name() + ".";
                 if (v.index() > 0 && v.tacacsTlsPort() >= 0) {
                     if (credentialsOf(v.index()) == null) { // neither its own certificate nor default's
-                        throw new IllegalStateException(prefix + "tacacs.tls.port: no NAS entry uses TACACS+ over TLS"
-                                + " (nas.<name>.tacacs = true), so there is no server certificate to offer");
+                        throw new IllegalStateException(prefix + "tacacs.tls.port: no server certificate to offer,"
+                                + " neither its own (" + prefix + "tacacs.tls.*) nor default's (tacacs.tls.*)");
                     }
                     where = v.host() + ":" + v.tacacsTlsPort() + " (" + prefix + "tacacs.tls.port)";
                     LOG.info(

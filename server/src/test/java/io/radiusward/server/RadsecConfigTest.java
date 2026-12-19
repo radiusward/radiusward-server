@@ -91,8 +91,9 @@ class RadsecConfigTest {
         Map<String, String> none = base();
         none.put("nas.edge.radsec", "false");
         none.put("nas.core.radsec", "false");
-        assertThatThrownBy(() -> RadsecConfig.from(Config.of(none), "0.0.0.0"))
-                .hasMessageContaining("nas.<name>.radsec");
+        assertThat(RadsecConfig.from(Config.of(none), "0.0.0.0").clients())
+                .as("no entry for RadSec yet is no mistake (TransportWarnings)")
+                .isEmpty();
     }
 
     @Test
@@ -143,8 +144,7 @@ class RadsecConfigTest {
     void dtlsMistakesAreConfigErrors() {
         for (String[] wrong : new String[][] {
             {"radsec.dtls.associations", "0", "radsec.dtls.associations"},
-            {"radsec.dtls.retransmit", "0s", "radsec.dtls.retransmit"},
-            {"nas.edge.dtls", "false", "nas.<name>.dtls"}
+            {"radsec.dtls.retransmit", "0s", "radsec.dtls.retransmit"}
         }) {
             Map<String, String> settings = base();
             settings.put("radsec.dtls.enabled", "true");
@@ -183,9 +183,13 @@ class RadsecConfigTest {
         assertThat(c.plain().authPort()).isEqualTo(1812);
         assertThat(c.plain().accountingPort()).isEqualTo(1813);
         assertThat(c.plain().clients()).containsExactly("edge");
-        assertThatThrownBy(() -> RadsecConfig.from(
-                        Config.of(Map.of("radius.tcp.enabled", "true", "nas.edge.address", "10.0.0.1")), "0.0.0.0"))
-                .hasMessageContaining("nas.<name>.tcp");
+        assertThat(RadsecConfig.from(
+                                Config.of(Map.of("radius.tcp.enabled", "true", "nas.edge.address", "10.0.0.1")),
+                                "0.0.0.0")
+                        .plain()
+                        .clients())
+                .as("no entry for TCP yet: it starts, and TransportWarnings says so")
+                .isEmpty();
         Map<String, String> both = base();
         both.put("radius.tcp.enabled", "true");
         both.put("nas.plain.tcp", "true");
@@ -205,8 +209,10 @@ class RadsecConfigTest {
         assertThat(plain.clients()).containsExactly("edge");
         assertThat(plain.authPort()).isEqualTo(1812);
         assertThat(plain.accountingPort()).isEqualTo(11813);
-        assertThatThrownBy(() -> RadsecConfig.plain(Config.of(Map.of("radius.tcp.enabled", "true"))))
-                .hasMessageContaining("set nas.<name>.tcp = true");
+        assertThat(RadsecConfig.plain(Config.of(Map.of("radius.tcp.enabled", "true")))
+                        .clients())
+                .as("none yet: no mistake")
+                .isEmpty();
 
         RadsecConfig.Dtls dtls = RadsecConfig.dtls(Config.of(Map.of(
                 "nas.ap.dtls", "true",
@@ -220,8 +226,9 @@ class RadsecConfigTest {
         assertThatThrownBy(() ->
                         RadsecConfig.dtls(Config.of(Map.of("nas.ap.dtls", "true", "radsec.dtls.retransmit", "0s"))))
                 .hasMessageContaining("radsec.dtls.retransmit: expected more than zero");
-        assertThatThrownBy(() -> RadsecConfig.dtls(Config.of(Map.of())))
-                .hasMessageContaining("set nas.<name>.dtls = true");
+        assertThat(RadsecConfig.dtls(Config.of(Map.of())).clients())
+                .as("none yet: no mistake")
+                .isEmpty();
     }
 
     @Test
@@ -233,5 +240,32 @@ class RadsecConfigTest {
         assertThat(c.versions()).isEmpty();
         assertThat(c.plain().clients()).containsExactly("edge");
         assertThat(RadsecConfig.from(Config.of(Map.of()), "127.0.0.1")).isSameAs(RadsecConfig.DISABLED);
+    }
+
+    @Test
+    void onWithNoNasEntryForItYetStartsAndIsWarnedAbout() {
+        Map<String, String> none = base();
+        none.remove("nas.edge.radsec");
+        none.remove("nas.core.radsec");
+        none.remove("nas.core.radsec.secret");
+        none.remove("nas.core.radsec.identity");
+        none.put("radius.tcp.enabled", "true");
+        none.put("radsec.dtls.enabled", "true");
+        RadsecConfig c = RadsecConfig.from(Config.of(none), "0.0.0.0");
+        assertThat(c.enabled() && c.tcp() && c.dtls().enabled() && c.plain().enabled())
+                .as("listeners on: NAS entries may come with a reload or the configuration database")
+                .isTrue();
+        assertThat(c.clients()).isEmpty();
+        assertThat(TransportWarnings.of(Config.of(none)))
+                .containsExactly(
+                        "radsec.enabled: no NAS entry may use RadSec yet (nas.<name>.radsec = true); it is on, but"
+                                + " nothing can connect until one does",
+                        "radius.tcp.enabled: no NAS entry may use RADIUS over TCP yet (nas.<name>.tcp = true); it is"
+                                + " on, but nothing can connect until one does",
+                        "radsec.dtls.enabled: no NAS entry may use DTLS yet (nas.<name>.dtls = true); it is on, but"
+                                + " nothing can connect until one does");
+        assertThat(TransportWarnings.of(Config.of(base())))
+                .as("entries for RadSec: nothing to say")
+                .isEmpty();
     }
 }
