@@ -47,6 +47,29 @@ interface ConfigStore extends ConfigSource {
     /** Only the current secret from now on; false without a secret. */
     boolean endOverlap(String name) throws SQLException;
 
+    /**
+     * A new NAS entry's row (ADR 0075) with its secrets sealed by key; its version, {@code -1} when the name is taken.
+     */
+    long createNas(String name, Map<String, String> settings, String by, Map<String, byte[]> sealed)
+            throws SQLException;
+
+    /**
+     * NAS row {@code name} replaced if its version is {@code expected}: the new version, {@code -1} when another one
+     * changed it since, {@code -2} when it is gone. {@code put}: secrets set now; {@code drop}: secrets removed; the
+     * others are kept.
+     */
+    long replaceNas(
+            String name,
+            Map<String, String> settings,
+            long expected,
+            String by,
+            Map<String, byte[]> put,
+            java.util.Set<String> drop)
+            throws SQLException;
+
+    /** NAS row {@code name} and its secrets deleted if its version is {@code expected}: {@code 0}, {@code -1}, {@code -2}. */
+    long deleteNas(String name, long expected) throws SQLException;
+
     /** This RADIUS server's ports, replacing what it wrote before. */
     void ports(int serverId, List<PortStateRow> rows) throws SQLException;
 

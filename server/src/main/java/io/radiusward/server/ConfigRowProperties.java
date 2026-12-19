@@ -14,13 +14,31 @@ import java.util.Set;
 import java.util.TreeMap;
 
 /**
- * The configuration database's rows as a file would have them (ADR 0074, V6a, V6b): {@code virtual-server.<name>.<key>
- * = value}, and a catch-all's NAS entry with its secret opened from its seal.
+ * The configuration database's rows as a file would have them: {@code virtual-server.<name>.<key> = value} and a
+ * catch-all's NAS entry with its secret opened from its seal (ADR 0074, V6a, V6b); {@code nas.<name>.<key> = value} for
+ * a NAS entry's row, its secrets opened (ADR 0075).
  */
 final class ConfigRowProperties {
 
     /** The settings keys of a catch-all (V6b), turned into its NAS entry. */
     static final String CATCH_ALL = "catch-all.";
+
+    /** The secrets a NAS row may have: sealed in their own table, never in its settings (ADR 0075). */
+    static final java.util.SortedSet<String> NAS_SECRETS = java.util.Collections.unmodifiableSortedSet(
+            new java.util.TreeSet<>(Set.of("secret", "radsec.secret", "dtls.secret", "tacacs.key", "coa.secret")));
+
+    /** A NAS row's name: letters, digits, {@code -} and {@code _}, at most 63, starting with a letter or digit. */
+    static final java.util.regex.Pattern NAS_NAME = java.util.regex.Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]{0,62}");
+
+    /** What a NAS row's secret {@code key} is sealed to: its entry and key, so a value moved elsewhere does not open. */
+    static String nasBinding(String name, String key) {
+        return "nas/" + name + "/" + key;
+    }
+
+    /** Whether a NAS setting is a secret, or a rotation's previous secret, which a row never holds in its settings. */
+    static boolean secretSetting(String key) {
+        return NAS_SECRETS.contains(key) || key.startsWith("secret.");
+    }
 
     private final SecretSeal seal; // null without config.secrets.key-file: no catch-alls
 
@@ -39,10 +57,15 @@ final class ConfigRowProperties {
         String first = null;
         int at = Integer.MAX_VALUE;
         for (String name : names) {
-            for (String mention : List.of(
-                    "virtual-server." + name + ".",
-                    "virtual-server." + name + ":",
-                    "nas." + catchAllEntry(name) + ".")) {
+            List<String> mentions = name.startsWith(ConfigRow.NAS_KEY)
+                    ? List.of(
+                            "nas." + name.substring(ConfigRow.NAS_KEY.length()) + ".",
+                            "nas." + name.substring(ConfigRow.NAS_KEY.length()) + ":")
+                    : List.of(
+                            "virtual-server." + name + ".",
+                            "virtual-server." + name + ":",
+                            "nas." + catchAllEntry(name) + ".");
+            for (String mention : mentions) {
                 int i = message.indexOf(mention);
                 if (i >= 0 && i < at) {
                     at = i;
@@ -74,6 +97,9 @@ final class ConfigRowProperties {
      * {@code .vendor}; Message-Authenticator required; the secret opened from its seal.
      */
     Map<String, String> of(ConfigRow r, Config file) {
+        if (r.isNas()) {
+            return nas(r, file);
+        }
         Map<String, String> out = new LinkedHashMap<>();
         Map<String, String> catchAll = new TreeMap<>();
         r.settings().forEach((k, v) -> {
@@ -135,6 +161,45 @@ final class ConfigRowProperties {
                     entry + "secret.previous",
                     seal.open(r.name(), java.util.Base64.getDecoder().decode(r.previous())));
             out.put(entry + "secret.previous.until", r.previousUntil().toString());
+        }
+        return out;
+    }
+
+    /**
+     * A NAS entry's row as properties (ADR 0075): {@code nas.<name>.<key> = value} for its settings, its secrets opened
+     * from their seals. Refused: a name the file has, a secret among its settings, a secret without the key file.
+     */
+    Map<String, String> nas(ConfigRow r, Config file) {
+        String prefix = "nas." + r.name() + ".";
+        if (!NAS_NAME.matcher(r.name()).matches()) {
+            throw new ConfigException("nas." + r.name() + ": a name of letters, digits, - and _, at most 63, starting"
+                    + " with a letter or digit");
+        }
+        if (file != null && file.names("nas").contains(r.name())) {
+            throw new ConfigException(
+                    "nas." + r.name() + ": defined in the configuration file too; a NAS entry lives in"
+                            + " one place, the file's is used");
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        new TreeMap<>(r.settings()).forEach((k, v) -> {
+            if (secretSetting(k)) {
+                throw new ConfigException(prefix + k + ": a secret; set it through the API's secrets, which seals it");
+            }
+            out.put(prefix + k, v);
+        });
+        for (Map.Entry<String, String> e : new TreeMap<>(r.secrets()).entrySet()) {
+            if (!NAS_SECRETS.contains(e.getKey())) {
+                throw new ConfigException(
+                        prefix + e.getKey() + ": not a secret a NAS entry has; one of " + NAS_SECRETS);
+            }
+            if (seal == null) {
+                throw new ConfigException(prefix + e.getKey() + ": needs config.secrets.key-file, which seals it");
+            }
+            out.put(
+                    prefix + e.getKey(),
+                    seal.open(
+                            nasBinding(r.name(), e.getKey()),
+                            java.util.Base64.getDecoder().decode(e.getValue())));
         }
         return out;
     }

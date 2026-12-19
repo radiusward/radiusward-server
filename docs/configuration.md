@@ -368,6 +368,36 @@ server that exists already, or a rotation for one without a catch-all, `409`; a 
 written `503`, without its host or user; a fault of the server itself `500`, with the cause in its log. The scheme's
 name in `Authorization: Bearer <token>` is read in any case, the token exactly.
 
+### NAS entries in the configuration database
+
+NAS entries live in the configuration database too ([ADR 0075](adr/0075-nas-entries-in-the-configuration-database.md)):
+a row of `radiusward_config.nas_client` is one entry, its `settings` every key a file's `nas.<name>.*` takes without
+the prefix (`address`, `vendor`, `virtual-server`, `message-authenticator`, `identity`, `radsec`, `radsec.identity`,
+`dtls`, `tcp`, `tacacs`, `coa.address`, `auth.stores`, `idle.timeout`, …). Its secrets (`secret`, `radsec.secret`,
+`dtls.secret`, `tacacs.key`, `coa.secret`) are kept apart in `nas_client_secret`, sealed under
+`config.secrets.key-file` and bound to the entry and the key; a setting named like a secret is refused. A row is
+applied as a reload applies the file's entries, on every transport, by every RADIUS server within `config.sql.poll`;
+one that does not validate keeps that entry as it was and is listed in `/state` (`configDatabase.refused`, as
+`nas:<name>`). A name the file has, or a virtual server's catch-all (`<name>-catch-all`), is the file's or the
+catch-all's: a row of that name is refused. A virtual server of the database that a NAS row names cannot be deleted
+(`409`). An entry without a secret (RadSec or DTLS known by its certificate alone) needs no key file.
+
+The API is `/nas-clients` on the management port, with `config.api.token`; a virtual server's own token reads its
+own entries only and writes nothing:
+
+| Request | Answer |
+|---|---|
+| `GET /nas-clients` (optionally `?virtual-server=harbour-guests`) | `nasClients`: every entry this server runs — the file's (`source: file`), the database's (`database`, with `version`) and the catch-alls (`catch-all`) — with `virtualServer`, `settings` and `secrets` (the names of those set, never a value); a stored row this server does not run with `"applied": false` and why |
+| `GET /nas-clients/{name}` | the same for one, with its `version` also as `ETag` |
+| `POST /nas-clients` with `{"name": "branch-17", "settings": {"address": "10.17.0.0/24", "virtual-server": "harbour-guests"}, "generate": "secret"}` | `201` with its `version` and the secrets the server made (`generate`, comma-separated: `"secret, tacacs.key"`), shown this once; `secrets: {"secret": "..."}` sets a value given instead |
+| `PUT /nas-clients/{name}` with `If-Match: <version>` and `{"settings": {...}, "secrets": {...}, "generate": "..."}` | `200` with the new `version`; settings are replaced whole, a secret not named is kept, one set to `null` removed; `412` when someone changed it since, `428` without `If-Match` |
+| `DELETE /nas-clients/{name}` with `If-Match: <version>` | `204`; its secrets go with it |
+
+Refusals are the virtual servers' API's: `422` with `[{"field": "address", "message": "..."}]` (a secret's field is
+`secrets.<key>`), `409` for an entry of the file or a catch-all's name and for a write without a configuration
+database, `404`, `400`, `413`, `503` and `500` as above. Every write is logged with who made it and which settings and
+secrets changed, never a value.
+
 ## NAS entries from a database (server)
 
 [ADR 0046](adr/0046-dynamic-clients.md): a packet from an address no `nas.<name>` entry covers, inside the dynamic
