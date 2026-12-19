@@ -49,6 +49,23 @@ class VirtualServersTest {
     }
 
     @Test
+    void aVirtualServerMayGoWithoutUdpWhenItHasAnotherTransport() {
+        VirtualServers v = VirtualServers.from(
+                config(
+                        "radsec.enabled", "true",
+                        "virtual-server.lab.radsec.port", "22084",
+                        "virtual-server.lab.tacacs.plain.port", "22049",
+                        "tacacs.enabled", "true"),
+                "0.0.0.0",
+                1813,
+                1812);
+        VirtualServers.VirtualServer lab = v.named("lab");
+        assertThat(lab.accountingPort()).as("no UDP").isEqualTo(-1);
+        assertThat(lab.authPort()).as("no UDP, though authentication is on").isEqualTo(-1);
+        assertThat(lab.radsecPort()).isEqualTo(22084);
+    }
+
+    @Test
     void defaultFirstThenTheOthersInNameOrderOnTheirOwnPorts() {
         VirtualServers v = VirtualServers.from(
                 config(
@@ -78,7 +95,14 @@ class VirtualServersTest {
         refused(config("virtual-server.default.accounting.port", "21813"), -1, "default is configured by");
         refused(config("virtual-server.Harbour.accounting.port", "21813"), -1, "lower-case letters");
         refused(config("virtual-server.a-name-that-is-far-too-long-for-it.accounting.port", "1"), -1, "31 characters");
-        refused(config("virtual-server.h.auth.port", "21812"), 1812, "accounting.port: required");
+        refused(
+                config("virtual-server.h.auth.port", "21812"),
+                1812,
+                "auth.port: needs virtual-server.h.accounting.port");
+        refused(
+                config("virtual-server.h.listen.host", "10.0.0.1"),
+                1812,
+                "accounting.port: required, a UDP port of its own, unless it has another transport");
         refused(config("virtual-server.h.accounting.port", "21813"), 1812, "auth.port: required while");
         refused(
                 config("virtual-server.h.accounting.port", "21813", "virtual-server.h.auth.port", "21812"),

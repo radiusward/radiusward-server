@@ -77,6 +77,16 @@ class ConfigRowPropertiesTest {
         refused(row(Map.of("catch-all.address", "0.0.0.0/0"), secret), "is every address");
         refused(row(Map.of("catch-all.address", "10.1.0.0/16"), null), "no secret yet");
         refused(row(Map.of("api.token", "a-token-of-sixteen"), null), "api.token: set in the configuration file");
+        refused(
+                new ConfigRow(
+                        "harbour",
+                        Map.of("radsec.port", "22084", "catch-all.address", "10.1.0.0/16"),
+                        1,
+                        null,
+                        secret,
+                        null,
+                        null),
+                "a catch-all is RADIUS over UDP: needs virtual-server.harbour.accounting.port");
         assertThatThrownBy(() ->
                         new ConfigRowProperties(null).of(row(Map.of("catch-all.address", "10.1.0.0/16"), secret), file))
                 .isInstanceOf(ConfigException.class)

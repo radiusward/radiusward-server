@@ -224,16 +224,18 @@ final class ServerState {
         json.object("virtualServers");
         java.util.List<ServerPorts.PortReport> reports = server.portReports();
         for (VirtualServers.VirtualServer v : server.virtualServers().all()) {
-            json.object(v.name())
-                    .field("source", server.source(v.name()))
-                    .field("host", v.host())
-                    .object("accounting")
-                    .field("port", udpAgent.localPort(v.index()))
-                    .field("state", udpState(udpAgent.localPort(v.index()), reports, v.index(), PortKind.ACCOUNTING))
-                    .field("requests", virtualServerStats.accounting(v.index()));
-            otherPorts(json, reports, v.index(), PortKind.ACCOUNTING);
-            json.end();
-            if (authAgent != null) {
+            json.object(v.name()).field("source", server.source(v.name())).field("host", v.host());
+            if (v.accountingPort() >= 0) { // none without RADIUS over UDP (ADR 0074, UDP off)
+                json.object("accounting")
+                        .field("port", udpAgent.localPort(v.index()))
+                        .field(
+                                "state",
+                                udpState(udpAgent.localPort(v.index()), reports, v.index(), PortKind.ACCOUNTING))
+                        .field("requests", virtualServerStats.accounting(v.index()));
+                otherPorts(json, reports, v.index(), PortKind.ACCOUNTING);
+                json.end();
+            }
+            if (authAgent != null && v.authPort() >= 0) {
                 json.object("auth")
                         .field("port", authAgent.localPort(v.index()))
                         .field("state", udpState(authAgent.localPort(v.index()), reports, v.index(), PortKind.AUTH))

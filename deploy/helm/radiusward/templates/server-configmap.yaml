@@ -104,9 +104,11 @@ data:
     {{ $k }}listen.host={{ . }}
     {{- end }}
     {{- with $v.ports }}
+    {{- if .acct }}
     {{ $k }}accounting.port={{ .acct }}
     {{- if $g.auth.enabled }}
     {{ $k }}auth.port={{ .auth }}
+    {{- end }}
     {{- end }}
     {{- with .radsec }}
     {{ $k }}radsec.port={{ . }}

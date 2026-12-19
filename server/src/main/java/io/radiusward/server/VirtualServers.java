@@ -266,11 +266,27 @@ public final class VirtualServers {
             String name = names.get(i);
             String prefix = "virtual-server." + name + ".";
             String ownHost = config.string(prefix + "listen.host", host).trim();
-            if (!config.has(prefix + "accounting.port")) {
-                throw new ConfigException(prefix + "accounting.port: required, a UDP port of its own");
+            // RADIUS over UDP is optional (ADR 0074, UDP off): without accounting.port it has no UDP sockets, and then
+            // needs another transport its devices reach it on
+            boolean udp = config.has(prefix + "accounting.port");
+            if (!udp) {
+                if (config.has(prefix + "auth.port")) {
+                    throw new ConfigException(prefix + "auth.port: needs " + prefix + "accounting.port: RADIUS over"
+                            + " UDP has both ports or neither");
+                }
+                if (java.util.stream.Stream.of(
+                                "radsec.port", "dtls.port", "tcp.auth.port", "tacacs.tls.port", "tacacs.plain.port")
+                        .noneMatch(k -> config.has(prefix + k))) {
+                    throw new ConfigException(prefix + "accounting.port: required, a UDP port of its own, unless it"
+                            + " has another transport (radsec.port, dtls.port, tcp.auth.port, tacacs.tls.port or"
+                            + " tacacs.plain.port)");
+                }
             }
-            int accounting = config.port(prefix + "accounting.port", 0);
-            use(used, ownHost, accounting, prefix + "accounting.port");
+            int accounting = -1;
+            if (udp) {
+                accounting = config.port(prefix + "accounting.port", 0);
+                use(used, ownHost, accounting, prefix + "accounting.port");
+            }
             int auth = -1;
             if (config.has(prefix + "auth.port")) {
                 if (authPort < 0) {
@@ -278,7 +294,7 @@ public final class VirtualServers {
                 }
                 auth = config.port(prefix + "auth.port", 0);
                 use(used, ownHost, auth, prefix + "auth.port");
-            } else if (authPort >= 0) {
+            } else if (authPort >= 0 && udp) {
                 throw new ConfigException(
                         prefix + "auth.port: required while server.auth.enabled, a UDP port of its own");
             }

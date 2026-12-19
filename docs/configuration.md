@@ -120,8 +120,8 @@ answers it, with its own NAS entries ([ADR 0074](adr/0074-virtual-servers.md)). 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `virtual-server.<name>.accounting.port` | — | its UDP accounting port; required |
-| `virtual-server.<name>.auth.port` | — | its UDP authentication port; required while `server.auth.enabled`, refused without it |
+| `virtual-server.<name>.accounting.port` | — | its UDP accounting port. Required, unless it has another transport (`radsec.port`, `dtls.port`, `tcp.auth.port`, `tacacs.tls.port` or `tacacs.plain.port`): without it the virtual server has no UDP sockets at all, its devices reach it on the others only; a catch-all, being UDP, then is refused |
+| `virtual-server.<name>.auth.port` | — | its UDP authentication port; required while `server.auth.enabled` and it has UDP (`accounting.port`), refused without either |
 | `virtual-server.<name>.listen.host` | `server.listen.host` | the address its sockets listen on |
 | `virtual-server.<name>.radsec.port` | — | its RadSec (RADIUS over TLS) port; needs `radsec.enabled`, whose certificate, trusted CAs and versions it uses; moves with a reload as its UDP ports do |
 | `virtual-server.<name>.dtls.port` | — | its RADIUS over DTLS port (UDP); needs `radsec.dtls.enabled`, whose certificate and trusted CAs (`radsec.*`) it uses; moves with a reload |

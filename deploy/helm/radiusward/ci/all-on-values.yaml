@@ -49,6 +49,8 @@ server:
       tls: {radsecExistingSecret: harbour-radsec, tacacsExistingSecret: harbour-tacacs}
       config:
         auth.reject.delay: 0s
+    - name: radsec-only        # no UDP ports: its devices come over RadSec only
+      ports: {radsec: 22084}
   auth:
     enabled: true
     stores:

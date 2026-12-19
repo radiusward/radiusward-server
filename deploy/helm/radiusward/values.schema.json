@@ -545,9 +545,6 @@
               },
               "ports": {
                 "type": "object",
-                "required": [
-                  "acct"
-                ],
                 "additionalProperties": false,
                 "properties": {
                   "acct": {
@@ -590,7 +587,8 @@
                     "minimum": 1,
                     "maximum": 65535
                   }
-                }
+                },
+                "description": " acct (and auth with server.auth.enabled) for RADIUS over UDP; without acct a virtual server has no UDP ports and needs another one."
               },
               "tls": {
                 "type": "object",

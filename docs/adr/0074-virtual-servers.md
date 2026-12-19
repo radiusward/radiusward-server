@@ -231,6 +231,17 @@ The rest of that review, in a second change:
   reload, built at the check, put in use at the commit) and `ServerPorts.PortReport` (one port model for `/state`,
   the API and closing a port).
 
+### UDP off (2026-12-19)
+
+RADIUS over UDP was required of every virtual server: its accounting port opened its NAS table to the shared secret
+of each entry with an address. A virtual server whose devices all come over RadSec, DTLS, TCP or TACACS+ (access
+points with certificates, behind NAT) had two UDP ports open that nothing should use. `accounting.port` is now optional
+for a virtual server with another transport: without it there are no UDP sockets for it at all — the accounting and
+authentication agents open none, `/state` and `GET /virtual-servers` list none — and `auth.port` without it is refused,
+as is a catch-all (RADIUS over UDP by nature). A reload adds or removes the UDP ports like any other: removed, they
+close at once, as a removed stream listener does. The Helm chart's `server.virtualServers[].ports.acct` follows.
+`default` keeps its UDP ports.
+
 ## Consequences
 - Each virtual server needs its ports opened: a firewall rule and, on Kubernetes, the Service's ports (the chart's
   values list them). More sockets per server; a few per virtual server.
