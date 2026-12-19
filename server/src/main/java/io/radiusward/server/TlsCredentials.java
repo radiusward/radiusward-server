@@ -74,6 +74,7 @@ final class TlsCredentials {
     private final AtomicLong resumptions = new AtomicLong();
     private volatile SSLContext context;
     private volatile long notAfterMillis;
+    private volatile String subject = ""; // of the certificate it presents (RFC 2253), as last loaded
 
     /** The subjects of the CAs peer certificates must chain to, as last loaded (RFC 2253); empty before. */
     private volatile List<String> trustedCas = List.of();
@@ -251,6 +252,11 @@ final class TlsCredentials {
         return trustedCas;
     }
 
+    /** The subject of the certificate it presents (RFC 2253), as last loaded; empty before. */
+    String subject() {
+        return subject;
+    }
+
     long notAfterMillis() {
         return notAfterMillis;
     }
@@ -316,6 +322,7 @@ final class TlsCredentials {
             }
             if (certificates[0] instanceof java.security.cert.X509Certificate x509) {
                 notAfterMillis = x509.getNotAfter().getTime();
+                subject = x509.getSubjectX500Principal().getName(javax.security.auth.x500.X500Principal.RFC2253);
             }
             KeyStore keys = KeyStore.getInstance("PKCS12");
             keys.load(null, null);

@@ -524,7 +524,49 @@ final class VirtualServersApi implements HttpHandler {
                 .field("settings", auth.own() ? "own" : "default")
                 .array("stores");
         auth.stores().forEach(json::value);
-        json.end().end();
+        json.end().array("storeDetails"); // in the order they are asked, with the login methods each answers
+        for (RadiusServer.Authentication.Store s : auth.storeDetails()) {
+            json.object()
+                    .field("name", s.name())
+                    .field("type", s.type())
+                    .field("pap", true)
+                    .field("chap", s.chap())
+                    .field("mschap", s.mschap());
+            if (s.verifier() != null) {
+                json.field("verifier", s.verifier());
+            }
+            json.end();
+        }
+        json.end();
+        if (auth.eap() != null) {
+            json.object("eap").array("methods");
+            auth.eap().methods().forEach(json::value);
+            json.end();
+            if (!auth.eap().certificate().isEmpty()) {
+                json.field("certificate", auth.eap().certificate());
+            }
+            json.array("trustedCas");
+            auth.eap().trustedCas().forEach(json::value);
+            json.end().end();
+        }
+        if (!auth.totpMode().isEmpty()) {
+            json.object("totp")
+                    .field("mode", auth.totpMode())
+                    .field("digits", auth.totpDigits())
+                    .end();
+        }
+        if (auth.rejectDelayMillis() >= 0) {
+            json.field("rejectDelayMillis", auth.rejectDelayMillis());
+        }
+        json.array("pools");
+        auth.pools().forEach(json::value);
+        json.end().array("counters");
+        auth.counters().forEach(json::value);
+        json.end().field("rules", auth.rules());
+        if (!auth.timeZone().isEmpty()) {
+            json.field("timeZone", auth.timeZone());
+        }
+        json.end();
         RadiusServer.Proxying proxying = server.proxying(v.index());
         json.object("proxy").field("settings", proxying.settings()).array("realms");
         proxying.realms().forEach(json::value);
