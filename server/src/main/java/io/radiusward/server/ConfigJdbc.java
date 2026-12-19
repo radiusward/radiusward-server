@@ -277,7 +277,7 @@ final class ConfigJdbc implements ConfigStore {
                 st.setLong(4, expected);
                 try (ResultSet rs = st.executeQuery()) {
                     if (!rs.next()) {
-                        return exists(c, "virtual_server", name) ? -1L : -2L;
+                        return exists(c, Table.VIRTUAL_SERVER, name) ? -1L : -2L;
                     }
                     long version = rs.getLong(1);
                     if (sealed != null) {
@@ -306,7 +306,7 @@ final class ConfigJdbc implements ConfigStore {
                     return 0L;
                 }
             }
-            return exists(c, "virtual_server", name) ? -1L : -2L;
+            return exists(c, Table.VIRTUAL_SERVER, name) ? -1L : -2L;
         });
     }
 
@@ -324,7 +324,7 @@ final class ConfigJdbc implements ConfigStore {
                     return Rotation.ROTATED;
                 }
             }
-            return exists(c, "virtual_server_secret", name) ? Rotation.OVERLAP : Rotation.NO_SECRET;
+            return exists(c, Table.VIRTUAL_SERVER_SECRET, name) ? Rotation.OVERLAP : Rotation.NO_SECRET;
         });
     }
 
@@ -392,7 +392,7 @@ final class ConfigJdbc implements ConfigStore {
                 st.setLong(4, expected);
                 try (ResultSet rs = st.executeQuery()) {
                     if (!rs.next()) {
-                        return exists(c, "nas_client", name) ? -1L : -2L;
+                        return exists(c, Table.NAS_CLIENT, name) ? -1L : -2L;
                     }
                     long version = rs.getLong(1);
                     putNasSecrets(c, name, put);
@@ -411,9 +411,22 @@ final class ConfigJdbc implements ConfigStore {
         });
     }
 
-    /** Whether {@code table} (one of this class's, never a caller's text) has row {@code name}. */
-    private static boolean exists(Connection c, String table, String name) throws SQLException {
-        try (PreparedStatement exists = c.prepareStatement("SELECT 1 FROM " + table + " WHERE name = ?")) {
+    /** The tables {@link #exists} looks in, each with its query as a constant: no SQL is put together from text. */
+    private enum Table {
+        VIRTUAL_SERVER("SELECT 1 FROM virtual_server WHERE name = ?"),
+        VIRTUAL_SERVER_SECRET("SELECT 1 FROM virtual_server_secret WHERE name = ?"),
+        NAS_CLIENT("SELECT 1 FROM nas_client WHERE name = ?");
+
+        private final String query;
+
+        Table(String query) {
+            this.query = query;
+        }
+    }
+
+    /** Whether {@code table} has row {@code name}. */
+    private static boolean exists(Connection c, Table table, String name) throws SQLException {
+        try (PreparedStatement exists = c.prepareStatement(table.query)) {
             exists.setString(1, name);
             try (ResultSet e = exists.executeQuery()) {
                 return e.next();
@@ -431,7 +444,7 @@ final class ConfigJdbc implements ConfigStore {
                     return 0L; // its secrets go with it (ON DELETE CASCADE)
                 }
             }
-            return exists(c, "nas_client", name) ? -1L : -2L;
+            return exists(c, Table.NAS_CLIENT, name) ? -1L : -2L;
         });
     }
 
