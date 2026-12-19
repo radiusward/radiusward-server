@@ -242,6 +242,16 @@ as is a catch-all (RADIUS over UDP by nature). A reload adds or removes the UDP 
 close at once, as a removed stream listener does. The Helm chart's `server.virtualServers[].ports.acct` follows.
 `default` keeps its UDP ports.
 
+### Own authentication with a reload (2026-12-19, V5f)
+
+A virtual server got or gave up authentication settings of its own (`virtual-server.<name>.auth.*`) with a restart
+only, so a console could not offer "settings of its own" as a change. A reload now does both, as it already built a
+new virtual server's handler: one that **gets** settings of its own gets its own handler, built from them before
+anything changes (a store that does not open fails the reload, nothing applied); one that **gives them up** goes back
+to `default`'s handler, and its own is retired like a removed virtual server's: requests already with the workers
+are decided with it, then it closes after the grace. A login in the middle of an EAP conversation at that moment
+starts again, as after a restart. Proxy settings of its own for a new virtual server stay restart-only.
+
 ## Consequences
 - Each virtual server needs its ports opened: a firewall rule and, on Kubernetes, the Service's ports (the chart's
   values list them). More sockets per server; a few per virtual server.
@@ -283,8 +293,9 @@ close at once, as a removed stream listener does. The Helm chart's `server.virtu
   or a restart, and a port that cannot be bound is reported `failed` while the old one stays. Numbers stay: a kept
   virtual server keeps its index, a new one gets the next never given, a removed one's is not given again until a
   restart, so routes, arrays and cluster keys by index never point at another. A socket slot is never reused either.
-  A new virtual server gets its own authentication handler from the reloaded settings; one with proxy settings of
-  its own, and `default`'s ports, still start with a restart. **V5b**: RadSec and plain TCP listeners per virtual
+  A new virtual server gets its own authentication handler from the reloaded settings (and, since V5f, an existing
+  one that gets or gives up such settings); one with proxy settings of its own, and `default`'s ports, still start
+  with a restart. **V5b**: RadSec and plain TCP listeners per virtual
   server (`virtual-server.<name>.radsec.port`, `.tcp.auth.port`, `.tcp.accounting.port`) with `default`'s RadSec
   certificate and trusted CAs; a connection is bound only to an entry of its listener's virtual server, by address or
   by certificate alone, and a stream request is its NAS entry's virtual server's. Set at start, as RadSec and TCP NAS

@@ -226,6 +226,9 @@ nas.harbour-aps.virtual-server = harbour-guests
 - **Reload** applies changed NAS entries, their virtual server included, and each virtual server's own stores,
   rules and reject delay, and adds, removes and moves virtual servers without a restart (V5a):
   - a **new** one opens its ports, with authentication settings of its own if it has them;
+  - one that **gets or gives up** authentication settings of its own (`virtual-server.<name>.auth.*`) decides with
+    them, or with `default`'s, from then on; its own stores, built before anything changes, close after the grace
+    once given up, and an EAP conversation in progress at that moment starts again (V5f);
   - a **removed** one closes its ports (its NAS entries went with it);
   - one whose **port or address changed** opens the new port and keeps the old one answering, `draining`, so NAS
     clients can be moved over; close it with `POST /virtual-servers/<name>/ports/<port>/close` (`202`; `404` for an
@@ -313,7 +316,7 @@ UPDATE radiusward_config.virtual_server
 ```
 
 - **The same validation** as the file's: a row is read by the same parser and applied by a reload, so what a reload
-  refuses (a new virtual server with proxy settings of its own, authentication settings of its own for one that runs without) is refused here too.
+  refuses (a new virtual server with proxy settings of its own) is refused here too.
 - **A row that does not validate** keeps its virtual server as it was (absent if it never validated); the others are
   applied. It is logged once per version and listed in `/state` (`configDatabase.refused`), as is a nested value and
   a name the file defines too (the file's is used).
@@ -363,7 +366,7 @@ rotation while the previous secret is still accepted (end the overlap first), on
 database checks it with the change, so of two servers rotating at once one is refused. The API answers on a thread of its
 own, so a slow database never holds up `/health` or `/ready`; a database failure is said without its host or user,
 which go to the log. Port state is `stale` by the database's clock; rows of a server gone for a day are removed.
-What only a restart changes (proxy settings of its own, authentication settings of its own for one that runs without) is refused before it is stored. A write that is
+What only a restart changes (proxy settings of its own for a new virtual server) is refused before it is stored. A write that is
 stored but that this server then cannot apply says `"applied": false` with the reason, also listed in `/state`. A
 write applied whose port does not listen within 2 seconds (taken by another program) lists it in `"failedPorts"`
 (`socket`, `transport`, `port`, `error`); it is tried again until it is free. A

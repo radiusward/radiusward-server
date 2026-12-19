@@ -96,16 +96,6 @@ final class ServerReload {
                         + " settings of its own starts with a restart; nothing was reloaded");
             }
         }
-        for (VirtualServers.VirtualServer v : current.all()) {
-            if (next.byIndex(v.index()) == null) {
-                continue; // removed
-            }
-            boolean ownNow = handlers != null && handlers.forVirtualServer(v.index()) != handler;
-            if (v.index() > 0 && authAgent != null && VirtualServerAuth.own(raw, v.name()) != ownNow) {
-                throw new ConfigException("virtual-server." + v.name() + ".auth: a virtual server gets or gives up"
-                        + " authentication settings of its own with a restart only; nothing was reloaded");
-            }
-        }
         return next;
     }
 
@@ -176,6 +166,7 @@ final class ServerReload {
                 if (current.byIndex(v.index()) != null
                         && handlers != null
                         && handlers.forVirtualServer(v.index()) != handler
+                        && VirtualServerAuth.own(raw, v.name()) // keeps settings of its own: reloaded in place
                         && handlers.forVirtualServer(v.index()) instanceof StoreAccessHandler h) {
                     AuthStores ownStores = built(AuthStores.from(
                             view, workers, dictionary, h.stores().plugins()));
@@ -207,22 +198,34 @@ final class ServerReload {
             }
         }
 
-        /** The handlers by index: a removed virtual server's own retired, a new one's built from {@code raw}. */
+        /**
+         * The handlers by index: a removed virtual server's own retired, a new one's built from {@code raw}; one that
+         * gets settings of its own gets its own handler, one that gives them up goes back to default's and its own is
+         * retired (ADR 0074, V5f).
+         */
         private void buildHandlers() {
             nextHandlers = new AccessHandler[next.size()];
             for (int i = 0; i < nextHandlers.length; i++) {
                 AccessHandler was = i < handlers.size() ? handlers.forVirtualServer(i) : handler;
-                if (i > 0 && next.byIndex(i) == null && was != handler) {
-                    // a removed virtual server's own: requests already queued for the workers are still decided
-                    // with it, as nothing new reaches its index (its sockets and entries are gone); closed once
-                    // the grace ends
+                if (i > 0
+                        && was != handler
+                        && (next.byIndex(i) == null
+                                || !VirtualServerAuth.own(raw, next.byIndex(i).name()))) {
+                    // a removed virtual server's own, or one it gives up: closed once the grace ends. A removed
+                    // one's index keeps it, so requests already queued for the workers are decided with it (nothing
+                    // new reaches that index); one that gives it up decides with default's from now on
                     retired.add(was);
+                    nextHandlers[i] = next.byIndex(i) == null ? was : handler;
+                    continue;
                 }
                 nextHandlers[i] = was;
             }
             for (VirtualServers.VirtualServer v : next.all()) {
                 boolean added = v.index() > 0 && current.byIndex(v.index()) == null;
-                if (added && handler instanceof StoreAccessHandler defaults && VirtualServerAuth.own(raw, v.name())) {
+                boolean gains = v.index() > 0 && !added && nextHandlers[v.index()] == handler; // had default's
+                if ((added || gains)
+                        && handler instanceof StoreAccessHandler defaults
+                        && VirtualServerAuth.own(raw, v.name())) {
                     Config view = VirtualServerAuth.of(raw, v.name());
                     AuthStores ownStores = built(AuthStores.from(
                             view, workers, dictionary, defaults.stores().plugins()));
