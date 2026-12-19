@@ -622,7 +622,48 @@ public final class RadiusServer implements AutoCloseable {
      * @param own whether with authentication settings of its own (else {@code default}'s)
      * @param stores its identity stores in the order they are asked; empty without authentication
      */
-    public record Authentication(boolean own, java.util.List<String> stores) {}
+    public record Authentication(
+            boolean own,
+            java.util.List<String> stores,
+            java.util.List<Store> storeDetails,
+            Eap eap,
+            String totpMode, // empty, with totpDigits 0 and rejectDelayMillis -1, when the settings are not known
+            int totpDigits,
+            long rejectDelayMillis,
+            java.util.List<String> pools,
+            java.util.List<String> counters,
+            boolean rules,
+            String timeZone) {
+
+        /** No authentication on this RADIUS server ({@code server.auth.enabled} off). */
+        static final Authentication NONE = new Authentication(
+                false,
+                java.util.List.of(),
+                java.util.List.of(),
+                null,
+                "",
+                0,
+                0,
+                java.util.List.of(),
+                java.util.List.of(),
+                false,
+                "");
+
+        /**
+         * One identity store, in the order they are asked.
+         *
+         * @param chap and {@code mschap}: whether it answers CHAP and MS-CHAP logins ({@code auth.store.<name>.chap},
+         *     {@code .mschap}); PAP it always does
+         * @param verifier the credential verifier for its users without a password of their own, or {@code null}
+         */
+        public record Store(String name, String type, boolean chap, boolean mschap, String verifier) {}
+
+        /**
+         * EAP as offered: its methods in order of preference, and for the TLS-based ones the certificate presented
+         * and the CAs a client certificate must be signed by (RFC 2253 subjects, as last loaded).
+         */
+        public record Eap(java.util.List<String> methods, String certificate, java.util.List<String> trustedCas) {}
+    }
 
     /**
      * Where a virtual server's proxied realms go (ADR 0074, V2b).
@@ -646,10 +687,62 @@ public final class RadiusServer implements AutoCloseable {
     /** How virtual server {@code index} decides logins. */
     public Authentication authentication(int index) {
         AccessHandler h = virtualServerHandlers != null ? virtualServerHandlers.forVirtualServer(index) : handler;
-        java.util.List<String> stores = h instanceof StoreAccessHandler s
-                ? java.util.List.copyOf(s.stores().order())
-                : java.util.List.of();
-        return new Authentication(index > 0 && h != handler, stores);
+        if (!(h instanceof StoreAccessHandler s)) {
+            return Authentication.NONE;
+        }
+        boolean own = index > 0 && h != handler;
+        // what it decides with: the stores and EAP as built, the rest from the configuration applied last, as this
+        // virtual server reads it (its own auth.* or default's)
+        AuthStores stores = s.stores();
+        VirtualServers.VirtualServer v = virtualServers.byIndex(index);
+        // null: started from a builder without its configuration (tests); then only what the handler knows
+        io.radiusward.common.config.Config view =
+                running == null ? null : v == null ? running : VirtualServerAuth.of(running, v.name());
+        java.util.List<Authentication.Store> details = new java.util.ArrayList<>();
+        for (String name : stores.order()) {
+            details.add(new Authentication.Store(
+                    name,
+                    view == null ? "" : view.string("auth.store." + name + ".type", ""),
+                    Boolean.TRUE.equals(stores.chap().get(name)),
+                    Boolean.TRUE.equals(stores.mschap().get(name)),
+                    stores.storeVerifiers().get(name)));
+        }
+        EapConfig eap = stores.eap();
+        Authentication.Eap eapReport = eap == null
+                ? null
+                : new Authentication.Eap(
+                        java.util.List.copyOf(eap.methods()),
+                        eap.tls() == null ? "" : eap.tls().context().subject(),
+                        eap.tls() == null
+                                ? java.util.List.of()
+                                : eap.tls().context().trustedCas());
+        if (view == null) {
+            return new Authentication(
+                    own,
+                    java.util.List.copyOf(stores.order()),
+                    java.util.List.copyOf(details),
+                    eapReport,
+                    "",
+                    0,
+                    -1,
+                    java.util.List.of(),
+                    java.util.List.of(),
+                    false,
+                    "");
+        }
+        Totp totp = Totp.from(view);
+        return new Authentication(
+                own,
+                java.util.List.copyOf(stores.order()),
+                java.util.List.copyOf(details),
+                eapReport,
+                totp.append() ? "append" : "challenge",
+                totp.digits(),
+                rejectDelay(view).toMillis(),
+                view.list("auth.pools", java.util.List.of()),
+                view.list("auth.counters", java.util.List.of()),
+                !view.string("auth.rules", "").isBlank(),
+                view.string("auth.time.zone", ""));
     }
 
     /** The virtual servers of this RADIUS server (ADR 0074), {@code default} first. */

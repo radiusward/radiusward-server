@@ -88,6 +88,11 @@ class VirtualServerStreamsIT {
                 "virtual-server.harbour.auth.stores", "guests",
                 "virtual-server.harbour.auth.store.guests.type", "file",
                 "virtual-server.harbour.auth.store.guests.path", guests.toString()));
+        settings.putAll(Map.of( // its own EAP-TLS, with the test CA: reported for a console to name
+                "virtual-server.harbour.auth.eap.methods", "tls",
+                "virtual-server.harbour.auth.eap.tls.certificate", pki.serverPem.toString(),
+                "virtual-server.harbour.auth.eap.tls.key", pki.serverKey.toString(),
+                "virtual-server.harbour.auth.eap.tls.ca", pki.caPem.toString()));
         settings.putAll(Map.of(
                 "nas.hotel.address", "127.0.0.1",
                 "nas.hotel.secret", "hotel-secret",
@@ -118,6 +123,10 @@ class VirtualServerStreamsIT {
                     .as("whom a device's certificate must be signed by, for a console to name")
                     .contains("\"socket\":\"radsec\",\"transport\":\"tls\",\"port\":" + harbourRadsec)
                     .contains("\"trustedCas\":[\"CN=radsec Test CA\"]");
+            assertThat(api(radius, "/harbour"))
+                    .as("its own EAP: the certificate it presents and whom a client's must be signed by")
+                    .containsPattern("\"eap\":\\{\"methods\":\\[\"tls\"\\],\"certificate\":\"CN=[^\"]+\","
+                            + "\"trustedCas\":\\[\"CN=radsec Test CA\"\\]}");
 
             // plain TCP from 127.0.0.1: default's entry on default's port, harbour's on harbour's
             assertThat(tcp(radius.tcpPort(true), "nemo", "arctangent", AuthAgentTest.SECRET))

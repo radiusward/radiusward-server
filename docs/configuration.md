@@ -270,7 +270,12 @@ nas.harbour-aps.virtual-server = harbour-guests
   `radiusward_server_virtual_server_unknown_nas_total{virtual_server}`, its connection pools below) and `GET /virtual-servers` with
   `config.api.token` (the same, a draining or failed port as a further entry with its `state`, each one's NAS
   entries by name, its stores in order and the realms it proxies, and for each TLS listener `certificate`: `own` or
-  `default`, with `trustedCas`, the subjects of the CAs a device's certificate must be signed by; never a secret). The list starts with `transports`: whether a virtual server's ports may use
+  `default`, with `trustedCas`, the subjects of the CAs a device's certificate must be signed by; never a secret).
+  Its `authentication` says what it decides with, its own `auth.*` or `default`'s, as applied: `storeDetails` (each
+  store in order with its `type`, the login methods it answers — `pap` always, `chap` and `mschap` as opted in — and
+  its `verifier`), `eap` (`methods` in order, the `certificate` it presents and the `trustedCas` a client's must be
+  signed by), `totp` (`mode`, `digits`), `rejectDelayMillis`, `pools`, `counters`, `rules` (whether a rules file is
+  set) and `timeZone` when set. The list starts with `transports`: whether a virtual server's ports may use
   authentication (`auth`, `server.auth.enabled`), RadSec (`radsec`), DTLS (`dtls`), plain TCP (`tcp`) and TACACS+
   (`tacacs`) on this server. Each changes with a restart only, so a form can offer only those instead of finding out
   from a refusal.

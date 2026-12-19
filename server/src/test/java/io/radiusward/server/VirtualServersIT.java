@@ -150,7 +150,14 @@ class VirtualServersIT {
                         .contains("\"nas\":[{\"name\":\"hotel\"}]")
                         .doesNotContain("another-secret");
                 HttpResponse<String> one = get(client, base + "/marina", TOKEN);
-                assertThat(one.body()).startsWith("{\"name\":\"marina\"").contains("\"nas\":[{\"name\":\"pier\"}]");
+                assertThat(one.body())
+                        .startsWith("{\"name\":\"marina\"")
+                        .contains("\"nas\":[{\"name\":\"pier\"}]")
+                        .as("what it decides with: default's as built; started without its settings, so no more")
+                        .contains("\"authentication\":{\"settings\":\"default\",\"stores\":[\"local\"],"
+                                + "\"storeDetails\":[{\"name\":\"local\",\"type\":\"\",\"pap\":true,\"chap\":false,"
+                                + "\"mschap\":false}],\"eap\":{\"methods\":[\"md5\"],\"trustedCas\":[]},\"pools\":[],"
+                                + "\"counters\":[],\"rules\":false}");
                 assertThat(get(client, base + "/nope", TOKEN).statusCode()).isEqualTo(404);
             } finally {
                 http.stop(0);
@@ -306,6 +313,8 @@ class VirtualServersIT {
                 Map.entry("virtual-server.harbour.auth.store.guests.type", "file"),
                 Map.entry("virtual-server.harbour.auth.store.guests.path", guests.toString()),
                 Map.entry("virtual-server.harbour.auth.reject.delay", "0s"),
+                Map.entry("virtual-server.harbour.auth.store.guests.chap", "true"),
+                Map.entry("virtual-server.harbour.auth.totp.digits", "8"),
                 Map.entry("virtual-server.marina.accounting.port", "0"),
                 Map.entry("virtual-server.marina.auth.port", "0")));
         settings.putAll(Map.of(
@@ -409,8 +418,18 @@ class VirtualServersIT {
                     .isNotEmpty()
                     .noneMatch(l -> l.contains("virtualServer"));
 
-            assertThat(radius.authentication(1)).isEqualTo(new RadiusServer.Authentication(true, List.of("guests")));
-            assertThat(radius.authentication(2)).isEqualTo(new RadiusServer.Authentication(false, List.of("staff")));
+            RadiusServer.Authentication harbourAuth = radius.authentication(1);
+            assertThat(harbourAuth.own()).isTrue();
+            assertThat(harbourAuth.storeDetails())
+                    .as("its own store, with the methods it allows")
+                    .containsExactly(new RadiusServer.Authentication.Store("guests", "file", true, false, null));
+            assertThat(harbourAuth.rejectDelayMillis()).isZero();
+            assertThat(harbourAuth.totpDigits()).as("its own auth.totp.*").isEqualTo(8);
+            RadiusServer.Authentication marinaAuth = radius.authentication(2);
+            assertThat(marinaAuth.own()).isFalse();
+            assertThat(marinaAuth.stores()).containsExactly("staff");
+            assertThat(marinaAuth.rejectDelayMillis()).as("default's").isEqualTo(1000);
+            assertThat(marinaAuth.totpDigits()).isEqualTo(6);
             assertThat(radius.stateJson())
                     .contains("\"harbour\":{\"source\":\"file\"")
                     .contains("\"authentication\":\"own\"");
