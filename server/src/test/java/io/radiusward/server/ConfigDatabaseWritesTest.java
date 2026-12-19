@@ -29,13 +29,69 @@ class ConfigDatabaseWritesTest {
     /** The tables in memory. */
     static final class Memory implements ConfigStore {
         final Map<String, ConfigRow> rows = new TreeMap<>();
+        /** NAS entries' rows (ADR 0075), by name. */
+        final Map<String, ConfigRow> nas = new TreeMap<>();
+
         final List<PortStateRow> ports = new ArrayList<>();
         long sequence = 10;
 
         @Override
         public List<ConfigRow> read() throws java.sql.SQLException {
             down();
-            return List.copyOf(rows.values());
+            List<ConfigRow> all = new ArrayList<>(rows.values());
+            all.addAll(nas.values());
+            return List.copyOf(all);
+        }
+
+        @Override
+        public long createNas(String name, Map<String, String> settings, String by, Map<String, byte[]> sealed)
+                throws java.sql.SQLException {
+            down();
+            if (nas.containsKey(name)) {
+                return -1;
+            }
+            Map<String, String> secrets = new TreeMap<>();
+            sealed.forEach((k, v) -> secrets.put(k, b64(v)));
+            nas.put(name, ConfigRow.nas(name, settings, ++sequence, null, secrets));
+            return sequence;
+        }
+
+        @Override
+        public long replaceNas(
+                String name,
+                Map<String, String> settings,
+                long expected,
+                String by,
+                Map<String, byte[]> put,
+                java.util.Set<String> drop)
+                throws java.sql.SQLException {
+            down();
+            ConfigRow r = nas.get(name);
+            if (r == null) {
+                return -2;
+            }
+            if (r.version() != expected) {
+                return -1;
+            }
+            Map<String, String> secrets = new TreeMap<>(r.secrets());
+            put.forEach((k, v) -> secrets.put(k, b64(v)));
+            secrets.keySet().removeAll(drop);
+            nas.put(name, ConfigRow.nas(name, settings, ++sequence, null, secrets));
+            return sequence;
+        }
+
+        @Override
+        public long deleteNas(String name, long expected) throws java.sql.SQLException {
+            down();
+            ConfigRow r = nas.get(name);
+            if (r == null) {
+                return -2;
+            }
+            if (r.version() != expected) {
+                return -1;
+            }
+            nas.remove(name);
+            return 0;
         }
 
         @Override

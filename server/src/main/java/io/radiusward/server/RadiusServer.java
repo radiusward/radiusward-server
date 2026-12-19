@@ -293,6 +293,7 @@ public final class RadiusServer implements AutoCloseable {
                                 .apply(dictionary)
                         : null)
                 .start();
+        server.running = config;
         for (VirtualServers.VirtualServer v : virtualServers.all()) { // V5e: a port the Service does not carry
             java.util.List<String> missing = server.notExposed(v);
             if (!missing.isEmpty()) {
@@ -509,6 +510,7 @@ public final class RadiusServer implements AutoCloseable {
         try (ServerReload.Plan plan = reloads.prepare(raw, virtualServers, restartOnly)) {
             String summary = plan.commit(tracer, retireGrace);
             this.virtualServers = plan.next();
+            this.running = raw;
             configReloads.incrementAndGet();
             return summary;
         } catch (RuntimeException e) {
@@ -532,6 +534,14 @@ public final class RadiusServer implements AutoCloseable {
     }
 
     private volatile ConfigDatabase configDatabase;
+
+    /** The settings it runs: the file's and the database's rows, as last started or reloaded; {@code null} if built otherwise. */
+    private volatile io.radiusward.common.config.Config running;
+
+    /** The settings it runs now (ADR 0075: the NAS entries API lists the file's entries from them). */
+    io.radiusward.common.config.Config running() {
+        return running;
+    }
 
     /** The configuration database whose rows this server applies (ADR 0074, V6a); for {@code /state} and sources. */
     void configDatabase(ConfigDatabase database) {

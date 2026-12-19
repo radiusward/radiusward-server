@@ -51,7 +51,8 @@ must also live somewhere other than the properties file, written through an API 
   `SqlMigrations` as the sinks do: `virtual_server` (name, settings JSON, `version`, changed at and by),
   `virtual_server_secret` (the catch-all's shared secret and, during a rotation, the previous one with its end;
   sealed with AES-GCM under `config.secrets.key-file`, which only the RADIUS servers hold), `server_port_state`.
-  NAS entries kept in a database, planned separately, would join this database.
+  NAS entries kept in a database, planned separately, would join this database: they do since
+  [ADR 0075](0075-nas-entries-in-the-configuration-database.md).
 - **Each RADIUS server applies a change by itself.** It checks the table's highest `version` every
   `config.sql.poll` (default 5 s), builds and validates the new model off the hot path and swaps it in as a reload
   does (ADR 0054); ports are opened and closed without a restart. A row that does not validate keeps the previous

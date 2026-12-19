@@ -90,7 +90,7 @@ final class ConfigWrites {
     /** The row of {@code name} as the database has it now, or {@code null}. */
     private ConfigRow fresh(String name) throws SQLException {
         for (ConfigRow r : db.source().read()) {
-            if (r.name().equals(name)) {
+            if (!r.isNas() && r.name().equals(name)) {
                 return r;
             }
         }
@@ -386,6 +386,288 @@ final class ConfigWrites {
             return w;
         }
         String why = db.refusedHere(name);
+        return why == null ? w : w.refused(why);
+    }
+
+    // ---- NAS entries (ADR 0075) ----------------------------------------------------------------------------------
+
+    /** A NAS row written: its version and the secrets the server made now, by key (answered once). */
+    record NasWritten(long version, Map<String, String> generated, String refusal) {
+        NasWritten refused(String why) {
+            return new NasWritten(version, generated, why);
+        }
+
+        @Override
+        public String toString() {
+            return "NasWritten[version " + version + ", generated " + generated.keySet() + "]"; // never a value
+        }
+    }
+
+    /** The NAS row of {@code name} as the database has it now, or {@code null}. */
+    private ConfigRow freshNas(String name) throws SQLException {
+        for (ConfigRow r : db.source().read()) {
+            if (r.isNas() && r.name().equals(name)) {
+                return r;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Creates NAS entry {@code name} (ADR 0075): {@code secrets} set as given, {@code generate} made here and answered
+     * once.
+     */
+    NasWritten createNas(
+            String name,
+            Map<String, String> settings,
+            Map<String, String> secrets,
+            java.util.Set<String> generate,
+            String by)
+            throws Refused {
+        synchronized (db) { // one change at a time, and none while the rows are applied
+            if (!ConfigRowProperties.NAS_NAME.matcher(name).matches()) {
+                throw new Refused(
+                        422,
+                        List.of(new Problem(
+                                "name",
+                                "letters, digits, - and _, at most 63 characters,"
+                                        + " starting with a letter or digit")));
+            }
+            nasNameFree(name);
+            ConfigStore store = store();
+            Map<String, String> made = made(secrets, generate);
+            Map<String, String> plain = new TreeMap<>(secrets);
+            plain.putAll(made);
+            Map<String, byte[]> sealed = sealAll(name, plain);
+            validateNas(name, settings, sealed);
+            long version;
+            try {
+                version = store.createNas(name, settings, by, sealed);
+            } catch (SQLException e) {
+                throw unavailable("written", e);
+            }
+            if (version < 0) {
+                throw new Refused(409, "NAS entry " + name + " exists already");
+            }
+            LOG.info(
+                    "NAS entry {} created by {} (version {}): settings {}{}",
+                    name,
+                    by,
+                    version,
+                    settings.keySet(),
+                    plain.isEmpty() ? "" : "; secrets " + plain.keySet());
+            db.applyNow();
+            return appliedNas(name, new NasWritten(version, made, null));
+        }
+    }
+
+    /**
+     * Replaces NAS entry {@code name}'s settings if its version is still {@code expected}: {@code secrets} set (a
+     * {@code null} value removes that secret), {@code generate} made here; the secrets not named are kept.
+     */
+    NasWritten replaceNas(
+            String name,
+            Map<String, String> settings,
+            Map<String, String> secrets,
+            java.util.Set<String> generate,
+            long expected,
+            String by)
+            throws Refused {
+        synchronized (db) { // one change at a time, and none while the rows are applied
+            if (db.nasInFile(name)) {
+                throw new Refused(
+                        409,
+                        "NAS entry " + name + " is defined in the configuration file, which is"
+                                + " read-only through the API");
+            }
+            ConfigStore store = store();
+            ConfigRow current;
+            try {
+                current = freshNas(name);
+            } catch (SQLException e) {
+                throw unavailable("read", e);
+            }
+            if (current == null) {
+                throw new Refused(404, "no such NAS entry");
+            }
+            if (current.version() != expected) {
+                throw new Refused(
+                        412,
+                        "NAS entry " + name + " is at version " + current.version() + ", not " + expected
+                                + ": someone changed it; read it again");
+            }
+            Map<String, String> set = new TreeMap<>();
+            java.util.Set<String> drop = new java.util.TreeSet<>();
+            secrets.forEach((k, v) -> {
+                if (v == null) {
+                    drop.add(k);
+                } else {
+                    set.put(k, v);
+                }
+            });
+            Map<String, String> made = made(set, generate);
+            set.putAll(made);
+            for (String k : drop) {
+                secretKey(k);
+            }
+            Map<String, byte[]> put = sealAll(name, set);
+            Map<String, byte[]> after = new TreeMap<>();
+            current.secrets()
+                    .forEach(
+                            (k, v) -> after.put(k, java.util.Base64.getDecoder().decode(v)));
+            after.putAll(put);
+            after.keySet().removeAll(drop);
+            validateNas(name, settings, after);
+            long version;
+            try {
+                version = store.replaceNas(name, settings, expected, by, put, drop);
+            } catch (SQLException e) {
+                throw unavailable("written", e);
+            }
+            if (version == -1) {
+                throw new Refused(412, "NAS entry " + name + " was changed meanwhile; read it again");
+            }
+            if (version == -2) {
+                throw new Refused(404, "no such NAS entry");
+            }
+            java.util.Set<String> changed = new TreeSet<>(settings.keySet());
+            changed.addAll(current.settings().keySet());
+            changed.removeIf(
+                    k -> Objects.equals(settings.get(k), current.settings().get(k)));
+            LOG.info(
+                    "NAS entry {} changed by {} (version {}): {}{}{}",
+                    name,
+                    by,
+                    version,
+                    changed.isEmpty() ? "no settings changed" : "settings " + String.join(", ", changed),
+                    put.isEmpty() ? "" : "; secrets set " + put.keySet(),
+                    drop.isEmpty() ? "" : "; secrets removed " + drop);
+            db.applyNow();
+            return appliedNas(name, new NasWritten(version, made, null));
+        }
+    }
+
+    /** Deletes NAS entry {@code name} and its secrets. */
+    void deleteNas(String name, long expected, String by) throws Refused {
+        synchronized (db) { // one change at a time, and none while the rows are applied
+            if (db.nasInFile(name)) {
+                throw new Refused(409, "NAS entry " + name + " is defined in the configuration file");
+            }
+            try {
+                long deleted = store().deleteNas(name, expected);
+                if (deleted == -1) {
+                    throw new Refused(
+                            412, "NAS entry " + name + " was changed since version " + expected + "; read it again");
+                }
+                if (deleted == -2) {
+                    throw new Refused(404, "no such NAS entry");
+                }
+            } catch (SQLException e) {
+                throw unavailable("written", e);
+            }
+            LOG.info("NAS entry {} deleted by {}", name, by);
+            db.applyNow();
+        }
+    }
+
+    /** A name the file or a virtual server's catch-all does not take. */
+    private void nasNameFree(String name) throws Refused {
+        if (db.nasInFile(name)) {
+            throw new Refused(409, "NAS entry " + name + " is defined in the configuration file");
+        }
+        for (ConfigRow r : db.applied().values()) {
+            if (!r.isNas()
+                    && ConfigRowProperties.catchAllEntry(r.name()).equals(name)
+                    && r.settings().keySet().stream().anyMatch(k -> k.startsWith(ConfigRowProperties.CATCH_ALL))) {
+                throw new Refused(409, "NAS entry " + name + " is virtual server " + r.name() + "'s catch-all");
+            }
+        }
+    }
+
+    /** The secrets to generate, made now; refused when a key is unknown or also given a value. */
+    private Map<String, String> made(Map<String, String> secrets, java.util.Set<String> generate) throws Refused {
+        Map<String, String> out = new TreeMap<>();
+        for (String k : new java.util.TreeSet<>(generate)) {
+            secretKey(k);
+            if (secrets.containsKey(k)) {
+                throw new Refused(422, List.of(new Problem("secrets." + k, "given and to be generated; one of them")));
+            }
+            out.put(k, SecretSeal.newSecret());
+        }
+        return out;
+    }
+
+    private static void secretKey(String k) throws Refused {
+        if (!ConfigRowProperties.NAS_SECRETS.contains(k)) {
+            throw new Refused(
+                    422,
+                    List.of(new Problem(
+                            "secrets." + k,
+                            "not a secret a NAS entry has; one of " + ConfigRowProperties.NAS_SECRETS)));
+        }
+    }
+
+    /** Each secret sealed to its entry and key; refused when one is empty or there is no key file. */
+    private Map<String, byte[]> sealAll(String name, Map<String, String> plain) throws Refused {
+        Map<String, byte[]> out = new TreeMap<>();
+        for (Map.Entry<String, String> e : plain.entrySet()) {
+            secretKey(e.getKey());
+            if (e.getValue().isEmpty()) {
+                throw new Refused(422, List.of(new Problem("secrets." + e.getKey(), "empty")));
+            }
+            if (seal == null) {
+                throw new Refused(
+                        422,
+                        List.of(new Problem(
+                                "secrets." + e.getKey(),
+                                "needs config.secrets.key-file on" + " the RADIUS servers, which seals it")));
+            }
+            out.put(e.getKey(), seal.seal(ConfigRowProperties.nasBinding(name, e.getKey()), e.getValue()));
+        }
+        return out;
+    }
+
+    /** Checks a NAS row as a start would, with the file and the rows in use; refusals named by their setting. */
+    private void validateNas(String name, Map<String, String> settings, Map<String, byte[]> sealed) throws Refused {
+        Map<String, String> encoded = new TreeMap<>();
+        sealed.forEach((k, v) -> encoded.put(k, java.util.Base64.getEncoder().encodeToString(v)));
+        ConfigRow candidate = ConfigRow.nas(name, settings, 0, null, encoded);
+        Map<String, ConfigRow> trial = new TreeMap<>(db.applied());
+        trial.put(candidate.key(), candidate);
+        try {
+            db.rowProperties().of(candidate, db.file());
+            Config effective = db.file().with(db.rowProperties().properties(trial, db.file()));
+            ServerMain.check(effective);
+            if (db.reloadCheck() != null) {
+                db.reloadCheck().accept(effective); // what only a restart changes is refused before it is stored
+            }
+        } catch (ConfigException | IllegalArgumentException e) {
+            throw new Refused(422, List.of(nasProblem(name, e.getMessage())));
+        }
+    }
+
+    /** A refusal's field as the NAS row names it: a setting's key, or {@code secrets.<key>} for a secret. */
+    static Problem nasProblem(String name, String message) {
+        int colon = message.indexOf(": ");
+        String key = colon < 0 ? "" : message.substring(0, colon);
+        String own = "nas." + name + ".";
+        if (key.startsWith(own)) {
+            key = key.substring(own.length());
+            if (ConfigRowProperties.NAS_SECRETS.contains(key)) {
+                key = "secrets." + key;
+            }
+        } else if (key.equals("nas." + name)) {
+            key = "name";
+        }
+        return new Problem(key, colon < 0 ? message : message.substring(colon + 2));
+    }
+
+    /** {@code w}, saying why this server refused to apply it if it did: stored, but not in use. */
+    private NasWritten appliedNas(String name, NasWritten w) {
+        if (!db.applying()) {
+            return w;
+        }
+        String why = db.refusedHere(ConfigRow.NAS_KEY + name);
         return why == null ? w : w.refused(why);
     }
 }

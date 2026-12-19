@@ -19,13 +19,22 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.TreeMap;
 
-/** The rows of {@code radiusward_config.virtual_server} over JDBC, its schema created or checked first. */
+/**
+ * The rows of {@code radiusward_config.virtual_server} and {@code nas_client} over JDBC, the schema created or checked
+ * first.
+ */
 final class ConfigJdbc implements ConfigStore {
 
     private static final String SELECT = "SELECT v.name, v.version, s.key, s.value #>> '{}', jsonb_typeof(s.value),"
             + " x.secret, x.previous, x.previous_until FROM virtual_server v"
             + " LEFT JOIN virtual_server_secret x ON x.name = v.name"
             + " LEFT JOIN LATERAL jsonb_each(v.settings) s ON true ORDER BY v.name, s.key";
+
+    private static final String SELECT_NAS = "SELECT n.name, n.version, s.key, s.value #>> '{}', jsonb_typeof(s.value)"
+            + " FROM nas_client n LEFT JOIN LATERAL jsonb_each(n.settings) s ON true ORDER BY n.name, s.key";
+
+    private static final String SELECT_NAS_SECRETS =
+            "SELECT name, key, secret FROM nas_client_secret ORDER BY name, key";
 
     private final String url;
     private final String user;
@@ -121,11 +130,57 @@ final class ConfigJdbc implements ConfigStore {
             if (at != null) {
                 rows.add(withSettings(at, settings, problem));
             }
+            rows.addAll(nasRows());
             return rows;
         } catch (SQLException e) {
             close(); // connect again next time
             throw e;
         }
+    }
+
+    /** The NAS entries' rows (ADR 0075), with their sealed secrets; in the same connection as the virtual servers. */
+    private List<ConfigRow> nasRows() throws SQLException {
+        Map<String, Map<String, String>> secrets = new TreeMap<>();
+        try (PreparedStatement st = connection().prepareStatement(SELECT_NAS_SECRETS);
+                ResultSet rs = st.executeQuery()) {
+            while (rs.next()) {
+                secrets.computeIfAbsent(rs.getString(1), k -> new TreeMap<>())
+                        .put(rs.getString(2), base64(rs.getBytes(3)));
+            }
+        }
+        List<ConfigRow> rows = new ArrayList<>();
+        try (PreparedStatement st = connection().prepareStatement(SELECT_NAS);
+                ResultSet rs = st.executeQuery()) {
+            String name = null;
+            long version = 0;
+            Map<String, String> settings = new TreeMap<>();
+            String problem = null;
+            while (rs.next()) {
+                if (name == null || !rs.getString(1).equals(name)) {
+                    if (name != null) {
+                        rows.add(ConfigRow.nas(name, settings, version, problem, secrets.get(name)));
+                    }
+                    name = rs.getString(1);
+                    version = rs.getLong(2);
+                    settings = new TreeMap<>();
+                    problem = null;
+                }
+                String key = rs.getString(3);
+                if (key == null) {
+                    continue; // no settings
+                }
+                String type = rs.getString(5);
+                if (type.equals("object") || type.equals("array") || type.equals("null")) {
+                    problem = "nas." + name + "." + key + ": a string, number or boolean expected, got " + type;
+                } else {
+                    settings.put(key, rs.getString(4));
+                }
+            }
+            if (name != null) {
+                rows.add(ConfigRow.nas(name, settings, version, problem, secrets.get(name)));
+            }
+        }
+        return rows;
     }
 
     private static ConfigRow withSettings(ConfigRow r, Map<String, String> settings, String problem) {
@@ -299,6 +354,101 @@ final class ConfigJdbc implements ConfigStore {
                 st.setString(1, name);
                 return st.executeUpdate() > 0;
             }
+        });
+    }
+
+    private static void putNasSecrets(Connection c, String name, Map<String, byte[]> sealed) throws SQLException {
+        try (PreparedStatement st = c.prepareStatement("INSERT INTO nas_client_secret (name, key, secret) VALUES"
+                + " (?, ?, ?) ON CONFLICT (name, key) DO UPDATE SET secret = EXCLUDED.secret, changed_at = now()")) {
+            for (Map.Entry<String, byte[]> e : new TreeMap<>(sealed).entrySet()) {
+                st.setString(1, name);
+                st.setString(2, e.getKey());
+                st.setBytes(3, e.getValue());
+                st.addBatch();
+            }
+            st.executeBatch();
+        }
+    }
+
+    @Override
+    public synchronized long createNas(String name, Map<String, String> settings, String by, Map<String, byte[]> sealed)
+            throws SQLException {
+        return transaction(c -> {
+            try (PreparedStatement st = c.prepareStatement("INSERT INTO nas_client (name, settings, changed_by)"
+                    + " VALUES (?, ?::jsonb, ?) ON CONFLICT (name) DO NOTHING RETURNING version")) {
+                st.setString(1, name);
+                st.setString(2, json(settings));
+                st.setString(3, by);
+                try (ResultSet rs = st.executeQuery()) {
+                    if (!rs.next()) {
+                        return -1L;
+                    }
+                    long version = rs.getLong(1);
+                    putNasSecrets(c, name, sealed);
+                    return version;
+                }
+            }
+        });
+    }
+
+    @Override
+    public synchronized long replaceNas(
+            String name,
+            Map<String, String> settings,
+            long expected,
+            String by,
+            Map<String, byte[]> put,
+            java.util.Set<String> drop)
+            throws SQLException {
+        return transaction(c -> {
+            try (PreparedStatement st = c.prepareStatement("UPDATE nas_client SET settings = ?::jsonb,"
+                    + " version = nextval('nas_client_version'), changed_at = now(), changed_by = ?"
+                    + " WHERE name = ? AND version = ? RETURNING version")) {
+                st.setString(1, json(settings));
+                st.setString(2, by);
+                st.setString(3, name);
+                st.setLong(4, expected);
+                try (ResultSet rs = st.executeQuery()) {
+                    if (!rs.next()) {
+                        return existsNas(c, name) ? -1L : -2L;
+                    }
+                    long version = rs.getLong(1);
+                    putNasSecrets(c, name, put);
+                    try (PreparedStatement d =
+                            c.prepareStatement("DELETE FROM nas_client_secret WHERE name = ? AND key = ?")) {
+                        for (String key : new java.util.TreeSet<>(drop)) {
+                            d.setString(1, name);
+                            d.setString(2, key);
+                            d.addBatch();
+                        }
+                        d.executeBatch();
+                    }
+                    return version;
+                }
+            }
+        });
+    }
+
+    private static boolean existsNas(Connection c, String name) throws SQLException {
+        try (PreparedStatement exists = c.prepareStatement("SELECT 1 FROM nas_client WHERE name = ?")) {
+            exists.setString(1, name);
+            try (ResultSet e = exists.executeQuery()) {
+                return e.next();
+            }
+        }
+    }
+
+    @Override
+    public synchronized long deleteNas(String name, long expected) throws SQLException {
+        return transaction(c -> {
+            try (PreparedStatement st = c.prepareStatement("DELETE FROM nas_client WHERE name = ? AND version = ?")) {
+                st.setString(1, name);
+                st.setLong(2, expected);
+                if (st.executeUpdate() > 0) {
+                    return 0L; // its secrets go with it (ON DELETE CASCADE)
+                }
+            }
+            return existsNas(c, name) ? -1L : -2L;
         });
     }
 

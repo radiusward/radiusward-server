@@ -21,9 +21,10 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 /**
- * Virtual servers from the configuration database (ADR 0074, V6a): rows of {@code radiusward_config.virtual_server},
- * each the keys a file's {@code virtual-server.<name>.*} would have, read by the same parser and applied as a reload
- * does. Every {@code config.sql.poll} the rows are read again; a change is applied with the configuration file's
+ * Virtual servers and NAS entries from the configuration database (ADR 0074, V6a; ADR 0075): rows of
+ * {@code radiusward_config.virtual_server} and {@code nas_client}, each the keys a file's {@code virtual-server.<name>.*}
+ * or {@code nas.<name>.*} would have, read by the same parser and applied as a reload does. Rows are kept by
+ * {@link ConfigRow#key()}, so the two kinds never share a name. Every {@code config.sql.poll} the rows are read again; a change is applied with the configuration file's
  * settings, the file winning: a name defined there is refused here.
  *
  * <p>A row that does not validate keeps the virtual server as it was (absent, if it never validated): it is logged
@@ -44,9 +45,9 @@ final class ConfigDatabase implements AutoCloseable {
     private Function<Config, String> reload;
     /** What a reload refuses before it changes anything (V6c); {@code null}: only the start's checks. */
     private java.util.function.Consumer<Config> reloadCheck;
-    /** The rows in use by name: the last version of each that validated. */
+    /** The rows in use by key ({@link ConfigRow#key()}): the last version of each that validated. */
     private Map<String, ConfigRow> applied = new TreeMap<>();
-    /** Why a row is not in use, or only an older version of it, by name. */
+    /** Why a row is not in use, or only an older version of it, by key. */
     private Map<String, String> refused = new TreeMap<>();
     /** The rows as last read: nothing is reloaded while they stay the same. */
     private List<ConfigRow> lastRead;
@@ -64,7 +65,7 @@ final class ConfigDatabase implements AutoCloseable {
 
     private void publish() {
         view = new View(
-                java.util.Collections.unmodifiableSortedSet(new TreeSet<>(applied.keySet())),
+                java.util.Collections.unmodifiableSortedSet(new TreeSet<>(applied.keySet())), // keys
                 lastRead == null ? List.of() : List.copyOf(lastRead),
                 applied.size(),
                 java.util.Collections.unmodifiableMap(new TreeMap<>(refused)),
@@ -220,7 +221,7 @@ final class ConfigDatabase implements AutoCloseable {
             synchronized (this) {
                 if (!Objects.equals(error, UNREADABLE)) {
                     LOG.warn(
-                            "configuration database not readable, the virtual servers stay as they are: {}",
+                            "configuration database not readable, its virtual servers and NAS entries stay as they are: {}",
                             e.getMessage());
                 }
                 error = UNREADABLE; // the details (host, user) stay in the log
@@ -375,54 +376,111 @@ final class ConfigDatabase implements AutoCloseable {
         }
     }
 
-    /** The rows that have their shape: no name of the file, no nested values. Refusals noted for the others. */
+    /**
+     * The rows that have their shape: no name of the file, no nested values; a NAS row no catch-all's entry either.
+     * Refusals noted for the others. Keyed by {@link ConfigRow#key()}.
+     */
     private Map<String, ConfigRow> shaped(List<ConfigRow> rows) {
         Set<String> fileNames = new TreeSet<>(VirtualServers.names(file));
+        Set<String> catchAlls = new TreeSet<>();
+        for (ConfigRow r : rows) {
+            if (!r.isNas()
+                    && r.settings().keySet().stream().anyMatch(k -> k.startsWith(ConfigRowProperties.CATCH_ALL))) {
+                catchAlls.add(ConfigRowProperties.catchAllEntry(r.name()));
+            }
+        }
         Map<String, ConfigRow> out = new TreeMap<>();
         for (ConfigRow r : rows) {
             if (r.problem() != null) {
-                refuse(r.name(), r.version(), r.problem());
-            } else if (fileNames.contains(r.name())) {
+                refuse(r.key(), r.version(), r.problem());
+            } else if (!r.isNas() && fileNames.contains(r.name())) {
                 refuse(
-                        r.name(),
+                        r.key(),
                         r.version(),
                         "virtual-server." + r.name() + ": defined in the configuration file too;"
                                 + " a virtual server lives in one place, the file's is used");
+            } else if (r.isNas() && catchAlls.contains(r.name())) {
+                refuse(
+                        r.key(),
+                        r.version(),
+                        "nas." + r.name() + ": the NAS entry of a virtual server's catch-all; choose another name");
             } else {
                 try {
-                    rowProperties.of(r, file); // a catch-all that does not open or is unsafe is refused here
-                    out.put(r.name(), r);
+                    rowProperties.of(r, file); // a secret that does not open, a name of the file: refused here
+                    out.put(r.key(), r);
                 } catch (ConfigException | IllegalArgumentException e) {
-                    refuse(r.name(), r.version(), e.getMessage());
+                    refuse(r.key(), r.version(), e.getMessage());
                 }
             }
         }
         return out;
     }
 
-    private void refuse(String name, long version, String why) {
-        refused.put(name, why);
-        if (logged.add(name + "@" + version)) {
-            LOG.warn("configuration database: virtual server {} (version {}) not applied: {}", name, version, why);
+    private void refuse(String key, long version, String why) {
+        refused.put(key, why);
+        if (logged.add(key + "@" + version)) {
+            if (key.startsWith(ConfigRow.NAS_KEY)) {
+                LOG.warn(
+                        "configuration database: NAS entry {} (version {}) not applied: {}",
+                        key.substring(ConfigRow.NAS_KEY.length()),
+                        version,
+                        why);
+            } else {
+                LOG.warn("configuration database: virtual server {} (version {}) not applied: {}", key, version, why);
+            }
         }
     }
 
     /** The names of the virtual servers in use from the database, in name order. */
     java.util.SortedSet<String> names() {
-        return view.names(); // in name order, never hash-ordered; without the lock
+        java.util.SortedSet<String> out = new TreeSet<>(); // in name order, never hash-ordered; without the lock
+        view.names().stream().filter(k -> !k.startsWith(ConfigRow.NAS_KEY)).forEach(out::add);
+        return out;
     }
 
-    /** The row of {@code name} as last read, for the API; {@code null} for none. */
+    /** The names of the NAS entries in use from the database, in name order. */
+    java.util.SortedSet<String> nasNames() {
+        java.util.SortedSet<String> out = new TreeSet<>();
+        view.names().stream()
+                .filter(k -> k.startsWith(ConfigRow.NAS_KEY))
+                .forEach(k -> out.add(k.substring(ConfigRow.NAS_KEY.length())));
+        return out;
+    }
+
+    /** The virtual server row of {@code name} as last read, for the API; {@code null} for none. */
     ConfigRow row(String name) {
         return view.rows().stream()
-                .filter(r -> r.name().equals(name))
+                .filter(r -> !r.isNas() && r.name().equals(name))
                 .findFirst()
                 .orElse(null);
+    }
+
+    /** The NAS row of {@code name} as last read, for the API; {@code null} for none. */
+    ConfigRow nasRow(String name) {
+        return view.rows().stream()
+                .filter(r -> r.isNas() && r.name().equals(name))
+                .findFirst()
+                .orElse(null);
+    }
+
+    /** Every NAS row as last read, in name order. */
+    List<ConfigRow> nasRows() {
+        return view.rows().stream().filter(ConfigRow::isNas).toList();
+    }
+
+    /** Why NAS row {@code name} is not in use (or only an older version of it), {@code null} when it is. */
+    String nasRefusal(String name) {
+        return view.refused().get(ConfigRow.NAS_KEY + name);
     }
 
     /** Why row {@code name} is not in use (or only an older version of it), {@code null} when it is. */
     String refusal(String name) {
         return view.refused().get(name);
+    }
+
+    /** Whether the configuration file defines NAS entry {@code name}: the API never changes it. */
+    synchronized boolean nasInFile(String name) {
+        return file.names("nas").contains(name);
     }
 
     /** Whether the configuration file defines virtual server {@code name}: the API never changes it. */
@@ -447,7 +505,7 @@ final class ConfigDatabase implements AutoCloseable {
         return file;
     }
 
-    /** The rows in use by name. */
+    /** The rows in use by key ({@link ConfigRow#key()}). */
     Map<String, ConfigRow> applied() {
         return applied;
     }
@@ -462,12 +520,12 @@ final class ConfigDatabase implements AutoCloseable {
         return reload != null;
     }
 
-    /** Why this server refuses row {@code name} now, the last read's failure first; {@code null}: in use. */
-    String refusedHere(String name) {
+    /** Why this server refuses the row of {@code key} now, the last read's failure first; {@code null}: in use. */
+    String refusedHere(String key) {
         if (error != null) {
             return "stored; " + UNREADABLE + ", so it is not applied here yet";
         }
-        return refused.get(name);
+        return refused.get(key);
     }
 
     ConfigSource source() {

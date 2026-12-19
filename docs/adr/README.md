@@ -76,5 +76,6 @@
 | [0072](0072-bounded-sweep.md) | Bounded sweep: at most 10,000 idle sessions closed per sweep, the next one 100 ms later (state version 9; chosen by session key, the same on every member, from state version 11), and exporter batches bounded by their rows plus one log entry | Accepted |
 | [0073](0073-http-identity-store.md) | An HTTP identity store and credential verifier: a fixed JSON contract with every request attribute (canonical JSON version 2, vendor-specific and unknown ones included), reply items for any attribute, bounded waiting, HTTPS by default | Accepted |
 | [0074](0074-virtual-servers.md) | Virtual RADIUS servers split by ports: own NAS clients, secrets, stores, EAP and certificates, state keyed by virtual server; from the file or a configuration database written through an API; port state as written rows; listeners, pools, certificates and entries changed by a reload | Accepted |
+| [0075](0075-nas-entries-in-the-configuration-database.md) | NAS entries in the configuration database: every `nas.<name>.*` option as a row, secrets sealed apart and bound to their entry, applied as a reload on every transport, written through `/nas-clients` | Accepted |
 
 Format: context, decision, consequences. A superseded ADR stays and links to its replacement.

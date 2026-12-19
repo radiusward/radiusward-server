@@ -276,24 +276,24 @@ final class VirtualServersApi implements HttpHandler {
         java.util.regex.Matcher secret = SECRET.matcher(path);
         try {
             if (method.equals("POST") && (path.equals(PATH) || path.equals(PATH + "/"))) {
-                java.util.Map<String, Object> body = body(exchange);
+                java.util.Map<String, Object> body = JsonApi.body(exchange);
                 Object name = body.get("name");
                 if (!(name instanceof String n)) {
                     throw new ConfigWrites.Refused(
                             422, java.util.List.of(new ConfigWrites.Problem("name", "a string, required")));
                 }
-                ConfigWrites.Written w = database.writes().create(n, settings(body), by);
+                ConfigWrites.Written w = database.writes().create(n, JsonApi.settings(body), by);
                 written(exchange, 201, n, w, failedPorts(n, w));
             } else if (method.equals("PUT") && one.matches()) {
-                Long expected = ifMatch(exchange);
+                Long expected = JsonApi.ifMatch(exchange);
                 if (expected == null) {
                     return;
                 }
                 ConfigWrites.Written w =
-                        database.writes().replace(one.group(1), settings(body(exchange)), expected, by);
+                        database.writes().replace(one.group(1), JsonApi.settings(JsonApi.body(exchange)), expected, by);
                 written(exchange, 200, one.group(1), w, failedPorts(one.group(1), w));
             } else if (method.equals("DELETE") && one.matches()) {
-                Long expected = ifMatch(exchange);
+                Long expected = JsonApi.ifMatch(exchange);
                 if (expected == null) {
                     return;
                 }
@@ -303,7 +303,7 @@ final class VirtualServersApi implements HttpHandler {
             } else if (method.equals("POST")
                     && secret.matches()
                     && secret.group(2).equals("rotate")) {
-                java.util.Map<String, Object> body = body(exchange);
+                java.util.Map<String, Object> body = JsonApi.body(exchange);
                 java.time.Duration overlap;
                 try {
                     overlap = io.radiusward.common.config.Config.of(
@@ -328,19 +328,8 @@ final class VirtualServersApi implements HttpHandler {
                 HttpJson.error(exchange, 405, "not a request of /virtual-servers");
             }
         } catch (ConfigWrites.Refused e) {
-            refused(exchange, e);
+            JsonApi.refused(exchange, e);
         }
-    }
-
-    /** The version {@code If-Match} names, as {@code GET} gave it; {@code null} after answering 428 without one. */
-    private static Long ifMatch(HttpExchange exchange) throws IOException {
-        String match = exchange.getRequestHeaders().getFirst("If-Match");
-        String version = match == null ? "" : match.replace("\"", "").trim();
-        if (!version.matches("\\d{1,18}")) {
-            HttpJson.error(exchange, 428, "If-Match: <version> required, as GET returned it");
-            return null;
-        }
-        return Long.parseLong(version);
     }
 
     private static void written(HttpExchange exchange, int status, String name, ConfigWrites.Written w)
@@ -440,58 +429,6 @@ final class VirtualServersApi implements HttpHandler {
         exchange.getResponseHeaders().set("ETag", "\"" + w.version() + "\"");
         exchange.getResponseHeaders().set("Cache-Control", "no-store");
         HttpJson.respond(exchange, status, json.finish());
-    }
-
-    private static void refused(HttpExchange exchange, ConfigWrites.Refused e) throws IOException {
-        if (e.status != 422) {
-            HttpJson.error(exchange, e.status, e.getMessage());
-            return;
-        }
-        JsonWriter json = JsonWriter.array();
-        for (ConfigWrites.Problem p : e.problems) {
-            json.object()
-                    .field("field", p.field())
-                    .field("message", p.message())
-                    .end();
-        }
-        HttpJson.respond(exchange, 422, json.finish());
-    }
-
-    /** The request's JSON object, at most 64 KiB. */
-    private static java.util.Map<String, Object> body(HttpExchange exchange) throws ConfigWrites.Refused, IOException {
-        byte[] bytes;
-        try (java.io.InputStream in = exchange.getRequestBody()) {
-            bytes = in.readNBytes(64 * 1024 + 1);
-        }
-        if (bytes.length > 64 * 1024) {
-            throw new ConfigWrites.Refused(413, "at most 64 KiB");
-        }
-        try {
-            return JsonBody.parse(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
-        } catch (IllegalArgumentException e) {
-            throw new ConfigWrites.Refused(400, e.getMessage());
-        }
-    }
-
-    /** {@code settings}: an object of strings, numbers and booleans, the keys a file's virtual server has. */
-    private static java.util.Map<String, String> settings(java.util.Map<String, Object> body)
-            throws ConfigWrites.Refused {
-        Object settings = body.getOrDefault("settings", java.util.Map.of());
-        if (!(settings instanceof java.util.Map<?, ?> map)) {
-            throw new ConfigWrites.Refused(
-                    422, java.util.List.of(new ConfigWrites.Problem("settings", "an object expected")));
-        }
-        java.util.Map<String, String> out = new java.util.TreeMap<>();
-        for (java.util.Map.Entry<?, ?> e : map.entrySet()) {
-            if (!(e.getValue() instanceof String v)) {
-                throw new ConfigWrites.Refused(
-                        422,
-                        java.util.List.of(new ConfigWrites.Problem(
-                                String.valueOf(e.getKey()), "a string, number or boolean expected")));
-            }
-            out.put(String.valueOf(e.getKey()), v);
-        }
-        return out;
     }
 
     /** What deleting virtual server {@code name} stops: its NAS entries and the ports it listens on. */
