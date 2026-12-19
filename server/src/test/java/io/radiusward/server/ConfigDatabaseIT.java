@@ -293,9 +293,9 @@ class ConfigDatabaseIT {
                                     + " \"127.0.0.1/32\", \"auth.reject.delay\": \"0s\"}}",
                             version);
                     assertThat(ownAuth.statusCode())
-                            .as("authentication settings of its own need a restart: refused before stored")
-                            .isEqualTo(422);
-                    assertThat(ownAuth.body()).contains("\"field\":\"auth\"").contains("with a restart only");
+                            .as("authentication settings of its own, without a restart (V5f): " + ownAuth.body())
+                            .isEqualTo(200);
+                    version = ownAuth.headers().firstValue("ETag").orElseThrow().replace("\"", "");
                     String change = "{\"settings\": {\"accounting.port\": 0, \"auth.port\": 0,"
                             + " \"catch-all.address\": \"127.0.0.1/32\", \"listen.host\": \"127.0.0.1\"}}";
                     assertThat(send(client, "PUT", base + "/harbour", change, null)

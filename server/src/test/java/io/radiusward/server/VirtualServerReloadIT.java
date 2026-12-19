@@ -294,6 +294,34 @@ class VirtualServerReloadIT {
     }
 
     /**
+     * A virtual server that gives up its own settings decides with default's from the reload on, and its own stores
+     * close once the grace ends (V5f); not before, as requests already with the workers may still use them.
+     */
+    @Test
+    void aVirtualServerGivingUpItsOwnSettingsTurnsToDefaultsAndClosesItsOwnAfterTheGrace() throws Exception {
+        Map<String, String> settings = base();
+        settings.putAll(Map.of(
+                "virtual-server.harbour.auth.stores", "own",
+                "virtual-server.harbour.auth.store.own.type", "counted"));
+        try (RadiusServer radius = start(settings)) {
+            radius.retireGrace(Duration.ofMillis(300));
+            int harbour = radius.virtualServers().named("harbour").index();
+            AccessHandler defaults = radius.virtualServerHandlers().forVirtualServer(0);
+            assertThat(radius.virtualServerHandlers().forVirtualServer(harbour)).isNotSameAs(defaults);
+            settings.keySet().removeIf(k -> k.startsWith("virtual-server.harbour.auth.store"));
+            radius.reload(Config.of(settings));
+            assertThat(radius.virtualServers().named("harbour")).as("kept").isNotNull();
+            assertThat(radius.virtualServerHandlers().forVirtualServer(harbour))
+                    .as("default's from now on")
+                    .isSameAs(defaults);
+            assertThat(closed.get())
+                    .as("its own still open for requests in flight")
+                    .isZero();
+            Await.until(Duration.ofSeconds(5), "its own stores closed", () -> closed.get() == 1);
+        }
+    }
+
+    /**
      * A port another virtual server is still draining cannot be bound: a reload that gives it away is refused with
      * what to close, and accepted once it is closed.
      */

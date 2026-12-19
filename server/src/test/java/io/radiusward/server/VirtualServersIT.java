@@ -442,8 +442,14 @@ class VirtualServersIT {
 
             Map<String, String> without = new HashMap<>(settings);
             without.keySet().removeIf(k -> k.startsWith("virtual-server.harbour.auth.") && !k.endsWith(".auth.port"));
-            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(without))))
-                    .hasMessageContaining("with a restart only");
+            radius.reload(Config.of(without)); // gives them up without a restart (V5f)
+            assertThat(radius.authentication(1).own()).isFalse();
+            assertThat(decide(harbourPort, "guest-2", "other"))
+                    .as("its own store is gone")
+                    .isEqualTo(RadiusCode.ACCESS_REJECT);
+            assertThat(decide(harbourPort, "nemo", "arctangent"))
+                    .as("default's users log in on it now")
+                    .isEqualTo(RadiusCode.ACCESS_ACCEPT);
         }
     }
 
@@ -711,6 +717,26 @@ class VirtualServersIT {
             Await.until(Duration.ofSeconds(5), "marina listening", () -> radius.authPort("marina") > 0);
             int marina = radius.authPort("marina");
             assertThat(decide(marina, "nemo", "arctangent")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+
+            // 3b. marina gets stores of its own on a reload (V5f): it decides with them only, at once
+            int marinaIndex = radius.virtualServers().named("marina").index();
+            settings.putAll(Map.of(
+                    "virtual-server.marina.auth.stores", "guests",
+                    "virtual-server.marina.auth.store.guests.type", "file",
+                    "virtual-server.marina.auth.store.guests.path", guests.toString()));
+            radius.reload(Config.of(settings));
+            assertThat(radius.authentication(marinaIndex).own()).isTrue();
+            assertThat(decide(marina, "guest-1", "lounge-pass")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+            assertThat(decide(marina, "nemo", "arctangent"))
+                    .as("default's users no longer log in on it")
+                    .isEqualTo(RadiusCode.ACCESS_REJECT);
+
+            // 3c. and gives them up again: default's stores decide, its own are retired
+            settings.keySet().removeIf(k -> k.startsWith("virtual-server.marina.auth.store"));
+            radius.reload(Config.of(settings));
+            assertThat(radius.authentication(marinaIndex).own()).isFalse();
+            assertThat(decide(marina, "nemo", "arctangent")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+            assertThat(decide(marina, "guest-1", "lounge-pass")).isEqualTo(RadiusCode.ACCESS_REJECT);
 
             // 4. lounge is added with stores of its own: it decides with them only
             settings.putAll(Map.of(
