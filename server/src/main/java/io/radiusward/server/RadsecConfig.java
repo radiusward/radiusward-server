@@ -127,10 +127,9 @@ public record RadsecConfig(
         if (tls) {
             requireCa(config);
         }
+        // no NAS entry for it yet is not a mistake: the listener opens and entries come with a reload or the
+        // configuration database (ADR 0075); TransportWarnings says so at start
         Map<String, Client> clients = tcp ? clients(config, "radsec", DEFAULT_SECRET) : Map.of();
-        if (tcp && clients.isEmpty()) {
-            throw new ConfigException("radsec.enabled: no NAS entry allows it; set nas.<name>.radsec = true");
-        }
         Dtls dtls = udp ? dtls(config) : Dtls.DISABLED;
         return new RadsecConfig(
                 true,
@@ -153,10 +152,7 @@ public record RadsecConfig(
         if (!config.bool("radius.tcp.enabled", false)) {
             return Plain.DISABLED;
         }
-        java.util.Set<String> names = config.namesWhere("nas", "tcp");
-        if (names.isEmpty()) {
-            throw new ConfigException("radius.tcp.enabled: no NAS entry allows it; set nas.<name>.tcp = true");
-        }
+        java.util.Set<String> names = config.namesWhere("nas", "tcp"); // may be none yet (TransportWarnings)
         return new Plain(
                 true,
                 config.port("radius.tcp.auth.port", 1812),
@@ -166,10 +162,7 @@ public record RadsecConfig(
 
     /** The DTLS listener's settings ({@code radsec.dtls.*}, {@code nas.<name>.dtls*}); its certificates are RadSec's. */
     static Dtls dtls(Config config) {
-        Map<String, Client> clients = clients(config, "dtls", DEFAULT_DTLS_SECRET);
-        if (clients.isEmpty()) {
-            throw new ConfigException("radsec.dtls.enabled: no NAS entry allows it; set nas.<name>.dtls = true");
-        }
+        Map<String, Client> clients = clients(config, "dtls", DEFAULT_DTLS_SECRET); // may be none yet
         return new Dtls(
                 true,
                 config.port("radsec.dtls.port", 2083),

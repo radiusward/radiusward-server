@@ -86,6 +86,9 @@ public final class ServerMain {
                         ServerMain::check);
         ServerConfig serverConfig = ServerConfig.from(config);
         NasRegistry registry = NasRegistry.from(config);
+        for (String warning : TransportWarnings.of(config)) { // on, but nothing may use it yet
+            LogManager.getLogger(ServerMain.class).warn(warning);
+        }
         try (ShutdownSignalBarrier barrier = barriers.get();
                 RadiusServer radiusServer = RadiusServer.fromConfig(config, registry, AuthPlugins.NONE);
                 ManagementServer management = ManagementServer.start(

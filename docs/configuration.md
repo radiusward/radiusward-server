@@ -125,7 +125,7 @@ answers it, with its own NAS entries ([ADR 0074](adr/0074-virtual-servers.md)). 
 | `virtual-server.<name>.listen.host` | `server.listen.host` | the address its sockets listen on |
 | `virtual-server.<name>.radsec.port` | — | its RadSec (RADIUS over TLS) port; needs `radsec.enabled`, whose certificate, trusted CAs and versions it uses; moves with a reload as its UDP ports do |
 | `virtual-server.<name>.dtls.port` | — | its RADIUS over DTLS port (UDP); needs `radsec.dtls.enabled`, whose certificate and trusted CAs (`radsec.*`) it uses; moves with a reload |
-| `virtual-server.<name>.tacacs.tls.port`, `.tacacs.plain.port` | — | its TACACS+ ports over TLS and plain ([tacacs.md](tacacs.md)); need `tacacs.enabled`, TLS also `tacacs.tls.*`, whose certificate and CA it uses; move with a reload |
+| `virtual-server.<name>.tacacs.tls.port`, `.tacacs.plain.port` | — | its TACACS+ ports over TLS and plain ([tacacs.md](tacacs.md)), open whether or not one of its NAS entries uses them yet; need `tacacs.enabled`, TLS also `tacacs.tls.*`, whose certificate and CA it uses; move with a reload |
 | `virtual-server.<name>.tcp.auth.port`, `.tcp.accounting.port` | — | its plain RADIUS over TCP ports, both or neither; need `radius.tcp.enabled`; move with a reload |
 | `virtual-server.<name>.radsec.certificate`, `.radsec.key`, `.radsec.ca` | `default`'s | a certificate of its own for its RadSec and DTLS listeners, its key and the CAs its devices' certificates must chain to: all three or none. With them it presents only its certificate, trusts only its CA, and its other TLS settings (`.radsec.revocation`, `.crl`, `.ocsp.url`, `.ocsp.timeout`, `.revocation.soft.fail`, `.reload`, `.session.timeout`, `.versions`) are its own too, at the built-in defaults when unset, never `default`'s; any of these without `.radsec.certificate` is refused. Needs `radsec.port` or `dtls.port`; the files reload as `default`'s, and a reload changes the settings: new connections take the new certificate, open ones keep their session, and one that does not load fails the whole reload |
 | `virtual-server.<name>.tacacs.tls.certificate`, `.tacacs.tls.key`, `.tacacs.tls.ca` | `default`'s | the same for its TACACS+ listener over TLS, with `.tacacs.tls.revocation`, … as `tacacs.tls.*` (TLS 1.3 only); needs `tacacs.tls.port` |
@@ -424,7 +424,7 @@ client certificates required. A connection belongs to the NAS entry of its sourc
 
 | Key | Default | Meaning |
 |---|---|---|
-| `radsec.enabled` | `false` | accept RadSec connections on `server.listen.host` |
+| `radsec.enabled` | `false` | accept RadSec connections on `server.listen.host`. With no NAS entry that may use it yet, the server starts all the same and logs a warning: NAS entries a reload or the configuration database adds later are let in as they come. |
 | `radsec.port` | `2083` | TCP port |
 | `radsec.certificate` / `radsec.key` | — | the server's certificate chain and unencrypted PKCS#8 key, PEM |
 | `radsec.ca` | — | CAs (PEM) that NAS client certificates must chain to; required |
@@ -458,7 +458,7 @@ certificate needed. A connection belongs to the NAS entry of its source address 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `radius.tcp.enabled` | `false` | accept RADIUS over TCP on `server.listen.host` |
+| `radius.tcp.enabled` | `false` | accept RADIUS over TCP on `server.listen.host`. With no NAS entry that may use it yet, the server starts all the same and logs a warning: NAS entries a reload or the configuration database adds later are let in as they come. |
 | `radius.tcp.auth.port` | `1812` | TCP port for Access-Requests (and Status-Server) |
 | `radius.tcp.acct.port` | `1813` | TCP port for Accounting-Requests (and Status-Server) |
 | `nas.<name>.tcp` | `false` | this NAS entry may connect over TCP |
@@ -471,7 +471,7 @@ with or without the TCP listener. One association per NAS address and port; one 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `radsec.dtls.enabled` | `false` | accept DTLS associations on `server.listen.host` |
+| `radsec.dtls.enabled` | `false` | accept DTLS associations on `server.listen.host`. With no NAS entry that may use it yet, the server starts all the same and logs a warning: NAS entries a reload or the configuration database adds later are let in as they come. |
 | `radsec.dtls.port` | `2083` | UDP port |
 | `radsec.dtls.associations` | `256` | `default`'s associations at once; a ClientHello beyond is dropped. Each virtual server has a pool of its own (`virtual-server.<name>.dtls.associations`); all together at most 65,535. Changes with a restart |
 | `radsec.dtls.idle.timeout` | `15m` | close an association without traffic for this long (`0s`: never) |
@@ -572,9 +572,9 @@ alice,bob         devices=lab-r1       priv-lvl=15  commands=all        idletime
 
 | Key | Default | Meaning |
 |---|---|---|
-| `tacacs.enabled` | `false` | accept TACACS+ connections on `server.listen.host` |
-| `tacacs.tls.port` | `300` | TCP port of TACACS+ over TLS (RFC 9887) |
-| `tacacs.plain.port` | `49` | TCP port of plain TACACS+ |
+| `tacacs.enabled` | `false` | accept TACACS+ connections on `server.listen.host`. With no NAS entry that may use it yet, the server starts all the same and logs a warning: NAS entries a reload or the configuration database adds later are let in as they come. |
+| `tacacs.tls.port` | `300` | TCP port of TACACS+ over TLS (RFC 9887). Opened when one of `default`'s devices uses TLS, or when set and `default`'s certificate is configured (`tacacs.tls.*`): then devices added later find it open (it changes only with a restart) |
+| `tacacs.plain.port` | `49` | TCP port of plain TACACS+. Opened when one of `default`'s devices has a key, or when set, for devices added later |
 | `tacacs.tls.certificate` / `tacacs.tls.key` | — | the server's certificate chain and unencrypted PKCS#8 key, PEM; needed when a device uses TLS |
 | `tacacs.tls.ca` | — | CAs (PEM) that device certificates must chain to; required when a device uses TLS |
 | `tacacs.tls.revocation`, `tacacs.tls.crl`, `tacacs.tls.ocsp.url`, `tacacs.tls.ocsp.timeout`, `tacacs.tls.revocation.soft.fail`, `tacacs.tls.reload` | as `auth.eap.tls.*` | revocation of device certificates and reload of the files, as for EAP and RadSec |

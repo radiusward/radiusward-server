@@ -325,13 +325,6 @@ public final class VirtualServers {
                 throw new ConfigException(prefix + "tacacs.tls.port: needs a certificate, its own (" + prefix
                         + "tacacs.tls.*) or default's (tacacs.tls.ca and the server certificate of tacacs.tls.*)");
             }
-            if (tacacsTls >= 0
-                    && config.namesWhere("nas", "tacacs").stream()
-                            .noneMatch(n -> name.equals(config.string("nas." + n + ".virtual-server", "")
-                                    .trim()))) {
-                throw new ConfigException(prefix + "tacacs.tls.port: no NAS entry of " + name + " uses TACACS+ over"
-                        + " TLS (nas.<name>.tacacs = true and nas.<name>.virtual-server = " + name + ")");
-            }
             java.util.EnumMap<PortKind, Integer> ports = new java.util.EnumMap<>(PortKind.class);
             ports.put(PortKind.ACCOUNTING, accounting);
             ports.put(PortKind.AUTH, auth);
