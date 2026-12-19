@@ -308,4 +308,33 @@ class NasRegistryTest {
         assertThat(registry.lookup(v6)).as("no stale IPv6 cache").isNull();
         assertThat(registry.clients()).extracting(NasClient::name).containsExactly("b");
     }
+
+    @Test
+    void anEntryOffUdpIsFoundButMarkedAndNeedsASecretOnlyForTcp() throws Exception {
+        NasRegistry registry = NasRegistry.from(Config.of(Map.of(
+                "nas.sw.address", "10.0.0.1",
+                "nas.sw.secret", "s",
+                "nas.sw.tcp", "true",
+                "nas.sw.udp", "false",
+                "nas.core.address", "10.0.0.2",
+                "nas.core.tacacs.key", "k",
+                "nas.core.udp", "false")));
+        assertThat(registry.lookup(InetAddress.getByName("10.0.0.1")).udp())
+                .as("TCP only")
+                .isFalse();
+        assertThat(registry.lookup(InetAddress.getByName("10.0.0.2")).udp())
+                .as("TACACS+ only, no secret")
+                .isFalse();
+        assertThatThrownBy(() -> NasRegistry.from(
+                        Config.of(Map.of("nas.x.address", "10.0.0.3", "nas.x.tcp", "true", "nas.x.udp", "false"))))
+                .as("plain TCP signs with the shared secret")
+                .hasMessageContaining("nas.x.secret");
+        assertThatThrownBy(() -> NasRegistry.from(Config.of(Map.of("nas.y.address", "10.0.0.4", "nas.y.udp", "false"))))
+                .hasMessageContaining("nas.y.udp: false leaves it no transport");
+        assertThat(NasRegistry.from(Config.of(Map.of("nas.z.address", "10.0.0.5", "nas.z.secret", "s")))
+                        .lookup(InetAddress.getByName("10.0.0.5"))
+                        .udp())
+                .as("on by default")
+                .isTrue();
+    }
 }

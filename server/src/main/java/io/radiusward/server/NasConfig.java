@@ -52,7 +52,22 @@ final class NasConfig {
                     : slash < 0 ? (v6 ? 128 : 32) : parsePrefix(prefix, address.substring(slash + 1), v6 ? 128 : 32);
             int network = byCertificate || v6 ? 0 : ipv4(prefix + "address", host);
             byte[] network6 = v6 ? ipv6(prefix + "address", host) : null;
-            byte[] secret = (byCertificate ? config.string(prefix + "secret", "") : config.string(prefix + "secret"))
+            // nas.<name>.udp = false: not reached over UDP (its RADIUS over TCP, RadSec, DTLS or TACACS+ only); then a
+            // shared secret only for plain TCP, which signs with it as UDP does
+            boolean udp = config.bool(prefix + "udp", true);
+            boolean tcp = config.bool(prefix + "tcp", false);
+            if (!udp
+                    && !byCertificate
+                    && !tcp
+                    && !config.bool(prefix + "radsec", false)
+                    && !config.bool(prefix + "dtls", false)
+                    && !config.bool(prefix + "tacacs", false)
+                    && !config.has(prefix + "tacacs.key")) {
+                throw new ConfigException(prefix + "udp: false leaves it no transport; it needs tcp, radsec, dtls,"
+                        + " tacacs or tacacs.key = true, or UDP");
+            }
+            boolean secretNeeded = !byCertificate && (udp || tcp);
+            byte[] secret = (secretNeeded ? config.string(prefix + "secret") : config.string(prefix + "secret", ""))
                     .getBytes(StandardCharsets.UTF_8);
             NasClient.MessageAuthenticatorPolicy policy = config.enumValue(
                     prefix + "message-authenticator",
@@ -80,6 +95,9 @@ final class NasConfig {
                             NasClient.MessageAuthenticatorPolicy.class,
                             NasClient.MessageAuthenticatorPolicy.REQUIRED),
                     network6);
+            if (!udp) {
+                client = client.withUdp(false);
+            }
             clients.add(previousSecret(config, prefix, client));
         }
         return clients;

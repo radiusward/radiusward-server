@@ -35,7 +35,38 @@ public record NasClient(
         int idleTimeoutMinutes,
         MessageAuthenticatorPolicy accessMessageAuthenticator,
         byte[] network6,
-        PreviousSecret previous) {
+        PreviousSecret previous,
+        boolean udp) {
+
+    /** An entry reached over UDP too, as every one is unless {@code nas.<name>.udp = false}. */
+    public NasClient(
+            String name,
+            int id,
+            int network,
+            int prefixLength,
+            byte[] secret,
+            String vendor,
+            MessageAuthenticatorPolicy messageAuthenticator,
+            Identity[] identity,
+            int idleTimeoutMinutes,
+            MessageAuthenticatorPolicy accessMessageAuthenticator,
+            byte[] network6,
+            PreviousSecret previous) {
+        this(
+                name,
+                id,
+                network,
+                prefixLength,
+                secret,
+                vendor,
+                messageAuthenticator,
+                identity,
+                idleTimeoutMinutes,
+                accessMessageAuthenticator,
+                network6,
+                previous,
+                true);
+    }
 
     /** An entry without a previous secret. */
     public NasClient(
@@ -129,7 +160,29 @@ public record NasClient(
                 idleTimeoutMinutes,
                 accessMessageAuthenticator,
                 network6,
-                new PreviousSecret(untilMillis, old));
+                new PreviousSecret(untilMillis, old),
+                udp);
+    }
+
+    /**
+     * The same entry reached over UDP or not ({@code nas.<name>.udp}): without, its address finds it on RadSec, DTLS,
+     * TCP and TACACS+ only, and a UDP request from it is as one from an unknown address.
+     */
+    public NasClient withUdp(boolean reached) {
+        return new NasClient(
+                name,
+                id,
+                network,
+                prefixLength,
+                secret,
+                vendor,
+                messageAuthenticator,
+                identity,
+                idleTimeoutMinutes,
+                accessMessageAuthenticator,
+                network6,
+                previous,
+                reached);
     }
 
     /** Whether it is an IPv6 entry: {@link #network6()} and a prefix length up to 128 (ADR 0047). */
@@ -174,7 +227,9 @@ public record NasClient(
                 identity,
                 idleTimeoutMinutes,
                 accessMessageAuthenticator,
-                network6);
+                network6,
+                null,
+                udp);
     }
 
     /** An entry with every setting at its {@code nas.<name>.*} default but the address and the secret. */
