@@ -105,7 +105,16 @@ final class VirtualServersApi implements HttpHandler {
             return;
         }
         if (path.equals(PATH) || path.equals(PATH + "/")) {
-            JsonWriter json = new JsonWriter().array("virtualServers");
+            VirtualServers.Transports t = server.virtualServers().transports();
+            JsonWriter json = new JsonWriter()
+                    .object("transports") // what a new virtual server's ports may use; each changes with a restart
+                    .field("auth", t.auth())
+                    .field("radsec", t.radsec())
+                    .field("dtls", t.dtls())
+                    .field("tcp", t.tcp())
+                    .field("tacacs", t.tacacs())
+                    .end()
+                    .array("virtualServers");
             for (VirtualServers.VirtualServer v : server.virtualServers().all()) {
                 if (!scope.reaches(v.name())) {
                     continue; // a virtual server's token sees itself only

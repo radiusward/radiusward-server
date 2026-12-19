@@ -270,7 +270,10 @@ nas.harbour-aps.virtual-server = harbour-guests
   `radiusward_server_virtual_server_unknown_nas_total{virtual_server}`, its connection pools below) and `GET /virtual-servers` with
   `config.api.token` (the same, a draining or failed port as a further entry with its `state`, each one's NAS
   entries by name, its stores in order and the realms it proxies, and for each TLS listener `certificate`: `own` or
-  `default`; never a secret).
+  `default`; never a secret). The list starts with `transports`: whether a virtual server's ports may use
+  authentication (`auth`, `server.auth.enabled`), RadSec (`radsec`), DTLS (`dtls`), plain TCP (`tcp`) and TACACS+
+  (`tacacs`) on this server. Each changes with a restart only, so a form can offer only those instead of finding out
+  from a refusal.
 - **On Kubernetes** the chart's `server.virtualServers[]` writes these keys and adds the ports to the Services, the
   pods and the network policy, and `server.exposed.ports` from the same list; its `tls` mounts a virtual server's
   own certificate Secrets and writes their paths ([kubernetes.md](operations/kubernetes.md)).
