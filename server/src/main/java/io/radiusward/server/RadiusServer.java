@@ -694,6 +694,20 @@ public final class RadiusServer implements AutoCloseable {
     }
 
     /**
+     * The subjects of the CAs a device's certificate must chain to on {@code v}'s {@code kind} listener (RadSec, DTLS,
+     * TACACS+ over TLS): its own certificate's or default's; empty for any other, or before the listener loaded them.
+     */
+    java.util.List<String> trustedCas(VirtualServers.VirtualServer v, PortKind kind) {
+        StreamAgentCore agent = switch (kind) {
+            case RADSEC, DTLS -> radsecAgent;
+            case TACACS_TLS -> tacacsAgent;
+            default -> null;
+        };
+        TlsCredentials credentials = agent == null ? null : agent.credentialsOf(v.index());
+        return credentials == null ? java.util.List.of() : credentials.trustedCas();
+    }
+
+    /**
      * Every port virtual server {@code v} listens on, as {@code port/udp} or {@code port/tcp}, with the
      * {@link PortKind} it is; {@code default}'s included.
      */

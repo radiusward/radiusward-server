@@ -74,6 +74,10 @@ final class TlsCredentials {
     private final AtomicLong resumptions = new AtomicLong();
     private volatile SSLContext context;
     private volatile long notAfterMillis;
+
+    /** The subjects of the CAs peer certificates must chain to, as last loaded (RFC 2253); empty before. */
+    private volatile List<String> trustedCas = List.of();
+
     private volatile SSLContext dtls; // built from the same files as context, on first use
     private volatile SSLContext dtlsOf;
     private volatile long nextCheck;
@@ -242,6 +246,11 @@ final class TlsCredentials {
     }
 
     /** Expiry of the server certificate last loaded (Unix milliseconds); 0 before one is loaded. */
+    /** Whom a device's certificate must be signed by: the subjects of {@code <prefix>ca}, as last loaded. */
+    List<String> trustedCas() {
+        return trustedCas;
+    }
+
     long notAfterMillis() {
         return notAfterMillis;
     }
@@ -330,9 +339,14 @@ final class TlsCredentials {
         KeyStore anchors = KeyStore.getInstance("PKCS12");
         anchors.load(null, null);
         int n = 0;
+        List<String> subjects = new ArrayList<>();
         for (Certificate c : Pem.certificates(ca)) {
             anchors.setCertificateEntry("ca-" + n++, c);
+            if (c instanceof java.security.cert.X509Certificate x509) {
+                subjects.add(x509.getSubjectX500Principal().getName(javax.security.auth.x500.X500Principal.RFC2253));
+            }
         }
+        trustedCas = List.copyOf(subjects);
         if (n == 0) {
             throw new ConfigException(prefix + "ca: no certificate in " + ca);
         }

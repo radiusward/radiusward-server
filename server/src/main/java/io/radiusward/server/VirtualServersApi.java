@@ -482,7 +482,13 @@ final class VirtualServersApi implements HttpHandler {
             others(json, PortKind.AUTH, reports, v.index());
         }
         for (PortKind kind : v.peerPorts().keySet()) { // RadSec, DTLS, TACACS+, TCP (V5b–V5d), in kind order
-            stream(json, kind.apiSocket, kind.apiTransport, server.port(v, kind), certificate(v, kind));
+            stream(
+                    json,
+                    kind.apiSocket,
+                    kind.apiTransport,
+                    server.port(v, kind),
+                    certificate(v, kind),
+                    server.trustedCas(v, kind));
             others(json, kind, reports, v.index());
         }
         json.end();
@@ -543,7 +549,8 @@ final class VirtualServersApi implements HttpHandler {
     }
 
     /** A RadSec or plain TCP listener (V5b); its requests are counted with the UDP socket of their kind. */
-    private static void stream(JsonWriter json, String socket, String transport, int port, String certificate) {
+    private static void stream(
+            JsonWriter json, String socket, String transport, int port, String certificate, List<String> trustedCas) {
         json.object()
                 .field("socket", socket)
                 .field("transport", transport)
@@ -551,6 +558,9 @@ final class VirtualServersApi implements HttpHandler {
                 .field("state", port >= 0 ? "listening" : "starting");
         if (certificate != null) {
             json.field("certificate", certificate);
+            json.array("trustedCas"); // whom a device's certificate must be signed by (RFC 2253 subjects)
+            trustedCas.forEach(json::value);
+            json.end();
         }
         json.end();
     }

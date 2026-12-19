@@ -114,6 +114,10 @@ class VirtualServerStreamsIT {
             int harbourRadsec = radius.streamPort("harbour", "radsec");
             assertThat(harbourTcp).isPositive().isNotEqualTo(radius.tcpPort(true));
             assertThat(harbourRadsec).isPositive().isNotEqualTo(radius.radsecPort());
+            assertThat(api(radius, "/harbour"))
+                    .as("whom a device's certificate must be signed by, for a console to name")
+                    .contains("\"socket\":\"radsec\",\"transport\":\"tls\",\"port\":" + harbourRadsec)
+                    .contains("\"trustedCas\":[\"CN=radsec Test CA\"]");
 
             // plain TCP from 127.0.0.1: default's entry on default's port, harbour's on harbour's
             assertThat(tcp(radius.tcpPort(true), "nemo", "arctangent", AuthAgentTest.SECRET))
