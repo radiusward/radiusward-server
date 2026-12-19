@@ -123,6 +123,10 @@ final class ConfigRowProperties {
             }
         }
         String address = catchAll.getOrDefault("address", "").trim();
+        if (!r.settings().containsKey("accounting.port")) {
+            throw new ConfigException(key + "address: a catch-all is RADIUS over UDP: needs virtual-server." + r.name()
+                    + ".accounting.port");
+        }
         if (address.isEmpty()) {
             throw new ConfigException(key + "address: required, the source addresses of its NAS devices");
         }

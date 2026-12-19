@@ -137,9 +137,15 @@ Services, the container ports, the network policy and server.exposed.ports are a
 {{- if eq $v.name "default" }}{{ fail "server.virtualServers[].name: default is configured by server.* itself" }}{{ end -}}
 {{- $p := printf "vs%d-" (add1 $i) -}}
 {{- $ports := $v.ports | default dict -}}
-{{- $out = append $out (dict "name" (print $p "acct") "port" (required (printf "server.virtualServers[%d].ports.acct is required" $i) $ports.acct) "protocol" "UDP") -}}
+{{- if $ports.acct -}}
+{{- $out = append $out (dict "name" (print $p "acct") "port" $ports.acct "protocol" "UDP") -}}
 {{- if $.auth.enabled -}}
 {{- $out = append $out (dict "name" (print $p "auth") "port" (required (printf "server.virtualServers[%d].ports.auth is required with server.auth.enabled" $i) $ports.auth) "protocol" "UDP") -}}
+{{- end -}}
+{{- else if $ports.auth -}}
+{{- fail (printf "server.virtualServers[%d].ports.auth: needs ports.acct, RADIUS over UDP has both ports or neither" $i) -}}
+{{- else if not (or $ports.radsec $ports.dtls $ports.tcpAuth $ports.tacacsTls $ports.tacacsPlain) -}}
+{{- fail (printf "server.virtualServers[%d].ports.acct is required, unless it has another transport (radsec, dtls, tcpAuth, tacacsTls or tacacsPlain)" $i) -}}
 {{- end -}}
 {{- with $ports.radsec }}{{ $out = append $out (dict "name" (print $p "radsec") "port" . "protocol" "TCP") }}{{ end -}}
 {{- with $ports.dtls }}{{ $out = append $out (dict "name" (print $p "dtls") "port" . "protocol" "UDP") }}{{ end -}}

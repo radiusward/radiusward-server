@@ -475,7 +475,9 @@ final class VirtualServersApi implements HttpHandler {
                 .field("host", v.host())
                 .array("ports");
         List<ServerPorts.PortReport> reports = server.portReports();
-        port(json, "accounting", server.accountingPort(v.name()), stats.accounting(v.index()));
+        if (v.accountingPort() >= 0) { // none without RADIUS over UDP (ADR 0074, UDP off)
+            port(json, "accounting", server.accountingPort(v.name()), stats.accounting(v.index()));
+        }
         others(json, PortKind.ACCOUNTING, reports, v.index());
         if (v.authPort() >= 0) {
             port(json, "auth", server.authPort(v.name()), stats.access(v.index()));

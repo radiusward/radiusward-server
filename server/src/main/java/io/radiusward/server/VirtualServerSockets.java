@@ -117,7 +117,7 @@ final class VirtualServerSockets {
             Packets packets) {
         VirtualServerSockets s = new VirtualServerSockets(first, handler, socket, port, packets);
         for (VirtualServers.VirtualServer v : servers.all()) {
-            if (v.index() > 0) {
+            if (v.index() > 0 && port.applyAsInt(v) >= 0) { // none: a virtual server without UDP (ADR 0074)
                 s.add(v, port.applyAsInt(v));
             }
         }
