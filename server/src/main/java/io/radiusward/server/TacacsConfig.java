@@ -153,21 +153,26 @@ public record TacacsConfig(
         if (!config.bool("tacacs.enabled", false)) {
             return DISABLED;
         }
-        Map<String, Device> devices = devices(config);
-        if (devices.isEmpty()) {
-            throw new ConfigException("tacacs.enabled: no NAS entry allows it; set nas.<name>.tacacs = true (TLS) or"
-                    + " nas.<name>.tacacs.key (plain TACACS+)");
-        }
-        boolean tls = devices.values().stream().anyMatch(Device::tls); // the certificate: any device over TLS
-        // default's own listeners open only for default's devices (ADR 0074): a virtual server's use its own ports
-        boolean defaultTls =
-                devices.entrySet().stream().anyMatch(e -> e.getValue().tls() && ofDefault(config, e.getKey()));
-        boolean plain =
-                devices.entrySet().stream().anyMatch(e -> e.getValue().key() != null && ofDefault(config, e.getKey()));
-        // default's certificate is needed for default's TLS devices and those of a virtual server without its own
+        Map<String, Device> devices = devices(config); // may be none yet: TransportWarnings says so at start
+        boolean haveDefaults = !config.string("tacacs.tls.ca", "").isBlank();
+        // default's own listeners open for default's devices (ADR 0074; a virtual server's use its own ports), or when
+        // their port is set: then devices added later, by a reload or the configuration database, find it open; over
+        // TLS only with default's certificate configured (a set port without it waits for a TLS device, as before)
+        boolean defaultTls = config.has("tacacs.tls.port") && haveDefaults
+                || devices.entrySet().stream().anyMatch(e -> e.getValue().tls() && ofDefault(config, e.getKey()));
+        boolean plain = config.has("tacacs.plain.port")
+                || devices.entrySet().stream()
+                        .anyMatch(e -> e.getValue().key() != null && ofDefault(config, e.getKey()));
+        // the certificate: for any device over TLS, default's TLS port, or a virtual server's TLS port without its own
+        boolean tls = defaultTls
+                || devices.values().stream().anyMatch(Device::tls)
+                || VirtualServers.names(config).stream()
+                        .anyMatch(v -> config.has("virtual-server." + v + ".tacacs.tls.port")
+                                && !config.has("virtual-server." + v + ".tacacs.tls.certificate"));
+        // default's certificate is needed for default's TLS port and devices, and those of a virtual server without
+        // its own
         boolean needsDefaults =
                 devices.entrySet().stream().anyMatch(e -> e.getValue().tls() && !ownCertificate(config, e.getKey()));
-        boolean haveDefaults = !config.string("tacacs.tls.ca", "").isBlank();
         if (needsDefaults && !haveDefaults) {
             throw new ConfigException("tacacs.tls.ca: required, devices over TLS authenticate with certificates"
                     + " (RFC 9887); a virtual server with a certificate of its own (virtual-server.<name>.tacacs.tls.*)"

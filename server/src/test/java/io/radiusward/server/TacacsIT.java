@@ -404,9 +404,20 @@ class TacacsIT {
 
     @Test
     void onlyTheListenersItsDevicesNeedAreOpened() throws Exception {
-        start(Map.of("nas.local.tacacs", "false"));
-        assertThat(radiusServer.tacacsPort(true)).as("no device over TLS").isEqualTo(-1);
+        start(Map.of("nas.local.tacacs", "false", "tacacs.tls.port", REMOVE));
+        assertThat(radiusServer.tacacsPort(true))
+                .as("no device over TLS, no port set")
+                .isEqualTo(-1);
         assertThat(radiusServer.tacacsPort(false)).isPositive();
         assertThat(radiusServer.metrics()).doesNotContain("transport=\"tls\"");
+    }
+
+    @Test
+    void aSetPortWithItsCertificateIsOpenForDevicesAddedLater() throws Exception {
+        start(Map.of("nas.local.tacacs", "false"));
+        assertThat(radiusServer.tacacsPort(true))
+                .as("no device over TLS yet, but tacacs.tls.port is set and default's certificate configured: a"
+                        + " device a reload or the configuration database adds finds it open")
+                .isPositive();
     }
 }

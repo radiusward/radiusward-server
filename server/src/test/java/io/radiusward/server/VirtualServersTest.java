@@ -467,17 +467,22 @@ class VirtualServersTest {
         assertThat(TacacsConfig.from(onlyHarbour, "0.0.0.0").plainPort())
                 .as("only h's device has a key: default's port 49 is not opened, nor needed")
                 .isEqualTo(-1);
-        refused(
-                config(
-                        "tacacs.enabled", "true",
-                        "tacacs.tls.ca", "/ca.pem",
-                        "virtual-server.h.accounting.port", "21813",
-                        "virtual-server.h.tacacs.tls.port", "3301",
-                        "nas.r.address", "10.0.0.1",
-                        "nas.r.tacacs.key", "k",
-                        "nas.r.virtual-server", "h"),
-                -1,
-                "virtual-server.h.tacacs.tls.port: no NAS entry of h uses TACACS+ over TLS");
+        assertThat(VirtualServers.from(
+                                config(
+                                        "tacacs.enabled", "true",
+                                        "tacacs.tls.ca", "/ca.pem",
+                                        "virtual-server.h.accounting.port", "21813",
+                                        "virtual-server.h.tacacs.tls.port", "3301",
+                                        "nas.r.address", "10.0.0.1",
+                                        "nas.r.tacacs.key", "k",
+                                        "nas.r.virtual-server", "h"),
+                                "0.0.0.0",
+                                1813,
+                                -1)
+                        .named("h")
+                        .tacacsTlsPort())
+                .as("its TLS port before any of its devices uses TLS: they may come with a reload or the database")
+                .isEqualTo(3301);
     }
 
     @Test
