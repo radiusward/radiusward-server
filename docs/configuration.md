@@ -298,7 +298,7 @@ ports, a removed one closes them, a moved port drains (as in [Virtual servers](#
 | `config.sql.user`, `config.sql.password` | — | its credentials; the password as `${env:...}` |
 | `config.sql.poll` | `5s` | how often the rows are read again |
 | `config.sql.start.timeout` | `30s` | how long a start waits for the database before it fails: the file's NAS entries may name its virtual servers |
-| `config.secrets.key-file` | — | the key that seals catch-all secrets in the database: 32 bytes as base64 (`openssl rand -base64 32`) or 64 hex digits, the same file on every RADIUS server and nowhere else; without it a row with a catch-all is refused |
+| `config.secrets.key-file` | — | the key that seals catch-all secrets, NAS entries' secrets and virtual servers' secret settings in the database: 32 bytes as base64 (`openssl rand -base64 32`) or 64 hex digits, the same file on every RADIUS server and nowhere else; without it a row with a catch-all is refused |
 | `config.sql.schema.manage` | `auto` | `auto` creates the schema `radiusward_config` and applies its migrations; `validate` only checks them; `none` leaves them to a DBA (`radiusward admin export-schema --type config`) |
 
 The tables live in their own schema, `radiusward_config`, so the database may be the PostgreSQL sink's without
@@ -328,6 +328,12 @@ UPDATE radiusward_config.virtual_server
   API and kept in `virtual_server_secret` sealed with AES-256-GCM under `config.secrets.key-file`, bound to the
   virtual server's name: the database, its backups and anyone reading them never see it. During a rotation the
   previous one is kept, sealed, with the time it stops being accepted.
+- **Secret settings** (V6e): an `auth.*` or `proxy.*` setting naming a password, a secret or a token (an identity
+  store's `password` or `bind.password`, a verifier's `machine.password`, an HTTP store's `token`, a home server's
+  `secret`), and `auth.cui.key` and `auth.eap.sim.pseudonym.keys`, are sent in the write's `secrets`, not its
+  `settings`: kept in `virtual_server_setting_secret`, sealed under `config.secrets.key-file` and bound to the virtual
+  server and the key, opened only into the RADIUS servers' configuration. In `settings` such a value is refused,
+  unless it only names where it comes from (`${env:…}`). A TLS `.key` is a file's path and stays a setting.
 - **An unreachable database** keeps every virtual server as it is and is reported (`configDatabase.error`); a start
   waits `config.sql.start.timeout` for it, then fails.
 - **Reload** (SIGHUP, `POST /reload`) reads the file again with the rows in use. Rows a reload refused stay
@@ -350,9 +356,9 @@ changed, never a value or a secret.
 
 | Request | Answer |
 |---|---|
-| `POST /virtual-servers` with `{"name": "harbour-guests", "settings": {"accounting.port": 21813, "auth.port": 21812, "catch-all.address": "81.2.69.160/29"}}` | `201` with its `version` and, for a catch-all, the generated `secret`, shown this once |
-| `GET /virtual-servers/{name}` | its ports, `version` (also as `ETag`), `settings`, `catchAll` and `servers`: every RADIUS server's ports from `server_port_state`, `stale` when that server has not reported for three checks |
-| `PUT /virtual-servers/{name}` with `If-Match: <version>` and `{"settings": {...}}` | `200` with the new `version`; `412` when someone changed it since, `428` without `If-Match`; a catch-all added gets a secret, one taken away loses it |
+| `POST /virtual-servers` with `{"name": "harbour-guests", "settings": {"accounting.port": 21813, "auth.port": 21812, "catch-all.address": "81.2.69.160/29"}}` and optional `"secrets": {"auth.store.db.password": "…"}` | `201` with its `version` and, for a catch-all, the generated `secret`, shown this once |
+| `GET /virtual-servers/{name}` | its ports, `version` (also as `ETag`), `settings`, `secrets` (the secret settings it has, by name only), `catchAll` and `servers`: every RADIUS server's ports from `server_port_state`, `stale` when that server has not reported for three checks |
+| `PUT /virtual-servers/{name}` with `If-Match: <version>` and `{"settings": {...}, "secrets": {...}}` | `200` with the new `version`; `412` when someone changed it since, `428` without `If-Match`; a catch-all added gets a secret, one taken away loses it; `secrets` sets those it names, `null` removes one, the others are kept |
 | `DELETE /virtual-servers/{name}` with `If-Match: <version>` | `204`; its secret goes with it; `412` when someone changed it since, `428` without `If-Match` |
 | `POST /virtual-servers/{name}/secret/rotate` with `{"overlap": "24h"}` | a new `secret`, shown once; the previous one is accepted until `previousUntil` (at most 30 days) |
 | `POST /virtual-servers/{name}/secret/end-overlap` | only the new secret from now on |

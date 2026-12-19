@@ -334,6 +334,62 @@ class ConfigDatabaseIT {
                     assertThat(decide(harbour, first)).as("no more").isEqualTo(-1);
                     assertThat(decide(harbour, second)).isEqualTo(RadiusCode.ACCESS_ACCEPT);
 
+                    // V6e: a secret setting goes in secrets, sealed in its own table, listed by name only
+                    var plain = send(
+                            client,
+                            "POST",
+                            base,
+                            "{\"name\": \"pier\", \"settings\": {\"accounting.port\": 0, \"auth.port\": 0,"
+                                    + " \"auth.store.db.password\": \"hunter2\"}}",
+                            null);
+                    assertThat(plain.statusCode()).isEqualTo(422);
+                    assertThat(plain.body()).contains("{\"field\":\"auth.store.db.password\"");
+                    var pier = send(
+                            client,
+                            "POST",
+                            base,
+                            "{\"name\": \"pier\", \"settings\": {\"accounting.port\": 0, \"auth.port\": 0,"
+                                    + " \"auth.store.db.url\": \"jdbc:postgresql://db/radius\"},"
+                                    + " \"secrets\": {\"auth.store.db.password\": \"hunter2\"}}",
+                            null);
+                    assertThat(pier.statusCode()).as(pier.body()).isEqualTo(201);
+                    var pierRead = get(client, base + "/pier");
+                    assertThat(pierRead.body())
+                            .contains("\"secrets\":[\"auth.store.db.password\"]")
+                            .doesNotContain("hunter2");
+                    try (Connection c = connect();
+                            PreparedStatement st = c.prepareStatement("SELECT key, secret FROM"
+                                    + " radiusward_config.virtual_server_setting_secret WHERE name = 'pier'");
+                            java.sql.ResultSet rs = st.executeQuery()) {
+                        assertThat(rs.next()).isTrue();
+                        assertThat(rs.getString(1)).isEqualTo("auth.store.db.password");
+                        assertThat(new String(rs.getBytes(2), StandardCharsets.ISO_8859_1))
+                                .as("sealed in the database")
+                                .doesNotContain("hunter2");
+                    }
+                    String pierVersion =
+                            pierRead.headers().firstValue("ETag").orElseThrow().replace("\"", "");
+                    var removed = send(
+                            client,
+                            "PUT",
+                            base + "/pier",
+                            "{\"settings\": {\"accounting.port\": 0, \"auth.port\": 0}, \"secrets\":"
+                                    + " {\"auth.store.db.password\": null}}",
+                            pierVersion);
+                    assertThat(removed.statusCode()).as(removed.body()).isEqualTo(200);
+                    assertThat(get(client, base + "/pier").body()).contains("\"secrets\":[]");
+                    assertThat(send(
+                                            client,
+                                            "DELETE",
+                                            base + "/pier",
+                                            null,
+                                            removed.headers()
+                                                    .firstValue("ETag")
+                                                    .orElseThrow()
+                                                    .replace("\"", ""))
+                                    .statusCode())
+                            .isEqualTo(204);
+
                     var impact = get(client, base + "/harbour/impact");
                     assertThat(impact.body())
                             .contains("\"nasEntries\":[\"harbour-catch-all\"]")
@@ -454,7 +510,7 @@ class ConfigDatabaseIT {
         ConfigJdbc two = store();
         try {
             byte[] original = {1, 1, 1};
-            one.create("harbour", Map.of("accounting.port", "0"), "test", original);
+            one.create("harbour", Map.of("accounting.port", "0"), "test", original, Map.of());
             java.time.Instant now = java.time.Instant.now();
             java.time.Instant until = now.plusSeconds(3600);
 

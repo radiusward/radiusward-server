@@ -252,6 +252,17 @@ to `default`'s handler, and its own is retired like a removed virtual server's: 
 are decided with it, then it closes after the grace. A login in the middle of an EAP conversation at that moment
 starts again, as after a restart. Proxy settings of its own for a new virtual server stay restart-only.
 
+### Secret settings sealed (2026-12-19, V6e)
+
+A virtual server with authentication of its own often needs a password: an SQL store's, an LDAP bind, an HTTP
+store's token. Written through the API it sat in clear in the row's settings, and the API hid it on reading, so a
+console could not save the row again without losing it. Such settings (`auth.*` and `proxy.*` keys naming a
+password, a secret or a token, and `auth.cui.key`, `auth.eap.sim.pseudonym.keys`) now go in the write's `secrets`,
+kept in `virtual_server_setting_secret` sealed under `config.secrets.key-file` and bound to the virtual server and
+the key, as NAS entries' secrets are (ADR 0075). The API lists them by name only; a write keeps those it does not
+name. One in clear in `settings` is refused unless it is a reference (`${env:…}`); a row written before keeps
+working as it is. A TLS `.key` is a file's path, no secret, and the API shows it.
+
 ## Consequences
 - Each virtual server needs its ports opened: a firewall rule and, on Kubernetes, the Service's ports (the chart's
   values list them). More sockets per server; a few per virtual server.

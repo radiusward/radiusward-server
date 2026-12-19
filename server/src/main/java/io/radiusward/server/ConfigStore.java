@@ -12,14 +12,27 @@ import java.util.Map;
 
 /** What the API writes (V6c) and the port state (V6d): the database's tables, or a test's maps. */
 interface ConfigStore extends ConfigSource {
-    /** A new row with its version; {@code -1} when the name is taken. */
-    long create(String name, Map<String, String> settings, String by, byte[] sealed) throws SQLException;
+    /**
+     * A new row with its version; {@code -1} when the name is taken. {@code secrets}: its secret settings, sealed
+     * (V6e).
+     */
+    long create(String name, Map<String, String> settings, String by, byte[] sealed, Map<String, byte[]> secrets)
+            throws SQLException;
 
     /**
      * ConfigRow {@code name} replaced if its version is {@code expected}: the new version, {@code -1} when another one
-     * changed it since, {@code -2} when it is gone. {@code sealed}: a new secret; {@code dropSecret}: none any more.
+     * changed it since, {@code -2} when it is gone. {@code sealed}: a new secret; {@code dropSecret}: none any more;
+     * {@code put} and {@code drop}: its secret settings set, sealed, and removed (V6e).
      */
-    long replace(String name, Map<String, String> settings, long expected, String by, byte[] sealed, boolean dropSecret)
+    long replace(
+            String name,
+            Map<String, String> settings,
+            long expected,
+            String by,
+            byte[] sealed,
+            boolean dropSecret,
+            Map<String, byte[]> put,
+            java.util.Set<String> drop)
             throws SQLException;
 
     /**

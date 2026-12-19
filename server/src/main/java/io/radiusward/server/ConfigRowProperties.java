@@ -40,6 +40,29 @@ final class ConfigRowProperties {
         return NAS_SECRETS.contains(key) || key.startsWith("secret.");
     }
 
+    /**
+     * Whether a virtual server's setting is a secret, sealed apart and never returned (V6e): an {@code auth.*} or
+     * {@code proxy.*} key naming a password, a secret or a token ({@code auth.store.ldap.bind.password}, {@code
+     * auth.store.portal.token}, {@code proxy.home.a.secret}), and the keys {@code auth.cui.key} and {@code
+     * auth.eap.sim.pseudonym.keys}. A {@code .key} of TLS is the path of a file, not a secret.
+     */
+    static boolean virtualServerSecret(String key) {
+        if (!key.startsWith("auth.") && !key.startsWith("proxy.")) {
+            return false;
+        }
+        String last = key.substring(key.lastIndexOf('.') + 1).toLowerCase(java.util.Locale.ROOT);
+        return last.contains("password")
+                || last.contains("secret")
+                || last.equals("token")
+                || key.equals("auth.cui.key")
+                || key.equals("auth.eap.sim.pseudonym.keys");
+    }
+
+    /** What a virtual server's secret setting {@code key} is sealed to: its virtual server and key. */
+    static String virtualServerBinding(String name, String key) {
+        return "virtual-server/" + name + "/" + key;
+    }
+
     private final SecretSeal seal; // null without config.secrets.key-file: no catch-alls
 
     ConfigRowProperties(SecretSeal seal) {
@@ -112,6 +135,24 @@ final class ConfigRowProperties {
         if (r.settings().containsKey("api.token")) { // tokens apply at a restart: they live in the file
             throw new ConfigException("virtual-server." + r.name() + ".api.token: set in the configuration file;"
                     + " a token in the database would only take effect at the next restart");
+        }
+        for (Map.Entry<String, String> e : new TreeMap<>(r.secrets()).entrySet()) { // V6e: opened from their seals
+            String key = "virtual-server." + r.name() + "." + e.getKey();
+            if (!virtualServerSecret(e.getKey())) {
+                throw new ConfigException(key + ": not a secret setting; secrets are auth.* and proxy.*"
+                        + " passwords, secrets and tokens");
+            }
+            if (r.settings().containsKey(e.getKey())) {
+                throw new ConfigException(key + ": both a setting and a sealed secret; keep the secret only");
+            }
+            if (seal == null) {
+                throw new ConfigException(key + ": needs config.secrets.key-file, which seals it");
+            }
+            out.put(
+                    key,
+                    seal.open(
+                            virtualServerBinding(r.name(), e.getKey()),
+                            java.util.Base64.getDecoder().decode(e.getValue())));
         }
         if (catchAll.isEmpty()) {
             return out;
