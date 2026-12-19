@@ -174,6 +174,23 @@ public final class VirtualServers {
     /** {@code server.exposed.ports} as {@code port/udp} and {@code port/tcp} (V5e); {@code null} when not set. */
     private java.util.Set<String> exposed;
 
+    /**
+     * What a virtual server's ports may use, as the servers run: authentication ({@code server.auth.enabled}), RadSec
+     * ({@code radsec.enabled}), DTLS ({@code radsec.dtls.enabled}), plain TCP ({@code radius.tcp.enabled}) and
+     * TACACS+ ({@code tacacs.enabled}). Each changes with a restart only, so a port of one that is off is refused until
+     * then; a client asks first instead of finding out from a refusal.
+     */
+    record Transports(boolean auth, boolean radsec, boolean dtls, boolean tcp, boolean tacacs) {
+        static final Transports NONE = new Transports(false, false, false, false, false);
+    }
+
+    private Transports transports = Transports.NONE;
+
+    /** What a virtual server's ports may use on this server. */
+    Transports transports() {
+        return transports;
+    }
+
     private VirtualServers(List<VirtualServer> all) {
         this(all, java.util.Map.of());
     }
@@ -351,6 +368,8 @@ public final class VirtualServers {
                 indexes.values().stream().mapToInt(Integer::intValue).max().orElse(0) + 1);
         VirtualServers servers = new VirtualServers(list, tokens, capacity);
         servers.exposed = exposedPorts(config);
+        servers.transports =
+                new Transports(authPort >= 0, radsec, config.bool("radsec.dtls.enabled", false), tcp, tacacs);
         return servers;
     }
 

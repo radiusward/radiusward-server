@@ -142,7 +142,8 @@ class VirtualServersIT {
                 HttpResponse<String> list = get(client, base, TOKEN);
                 assertThat(list.statusCode()).isEqualTo(200);
                 assertThat(list.body())
-                        .startsWith("{\"virtualServers\":[{\"name\":\"default\"")
+                        .startsWith("{\"transports\":{\"auth\":true,\"radsec\":false,\"dtls\":false,\"tcp\":false,"
+                                + "\"tacacs\":false},\"virtualServers\":[{\"name\":\"default\"")
                         .contains("{\"name\":\"harbour\",\"source\":\"file\"")
                         .contains("{\"socket\":\"auth\",\"transport\":\"udp\",\"port\":" + harbourPort
                                 + ",\"state\":\"listening\",\"requests\":2}")
@@ -203,7 +204,7 @@ class VirtualServersIT {
                 String base = "http://127.0.0.1:" + http.getAddress().getPort() + "/virtual-servers";
                 HttpResponse<String> own = get(client, base, "a-harbour-token-of-16");
                 assertThat(own.body())
-                        .startsWith("{\"virtualServers\":[{\"name\":\"harbour\"")
+                        .contains("\"virtualServers\":[{\"name\":\"harbour\"")
                         .doesNotContain("marina");
                 assertThat(get(client, base + "/marina", "a-harbour-token-of-16")
                                 .statusCode())

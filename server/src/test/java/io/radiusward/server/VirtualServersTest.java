@@ -32,6 +32,23 @@ class VirtualServersTest {
     }
 
     @Test
+    void theTransportsAVirtualServersPortsMayUseAreTheServersOwn() {
+        assertThat(VirtualServers.from(config(), "0.0.0.0", 1813, -1).transports())
+                .isEqualTo(new VirtualServers.Transports(false, false, false, false, false));
+        assertThat(VirtualServers.from(
+                                config(
+                                        "radsec.enabled", "true",
+                                        "radsec.dtls.enabled", "true",
+                                        "radius.tcp.enabled", "true",
+                                        "tacacs.enabled", "true"),
+                                "0.0.0.0",
+                                1813,
+                                1812)
+                        .transports())
+                .isEqualTo(new VirtualServers.Transports(true, true, true, true, true));
+    }
+
+    @Test
     void defaultFirstThenTheOthersInNameOrderOnTheirOwnPorts() {
         VirtualServers v = VirtualServers.from(
                 config(
