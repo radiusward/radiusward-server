@@ -87,10 +87,15 @@ final class ConfigWrites {
         throw new Refused(409, "this configuration database is read-only");
     }
 
-    /** The row of {@code name} as the database has it now, or {@code null}. */
+    /** The virtual server row of {@code name} as the database has it now, or {@code null}. */
     private ConfigRow fresh(String name) throws SQLException {
+        return fresh(ConfigRow.Kind.VIRTUAL_SERVER, name);
+    }
+
+    /** The row of {@code kind} and {@code name} as the database has it now, or {@code null}. */
+    private ConfigRow fresh(ConfigRow.Kind kind, String name) throws SQLException {
         for (ConfigRow r : db.source().read()) {
-            if (!r.isNas() && r.name().equals(name)) {
+            if (r.kind() == kind && r.name().equals(name)) {
                 return r;
             }
         }
@@ -382,11 +387,13 @@ final class ConfigWrites {
 
     /** {@code w}, saying why this server refused to apply it if it did: stored, but not in use. */
     private Written applied(String name, Written w) {
-        if (!db.applying()) {
-            return w;
-        }
-        String why = db.refusedHere(name);
+        String why = refusedHere(name);
         return why == null ? w : w.refused(why);
+    }
+
+    /** Why this server does not run the row of {@code key} it applied just now; {@code null}: it does, or it only stores. */
+    private String refusedHere(String key) {
+        return db.applying() ? db.refusedHere(key) : null;
     }
 
     // ---- NAS entries (ADR 0075) ----------------------------------------------------------------------------------
@@ -401,16 +408,6 @@ final class ConfigWrites {
         public String toString() {
             return "NasWritten[version " + version + ", generated " + generated.keySet() + "]"; // never a value
         }
-    }
-
-    /** The NAS row of {@code name} as the database has it now, or {@code null}. */
-    private ConfigRow freshNas(String name) throws SQLException {
-        for (ConfigRow r : db.source().read()) {
-            if (r.isNas() && r.name().equals(name)) {
-                return r;
-            }
-        }
-        return null;
     }
 
     /**
@@ -483,7 +480,7 @@ final class ConfigWrites {
             ConfigStore store = store();
             ConfigRow current;
             try {
-                current = freshNas(name);
+                current = fresh(ConfigRow.Kind.NAS, name);
             } catch (SQLException e) {
                 throw unavailable("read", e);
             }
@@ -664,10 +661,7 @@ final class ConfigWrites {
 
     /** {@code w}, saying why this server refused to apply it if it did: stored, but not in use. */
     private NasWritten appliedNas(String name, NasWritten w) {
-        if (!db.applying()) {
-            return w;
-        }
-        String why = db.refusedHere(ConfigRow.NAS_KEY + name);
+        String why = refusedHere(ConfigRow.NAS_KEY + name);
         return why == null ? w : w.refused(why);
     }
 }

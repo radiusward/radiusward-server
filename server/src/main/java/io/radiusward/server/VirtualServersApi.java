@@ -19,9 +19,6 @@ import java.util.List;
  */
 final class VirtualServersApi implements HttpHandler {
 
-    private static final org.apache.logging.log4j.Logger LOG =
-            org.apache.logging.log4j.LogManager.getLogger(VirtualServersApi.class);
-
     private static final String PATH = "/virtual-servers";
 
     private final ApiTokens tokens;
@@ -44,38 +41,12 @@ final class VirtualServersApi implements HttpHandler {
         this.server = server;
     }
 
-    /**
-     * The management server answers on one thread; this API may wait on the configuration database, so it answers on
-     * its own, and /health and /ready never wait behind it.
-     */
-    private static final java.util.concurrent.ExecutorService OWN =
-            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-                Thread t = new Thread(r, "virtual-servers-api");
-                t.setDaemon(true);
-                return t;
-            });
+    /** On its own thread: it may wait on the configuration database ({@link JsonApi#onOwnThread}). */
+    private final com.sun.net.httpserver.HttpHandler own = JsonApi.onOwnThread("virtual-servers-api", this::answer);
 
     @Override
-    public void handle(HttpExchange exchange) {
-        OWN.execute(() -> {
-            try {
-                answer(exchange);
-            } catch (IOException e) {
-                exchange.close(); // the client went away, or the connection ends for it: nothing half-written stays
-            } catch (RuntimeException e) {
-                // a fault of ours: said in the log, and to the client if nothing was sent yet
-                LOG.error(
-                        "{} {} failed",
-                        exchange.getRequestMethod(),
-                        exchange.getRequestURI().getPath(),
-                        e);
-                try {
-                    HttpJson.error(exchange, 500, "the request failed; the RADIUS server's log has why");
-                } catch (IOException | RuntimeException alreadyAnswering) {
-                    exchange.close();
-                }
-            }
-        });
+    public void handle(HttpExchange exchange) throws IOException {
+        own.handle(exchange);
     }
 
     private void answer(HttpExchange exchange) throws IOException {

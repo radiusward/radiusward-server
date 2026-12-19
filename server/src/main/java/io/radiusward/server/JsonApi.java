@@ -8,10 +8,58 @@ import com.sun.net.httpserver.HttpExchange;
 import io.radiusward.common.management.JsonWriter;
 import java.io.IOException;
 
-/** What the configuration APIs share ({@code /virtual-servers}, {@code /nas-clients}): their bodies and refusals. */
+/**
+ * What the configuration APIs share ({@code /virtual-servers}, {@code /nas-clients}): answering on a thread of their
+ * own, their bodies and refusals.
+ */
 final class JsonApi {
 
     private JsonApi() {}
+
+    private static final org.apache.logging.log4j.Logger LOG =
+            org.apache.logging.log4j.LogManager.getLogger(JsonApi.class);
+
+    /** One thread per API for the process, however many handlers are made (tests make many). */
+    private static final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ExecutorService> THREADS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** One request's answer, which may fail on the connection. */
+    interface Answer {
+        void answer(HttpExchange exchange) throws IOException;
+    }
+
+    /**
+     * A handler that answers on its own thread, {@code thread}: the management server answers on one thread, these
+     * APIs may wait on the configuration database, and /health and /ready never wait behind them. A fault of ours is
+     * logged and answered 500 if nothing was sent yet; a client gone away just closes the exchange.
+     */
+    static com.sun.net.httpserver.HttpHandler onOwnThread(String thread, Answer answer) {
+        java.util.concurrent.ExecutorService own = THREADS.computeIfAbsent(
+                thread,
+                name -> java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                    Thread t = new Thread(r, name);
+                    t.setDaemon(true);
+                    return t;
+                }));
+        return exchange -> own.execute(() -> {
+            try {
+                answer.answer(exchange);
+            } catch (IOException e) {
+                exchange.close(); // the client went away, or the connection ends for it: nothing half-written stays
+            } catch (RuntimeException e) {
+                LOG.error(
+                        "{} {} failed",
+                        exchange.getRequestMethod(),
+                        exchange.getRequestURI().getPath(),
+                        e);
+                try {
+                    HttpJson.error(exchange, 500, "the request failed; the RADIUS server's log has why");
+                } catch (IOException | RuntimeException alreadyAnswering) {
+                    exchange.close();
+                }
+            }
+        });
+    }
 
     static void refused(HttpExchange exchange, ConfigWrites.Refused e) throws IOException {
         if (e.status != 422) {

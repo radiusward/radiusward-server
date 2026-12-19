@@ -92,44 +92,18 @@ final class ConfigJdbc implements ConfigStore {
 
     @Override
     public synchronized List<ConfigRow> read() throws SQLException {
-        try (PreparedStatement st = connection().prepareStatement(SELECT);
-                ResultSet rs = st.executeQuery()) {
-            List<ConfigRow> rows = new ArrayList<>();
-            ConfigRow at = null;
-            Map<String, String> settings = new TreeMap<>();
-            String problem = null;
-            while (rs.next()) {
-                if (at == null || !rs.getString(1).equals(at.name())) {
-                    if (at != null) {
-                        rows.add(withSettings(at, settings, problem));
-                    }
-                    java.sql.Timestamp until = rs.getTimestamp(8);
-                    at = new ConfigRow(
-                            rs.getString(1),
-                            Map.of(),
-                            rs.getLong(2),
-                            null,
-                            base64(rs.getBytes(6)),
-                            base64(rs.getBytes(7)),
-                            until == null ? null : until.toInstant());
-                    settings = new TreeMap<>();
-                    problem = null;
-                }
-                String key = rs.getString(3);
-                if (key == null) {
-                    continue; // no settings
-                }
-                String type = rs.getString(5);
-                if (type.equals("object") || type.equals("array") || type.equals("null")) {
-                    problem = "virtual-server." + at.name() + "." + key + ": a string, number or boolean"
-                            + " expected, got " + type;
-                } else {
-                    settings.put(key, rs.getString(4));
-                }
-            }
-            if (at != null) {
-                rows.add(withSettings(at, settings, problem));
-            }
+        try {
+            List<ConfigRow> rows = rows(SELECT, "virtual-server.", rs -> {
+                java.sql.Timestamp until = rs.getTimestamp(8);
+                return new ConfigRow(
+                        rs.getString(1),
+                        Map.of(),
+                        rs.getLong(2),
+                        null,
+                        base64(rs.getBytes(6)),
+                        base64(rs.getBytes(7)),
+                        until == null ? null : until.toInstant());
+            });
             rows.addAll(nasRows());
             return rows;
         } catch (SQLException e) {
@@ -148,20 +122,35 @@ final class ConfigJdbc implements ConfigStore {
                         .put(rs.getString(2), base64(rs.getBytes(3)));
             }
         }
-        List<ConfigRow> rows = new ArrayList<>();
-        try (PreparedStatement st = connection().prepareStatement(SELECT_NAS);
+        return rows(
+                SELECT_NAS,
+                "nas.",
+                rs -> ConfigRow.nas(rs.getString(1), Map.of(), rs.getLong(2), null, secrets.get(rs.getString(1))));
+    }
+
+    /** What a row is made of before its settings: read from its first line of {@code SELECT}. */
+    private interface RowStart {
+        ConfigRow of(ResultSet first) throws SQLException;
+    }
+
+    /**
+     * The rows of {@code select}, one line per setting (name, version, key, value, JSON type, then what {@code start}
+     * reads), in name order: each row is {@code start}'s with the settings of its lines. A nested value makes the row's
+     * problem, named {@code prefix + name + "." + key}.
+     */
+    private List<ConfigRow> rows(String select, String prefix, RowStart start) throws SQLException {
+        try (PreparedStatement st = connection().prepareStatement(select);
                 ResultSet rs = st.executeQuery()) {
-            String name = null;
-            long version = 0;
+            List<ConfigRow> rows = new ArrayList<>();
+            ConfigRow at = null;
             Map<String, String> settings = new TreeMap<>();
             String problem = null;
             while (rs.next()) {
-                if (name == null || !rs.getString(1).equals(name)) {
-                    if (name != null) {
-                        rows.add(ConfigRow.nas(name, settings, version, problem, secrets.get(name)));
+                if (at == null || !rs.getString(1).equals(at.name())) {
+                    if (at != null) {
+                        rows.add(withSettings(at, settings, problem));
                     }
-                    name = rs.getString(1);
-                    version = rs.getLong(2);
+                    at = start.of(rs);
                     settings = new TreeMap<>();
                     problem = null;
                 }
@@ -171,20 +160,29 @@ final class ConfigJdbc implements ConfigStore {
                 }
                 String type = rs.getString(5);
                 if (type.equals("object") || type.equals("array") || type.equals("null")) {
-                    problem = "nas." + name + "." + key + ": a string, number or boolean expected, got " + type;
+                    problem = prefix + at.name() + "." + key + ": a string, number or boolean expected, got " + type;
                 } else {
                     settings.put(key, rs.getString(4));
                 }
             }
-            if (name != null) {
-                rows.add(ConfigRow.nas(name, settings, version, problem, secrets.get(name)));
+            if (at != null) {
+                rows.add(withSettings(at, settings, problem));
             }
+            return rows;
         }
-        return rows;
     }
 
     private static ConfigRow withSettings(ConfigRow r, Map<String, String> settings, String problem) {
-        return new ConfigRow(r.name(), settings, r.version(), problem, r.secret(), r.previous(), r.previousUntil());
+        return new ConfigRow(
+                r.name(),
+                settings,
+                r.version(),
+                problem,
+                r.secret(),
+                r.previous(),
+                r.previousUntil(),
+                r.kind(),
+                r.secrets());
     }
 
     /** Settings as the JSON object the column holds: every value a string, as the file has them. */
@@ -279,13 +277,7 @@ final class ConfigJdbc implements ConfigStore {
                 st.setLong(4, expected);
                 try (ResultSet rs = st.executeQuery()) {
                     if (!rs.next()) {
-                        try (PreparedStatement exists =
-                                c.prepareStatement("SELECT 1 FROM virtual_server WHERE name = ?")) {
-                            exists.setString(1, name);
-                            try (ResultSet e = exists.executeQuery()) {
-                                return e.next() ? -1L : -2L;
-                            }
-                        }
+                        return exists(c, "virtual_server", name) ? -1L : -2L;
                     }
                     long version = rs.getLong(1);
                     if (sealed != null) {
@@ -314,12 +306,7 @@ final class ConfigJdbc implements ConfigStore {
                     return 0L;
                 }
             }
-            try (PreparedStatement exists = c.prepareStatement("SELECT 1 FROM virtual_server WHERE name = ?")) {
-                exists.setString(1, name);
-                try (ResultSet e = exists.executeQuery()) {
-                    return e.next() ? -1L : -2L;
-                }
-            }
+            return exists(c, "virtual_server", name) ? -1L : -2L;
         });
     }
 
@@ -337,12 +324,7 @@ final class ConfigJdbc implements ConfigStore {
                     return Rotation.ROTATED;
                 }
             }
-            try (PreparedStatement st = c.prepareStatement("SELECT 1 FROM virtual_server_secret WHERE name = ?")) {
-                st.setString(1, name);
-                try (ResultSet r = st.executeQuery()) {
-                    return r.next() ? Rotation.OVERLAP : Rotation.NO_SECRET;
-                }
-            }
+            return exists(c, "virtual_server_secret", name) ? Rotation.OVERLAP : Rotation.NO_SECRET;
         });
     }
 
@@ -410,7 +392,7 @@ final class ConfigJdbc implements ConfigStore {
                 st.setLong(4, expected);
                 try (ResultSet rs = st.executeQuery()) {
                     if (!rs.next()) {
-                        return existsNas(c, name) ? -1L : -2L;
+                        return exists(c, "nas_client", name) ? -1L : -2L;
                     }
                     long version = rs.getLong(1);
                     putNasSecrets(c, name, put);
@@ -429,8 +411,9 @@ final class ConfigJdbc implements ConfigStore {
         });
     }
 
-    private static boolean existsNas(Connection c, String name) throws SQLException {
-        try (PreparedStatement exists = c.prepareStatement("SELECT 1 FROM nas_client WHERE name = ?")) {
+    /** Whether {@code table} (one of this class's, never a caller's text) has row {@code name}. */
+    private static boolean exists(Connection c, String table, String name) throws SQLException {
+        try (PreparedStatement exists = c.prepareStatement("SELECT 1 FROM " + table + " WHERE name = ?")) {
             exists.setString(1, name);
             try (ResultSet e = exists.executeQuery()) {
                 return e.next();
@@ -448,7 +431,7 @@ final class ConfigJdbc implements ConfigStore {
                     return 0L; // its secrets go with it (ON DELETE CASCADE)
                 }
             }
-            return existsNas(c, name) ? -1L : -2L;
+            return exists(c, "nas_client", name) ? -1L : -2L;
         });
     }
 

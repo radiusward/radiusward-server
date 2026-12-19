@@ -26,9 +26,6 @@ import java.util.regex.Pattern;
  */
 final class NasClientsApi implements HttpHandler {
 
-    private static final org.apache.logging.log4j.Logger LOG =
-            org.apache.logging.log4j.LogManager.getLogger(NasClientsApi.class);
-
     private static final String PATH = "/nas-clients";
     private static final Pattern ONE = Pattern.compile(PATH + "/([A-Za-z0-9][A-Za-z0-9_-]{0,62})");
 
@@ -40,34 +37,12 @@ final class NasClientsApi implements HttpHandler {
         this.server = server;
     }
 
-    /** As the virtual servers' API: it may wait on the database, so /health and /ready never wait behind it. */
-    private static final java.util.concurrent.ExecutorService OWN =
-            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-                Thread t = new Thread(r, "nas-clients-api");
-                t.setDaemon(true);
-                return t;
-            });
+    /** On its own thread: it may wait on the configuration database ({@link JsonApi#onOwnThread}). */
+    private final com.sun.net.httpserver.HttpHandler own = JsonApi.onOwnThread("nas-clients-api", this::answer);
 
     @Override
-    public void handle(HttpExchange exchange) {
-        OWN.execute(() -> {
-            try {
-                answer(exchange);
-            } catch (IOException e) {
-                exchange.close();
-            } catch (RuntimeException e) {
-                LOG.error(
-                        "{} {} failed",
-                        exchange.getRequestMethod(),
-                        exchange.getRequestURI().getPath(),
-                        e);
-                try {
-                    HttpJson.error(exchange, 500, "the request failed; the RADIUS server's log has why");
-                } catch (IOException | RuntimeException alreadyAnswering) {
-                    exchange.close();
-                }
-            }
-        });
+    public void handle(HttpExchange exchange) throws IOException {
+        own.handle(exchange);
     }
 
     /** One NAS entry as the API shows it. */
