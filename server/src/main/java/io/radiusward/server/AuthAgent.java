@@ -365,6 +365,9 @@ final class AuthAgent implements Agent, Proxy.Replies {
         int virtualServer =
                 radsecNas != null ? registry.virtualServerOf(radsecNas) : sockets.virtualServer(route); // V5b
         NasClient nas = radsecNas != null ? radsecNas : registry.lookup(virtualServer, from.getAddress());
+        if (radsecNas == null && nas != null && !nas.udp()) {
+            nas = null; // nas.<name>.udp = false: over UDP it is as an unknown address
+        }
         if (virtualServerStats != null) {
             virtualServerStats.access(virtualServer, nas == null);
         }

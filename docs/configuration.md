@@ -824,6 +824,7 @@ client setting except those the sink manages, e.g. `kafka.security.protocol`, `k
 | `nas.<name>.idle.timeout` | cluster's `service.idle.timeout` | close a session of this NAS without an event for this long (lost Stop): about 3 × the NAS's interim interval, e.g. `15m` for 5-minute interims. Whole minutes, 1m–65535m; the latest event of a session sets it |
 | `nas.<name>.identity` | `source-ip` | devices behind this entry (NAT, cloud Wi-Fi): `nas-identifier`, `called-station-id`, `nas-ip-address`, or a list (first present wins); required for `0.0.0.0/0`. Must be identical on every RADIUS server |
 | `nas.<name>.secret.previous` / `nas.<name>.secret.previous.until` | — | the secret before a [rotation](#rotating-a-shared-secret) and the time until which it is still accepted (ISO-8601, `2026-12-16T10:40:00Z`); both or neither |
+| `nas.<name>.udp` | `true` | `false`: not reached over RADIUS over UDP — a request from its address on a UDP port is as one from an unknown address (silence) — but over its other transports (`tcp`, `radsec`, `dtls`, `tacacs`, `tacacs.key`), one of which it then needs; its `secret` is then needed only for plain TCP |
 | `nas.<name>.virtual-server` | `default` | the [virtual server](#virtual-servers-server) the entry belongs to: it is found only among that virtual server's entries, on its ports and RadSec, TCP, DTLS and TACACS+ listeners |
 
 ### Rotating a shared secret
