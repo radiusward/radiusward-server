@@ -782,4 +782,20 @@ class ConfigDatabaseWritesTest {
                                 FILE))
                 .hasMessageContaining("not a secret setting");
     }
+
+    @Test
+    void aStoreCheckUsesThePasswordSealedForThatStoreOnly() throws Exception {
+        try (ConfigDatabase db = started(seal)) {
+            db.writes()
+                    .create(
+                            "harbour",
+                            Map.of("accounting.port", "21813"),
+                            Map.of("auth.store.db.password", "hunter2", "auth.store.other.password", "not-this"),
+                            "t");
+            assertThat(VirtualServersApi.sealedSecrets(db, "harbour", "db"))
+                    .containsExactly(Map.entry("password", "hunter2"));
+            assertThat(VirtualServersApi.sealedSecrets(db, "harbour", "none")).isEmpty();
+            assertThat(VirtualServersApi.sealedSecrets(db, "nope", "db")).isEmpty();
+        }
+    }
 }

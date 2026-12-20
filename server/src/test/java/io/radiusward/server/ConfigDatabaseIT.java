@@ -372,6 +372,30 @@ class ConfigDatabaseIT {
                                     .statusCode())
                             .isEqualTo(204);
 
+                    // V6f: a store checked with the settings as typed, before they are saved; nothing stored
+                    var reached = send(
+                            client,
+                            "POST",
+                            base + "/harbour/store-check",
+                            "{\"store\": \"guests\", \"settings\": {\"type\": \"file\", \"path\": \"" + users + "\"}}",
+                            null);
+                    assertThat(reached.statusCode()).as(reached.body()).isEqualTo(200);
+                    assertThat(reached.body()).startsWith("{\"store\":\"guests\",\"ok\":true,\"millis\":");
+                    var unreadable = send(
+                            client,
+                            "POST",
+                            base + "/harbour/store-check",
+                            "{\"store\": \"guests\", \"settings\": {\"type\": \"file\", \"path\": \""
+                                    + dir.resolve("no-such-file") + "\"}}",
+                            null);
+                    assertThat(unreadable.body()).contains("\"ok\":false,\"message\":\"path: ");
+                    assertThat(send(client, "POST", base + "/nope/store-check", "{\"store\": \"x\"}", null)
+                                    .statusCode())
+                            .isEqualTo(404);
+                    var nameless = send(client, "POST", base + "/harbour/store-check", "{\"settings\": {}}", null);
+                    assertThat(nameless.statusCode()).isEqualTo(422);
+                    assertThat(nameless.body()).contains("{\"field\":\"store\"");
+
                     // V6e: a secret setting goes in secrets, sealed in its own table, listed by name only
                     var plain = send(
                             client,

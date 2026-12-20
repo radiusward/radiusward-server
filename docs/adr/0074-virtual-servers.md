@@ -265,6 +265,14 @@ the key, as NAS entries' secrets are (ADR 0075). The API lists them by name only
 name. One in clear in `settings` is refused unless it is a reference (`${env:…}`); a row written before keeps
 working as it is. A TLS `.key` is a file's path, no secret, and the API shows it.
 
+### Checking a store before saving (2026-12-20, V6f)
+
+An SQL or LDAP store with a wrong URL or password showed only once logins failed. `POST
+/virtual-servers/{name}/store-check` takes one store's settings as typed, builds it as a reload builds it, asks it
+once for a user nobody has (so only reaching it counts) and closes it, within 10 s; it answers whether it was reached
+and how long it took, or the store's own reason. A password not sent is the one sealed for that store. Nothing is
+stored or changed, so a console can offer "Check it" next to a store before Save.
+
 ## Consequences
 - Each virtual server needs its ports opened: a firewall rule and, on Kubernetes, the Service's ports (the chart's
   values list them). More sockets per server; a few per virtual server.

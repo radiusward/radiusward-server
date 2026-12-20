@@ -189,6 +189,65 @@ final class VirtualServersApi implements HttpHandler {
         return json.field("applied", false).field("refused", why).finish();
     }
 
+    /**
+     * V6f: whether a store with the settings as typed opens and answers, before they are saved. {@code {"store":
+     * "staff", "settings": {"type": "sql", "url": …}, "secrets": {"password": …}}}; a secret not sent is the one
+     * sealed for that store of virtual server {@code name}, if it has one. Nothing is stored; the answer is {@code
+     * {"ok": true, "millis": 40}} or {@code {"ok": false, "message": …}}.
+     */
+    private void storeCheck(HttpExchange exchange, String name) throws IOException {
+        try {
+            if (server.virtualServers().named(name) == null) {
+                HttpJson.error(exchange, 404, "no such virtual server");
+                return;
+            }
+            java.util.Map<String, Object> body = JsonApi.body(exchange);
+            Object store = body.get("store");
+            if (!(store instanceof String s) || !s.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,62}")) {
+                throw new ConfigWrites.Refused(
+                        422, java.util.List.of(new ConfigWrites.Problem("store", "a store's name, required")));
+            }
+            java.util.Map<String, String> settings = new java.util.TreeMap<>(JsonApi.settings(body));
+            java.util.Map<String, String> secrets = JsonApi.secrets(body, false);
+            ConfigDatabase database = server.configDatabase();
+            if (database != null && server.source(name).equals("database")) {
+                sealedSecrets(database, name, s).forEach(settings::put); // what it has, unless typed again
+            }
+            settings.putAll(secrets);
+            StoreCheck.Result result = server.checkStore(s, settings);
+            if (result == null) {
+                HttpJson.error(exchange, 409, "this RADIUS server does no authentication (server.auth.enabled)");
+                return;
+            }
+            JsonWriter json = new JsonWriter().field("store", s).field("ok", result.ok());
+            if (result.ok()) {
+                json.field("millis", result.millis());
+            } else {
+                json.field("message", result.message());
+            }
+            HttpJson.respond(exchange, 200, json.finish());
+        } catch (ConfigWrites.Refused e) {
+            JsonApi.refused(exchange, e);
+        }
+    }
+
+    /** The secrets sealed for store {@code store} of virtual server {@code name}, opened, by their key in the store. */
+    static java.util.Map<String, String> sealedSecrets(ConfigDatabase database, String name, String store) {
+        java.util.Map<String, String> out = new java.util.TreeMap<>();
+        ConfigRow row = database.row(name);
+        if (row == null || row.secrets().isEmpty()) {
+            return out;
+        }
+        String prefix = "virtual-server." + name + ".auth.store." + store + ".";
+        database.rowProperties().of(row, database.file()).forEach((k, v) -> {
+            if (k.startsWith(prefix)
+                    && row.secrets().containsKey(k.substring(("virtual-server." + name + ".").length()))) {
+                out.put(k.substring(prefix.length()), v);
+            }
+        });
+        return out;
+    }
+
     /** A row's secret settings by name only (V6e): what it has, never a value, sealed or not. */
     private static void secretNames(JsonWriter json, ConfigRow row) {
         json.array("secrets");
@@ -242,6 +301,8 @@ final class VirtualServersApi implements HttpHandler {
             java.util.regex.Pattern.compile(PATH + "/([a-z0-9-]+)/secret/(rotate|end-overlap)");
     private static final java.util.regex.Pattern IMPACT =
             java.util.regex.Pattern.compile(PATH + "/([a-z0-9-]+)/impact");
+    private static final java.util.regex.Pattern STORE_CHECK =
+            java.util.regex.Pattern.compile(PATH + "/([a-z0-9-]+)/store-check");
 
     /** The writes of V6c; a virtual server's own token reads only. */
     private void writes(HttpExchange exchange, ApiTokens.Scope scope, String path) throws IOException {
@@ -253,6 +314,11 @@ final class VirtualServersApi implements HttpHandler {
         }
         if (!scope.unrestricted()) {
             HttpJson.error(exchange, 403, "a virtual server's own token reads only");
+            return;
+        }
+        java.util.regex.Matcher check = STORE_CHECK.matcher(path);
+        if (method.equals("POST") && check.matches()) {
+            storeCheck(exchange, check.group(1));
             return;
         }
         ConfigDatabase database = server.configDatabase();
