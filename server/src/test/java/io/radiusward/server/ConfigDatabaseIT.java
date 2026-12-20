@@ -392,6 +392,9 @@ class ConfigDatabaseIT {
                     assertThat(send(client, "POST", base + "/nope/store-check", "{\"store\": \"x\"}", null)
                                     .statusCode())
                             .isEqualTo(404);
+                    var nameless = send(client, "POST", base + "/harbour/store-check", "{\"settings\": {}}", null);
+                    assertThat(nameless.statusCode()).isEqualTo(422);
+                    assertThat(nameless.body()).contains("{\"field\":\"store\"");
 
                     // V6e: a secret setting goes in secrets, sealed in its own table, listed by name only
                     var plain = send(

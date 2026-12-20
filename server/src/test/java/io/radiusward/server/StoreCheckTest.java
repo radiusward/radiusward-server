@@ -48,6 +48,16 @@ class StoreCheckTest {
     }
 
     private final AuthPlugins plugins = AuthPlugins.stores(
+            IdentityStoreProvider.of(
+                    "broken",
+                    context -> store(user -> {
+                        throw new IllegalStateException("the driver failed");
+                    })),
+            IdentityStoreProvider.of(
+                    "nameless",
+                    context -> store(user -> {
+                        throw new IllegalStateException();
+                    })),
             IdentityStoreProvider.of("reachable", context -> {
                 passwordSeen.set(context.setting("password", ""));
                 return store(user -> Optional.empty());
@@ -116,5 +126,26 @@ class StoreCheckTest {
         StoreCheck.Result r = StoreCheck.of("staff", Map.of("type", "nope"), null, plugins);
         assertThat(r.ok()).isFalse();
         assertThat(r.message()).contains("nope");
+    }
+
+    @Test
+    void aStoreThatFailsOtherwiseSaysSoToo() {
+        assertThat(StoreCheck.of("staff", Map.of("type", "broken"), null, plugins)
+                        .message())
+                .isEqualTo("the driver failed");
+        assertThat(StoreCheck.of("staff", Map.of("type", "nameless"), null, plugins)
+                        .message())
+                .as("without a message, what failed")
+                .isEqualTo("IllegalStateException");
+    }
+
+    @Test
+    void anInterruptedCheckSaysSoAndKeepsTheInterrupt() {
+        Thread.currentThread().interrupt();
+        StoreCheck.Result r = StoreCheck.of("staff", Map.of("type", "slow"), null, plugins, Duration.ofSeconds(5));
+        assertThat(Thread.interrupted())
+                .as("the interrupt is kept, then cleared here")
+                .isTrue();
+        assertThat(r.message()).isEqualTo("interrupted");
     }
 }

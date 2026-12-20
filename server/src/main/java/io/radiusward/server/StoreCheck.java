@@ -13,9 +13,6 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -52,27 +49,27 @@ final class StoreCheck {
         config.put("auth.stores", name);
         settings.forEach((k, v) -> config.put("auth.store." + name + "." + k, v));
         long start = System.nanoTime();
-        ExecutorService thread = Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "store-check");
-            t.setDaemon(true);
-            return t;
+        java.util.concurrent.FutureTask<Result> answer = new java.util.concurrent.FutureTask<>(() -> {
+            try (AuthStores stores = AuthStores.from(Config.of(config), 1, dictionary, plugins)) {
+                IdentityStore store = stores.stores().get(name);
+                store.lookup(PROBE);
+                return new Result(true, (System.nanoTime() - start) / 1_000_000, "");
+            } catch (StoreUnavailableException e) {
+                return new Result(false, 0, "not reached: " + e.getMessage());
+            } catch (ConfigException e) {
+                String m = e.getMessage();
+                String own = "auth.store." + name + ".";
+                return new Result(false, 0, m.startsWith(own) ? m.substring(own.length()) : m);
+            }
         });
+        // its own thread, not a pool to close: a store still waiting after the timeout is left to its own timeout
+        Thread thread = new Thread(answer, "store-check");
+        thread.setDaemon(true);
+        thread.start();
         try {
-            Future<Result> answer = thread.submit(() -> {
-                try (AuthStores stores = AuthStores.from(Config.of(config), 1, dictionary, plugins)) {
-                    IdentityStore store = stores.stores().get(name);
-                    store.lookup(PROBE);
-                    return new Result(true, (System.nanoTime() - start) / 1_000_000, "");
-                } catch (StoreUnavailableException e) {
-                    return new Result(false, 0, "not reached: " + e.getMessage());
-                } catch (ConfigException e) {
-                    String m = e.getMessage();
-                    String own = "auth.store." + name + ".";
-                    return new Result(false, 0, m.startsWith(own) ? m.substring(own.length()) : m);
-                }
-            });
             return answer.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
+            thread.interrupt();
             return new Result(false, 0, "no answer in " + timeout.toMillis() / 1000.0 + " s");
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
@@ -81,8 +78,6 @@ final class StoreCheck {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return new Result(false, 0, "interrupted");
-        } finally {
-            thread.shutdownNow(); // a store still waiting is left to its own timeout
         }
     }
 }
