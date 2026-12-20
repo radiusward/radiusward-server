@@ -41,6 +41,10 @@ final class TlsReport {
                 .field("family", colon < 0 ? use : use.substring(0, colon))
                 .field("virtualServer", colon < 0 ? VirtualServers.DEFAULT : use.substring(colon + 1))
                 .field("certificate", source(c.chainFile(), stored));
+        if (!source(c.chainFile(), stored).startsWith(StoredCertificateFiles.PREFIX)) {
+            // where its key is, never the key: so a console can name the same files elsewhere (default's EAP)
+            json.field("key", c.keyFile().toString());
+        }
         if (c.caFile() != null) {
             json.field("ca", source(c.caFile(), stored));
         }
