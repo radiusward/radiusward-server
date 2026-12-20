@@ -7,3 +7,4 @@ V5__nas_client.sql
 V6__virtual_server_setting_secret.sql
 V7__nas_client_activity.sql
 V8__certificate.sql
+V9__server_tls_state.sql

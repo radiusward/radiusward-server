@@ -236,6 +236,7 @@ final class ConfigDatabase implements AutoCloseable {
                         if (ports != null && source instanceof ConfigStore store) {
                             writePorts(store, serverId, ports.get());
                             writeActivity(store, serverId);
+                            writeTls(store, serverId);
                         }
                     } catch (RuntimeException e) {
                         LOG.warn("configuration database check failed: {}", e.toString());
@@ -602,6 +603,61 @@ final class ConfigDatabase implements AutoCloseable {
      * first write the server reads back what it wrote before it started, so its totals go on from there; then only
      * entries that changed are written. A failure is logged once and tried again next time: the counters are totals.
      */
+    /** Every TLS context this server serves, by use (ADR 0076, C3); {@code null}: nothing reported. */
+    private volatile java.util.function.Supplier<Map<String, TlsCredentials>> tlsInUse;
+
+    /** What was written last, and when (nanoTime): written again when it changes and at least every minute. */
+    private Map<String, String> tlsWritten;
+
+    private long tlsWrittenNanos;
+
+    private boolean tlsError;
+
+    /** Reports what {@code inUse} serves, at every poll (before {@link #start}). */
+    void tls(java.util.function.Supplier<Map<String, TlsCredentials>> inUse) {
+        this.tlsInUse = inUse;
+    }
+
+    /** What this server serves, as reports by use: the stored certificates' files named {@code db:<name>}. */
+    Map<String, String> tlsReports(Map<String, TlsCredentials> inUse) {
+        StoredCertificateFiles files;
+        synchronized (this) {
+            files = certificates;
+        }
+        return TlsReport.of(inUse, files == null ? null : files::storedName);
+    }
+
+    /** Every server's TLS reports in the database. */
+    List<ConfigStore.TlsStateRow> tlsRows() throws SQLException {
+        return source instanceof ConfigStore store ? store.tls() : List.of();
+    }
+
+    private void writeTls(ConfigStore store, int serverId) {
+        java.util.function.Supplier<Map<String, TlsCredentials>> inUse = tlsInUse;
+        if (inUse == null) {
+            return;
+        }
+        Map<String, String> reports = tlsReports(inUse.get());
+        long now = System.nanoTime();
+        if (reports.equals(tlsWritten) && now - tlsWrittenNanos < java.util.concurrent.TimeUnit.MINUTES.toNanos(1)) {
+            return;
+        }
+        try {
+            store.tls(serverId, reports);
+            tlsWritten = reports;
+            tlsWrittenNanos = now;
+            if (tlsError) {
+                LOG.info("configuration database: this server's TLS state written again");
+                tlsError = false;
+            }
+        } catch (SQLException e) {
+            if (!tlsError) {
+                LOG.warn("configuration database: this server's TLS state cannot be written: {}", e.getMessage());
+                tlsError = true;
+            }
+        }
+    }
+
     private void writeActivity(ConfigStore store, int serverId) {
         if (activity == null
                 || (activityRestored && System.nanoTime() - activityWrittenNanos < activityEvery.toNanos())) {

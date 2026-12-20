@@ -458,6 +458,49 @@ final class ConfigJdbc implements ConfigStore {
     }
 
     @Override
+    public synchronized void tls(int serverId, Map<String, String> reports) throws SQLException {
+        transaction(c -> {
+            try (PreparedStatement d = c.prepareStatement(
+                    "DELETE FROM server_tls_state WHERE server_id = ?" + " OR updated_at < now() - interval '1 day'")) {
+                d.setInt(1, serverId);
+                d.executeUpdate();
+            }
+            try (PreparedStatement st =
+                    c.prepareStatement("INSERT INTO server_tls_state (server_id, use, report)" + " VALUES (?, ?, ?)")) {
+                for (Map.Entry<String, String> r : new java.util.TreeMap<>(reports).entrySet()) {
+                    st.setInt(1, serverId);
+                    st.setString(2, r.getKey());
+                    st.setString(3, r.getValue());
+                    st.addBatch();
+                }
+                st.executeBatch();
+            }
+            return null;
+        });
+    }
+
+    @Override
+    public synchronized List<TlsStateRow> tls() throws SQLException {
+        return transaction(c -> {
+            List<TlsStateRow> out = new java.util.ArrayList<>();
+            try (PreparedStatement st = c.prepareStatement("SELECT server_id, use, report, updated_at,"
+                            + " extract(epoch FROM now() - updated_at) FROM server_tls_state"
+                            + " WHERE updated_at >= now() - interval '1 day' ORDER BY server_id, use");
+                    ResultSet rs = st.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new TlsStateRow(
+                            rs.getInt(1),
+                            rs.getString(2),
+                            rs.getString(3),
+                            rs.getTimestamp(4).toInstant(),
+                            Duration.ofMillis((long) (rs.getDouble(5) * 1000))));
+                }
+            }
+            return out;
+        });
+    }
+
+    @Override
     public synchronized List<StoredCertificate> certificates() throws SQLException {
         return transaction(c -> {
             List<StoredCertificate> out = new java.util.ArrayList<>();

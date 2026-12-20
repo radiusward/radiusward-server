@@ -507,6 +507,21 @@ final class ServerState {
 
     /** When the server certificates of EAP and RadSec/DTLS expire, so an alert fires before they do. */
     private void writeCertificateExpiry(PrometheusWriter w, String id) {
+        java.util.SortedMap<String, TlsCredentials> credentials = credentials();
+        if (credentials.isEmpty()) {
+            return;
+        }
+        w.gauge(
+                "radiusward_tls_certificate_expiry_timestamp_seconds",
+                "When the server certificate in use expires (Unix time), by what it serves");
+        credentials.forEach((use, c) -> w.sample(c.notAfterMillis() / 1000.0, "server", id, "use", use));
+    }
+
+    /**
+     * Every TLS context this server serves, by use: {@code eap}, {@code radsec} (RadSec and DTLS), {@code tacacs}, and
+     * a virtual server's own as {@code eap:<name>}, {@code radsec:<name>}, {@code tacacs:<name>}.
+     */
+    java.util.SortedMap<String, TlsCredentials> credentials() {
         java.util.TreeMap<String, TlsCredentials> credentials = new java.util.TreeMap<>();
         if (handler instanceof StoreAccessHandler stores && stores.eapTls() != null) {
             credentials.put("eap", stores.eapTls());
@@ -527,12 +542,6 @@ final class ServerState {
             credentials.put("tacacs", tacacsAgent.credentials());
             tacacsAgent.ownCredentials().forEach((name, c) -> credentials.put("tacacs:" + name, c));
         }
-        if (credentials.isEmpty()) {
-            return;
-        }
-        w.gauge(
-                "radiusward_tls_certificate_expiry_timestamp_seconds",
-                "When the server certificate in use expires (Unix time), by what it serves");
-        credentials.forEach((use, c) -> w.sample(c.notAfterMillis() / 1000.0, "server", id, "use", use));
+        return credentials;
     }
 }

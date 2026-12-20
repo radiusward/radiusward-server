@@ -159,6 +159,17 @@ interface ConfigStore extends ConfigSource {
         throw new SQLException("certificates are not stored here");
     }
 
+    /** A server's report of one TLS context (ADR 0076, C3); {@code age}: since it was written, by the database's clock. */
+    record TlsStateRow(int serverId, String use, String report, Instant updatedAt, Duration age) {}
+
+    /** Server {@code serverId}'s TLS reports, by use, replacing what it wrote before (its rows of other uses go). */
+    default void tls(int serverId, Map<String, String> reports) throws SQLException {}
+
+    /** Every server's TLS reports, those not written for a day left out. */
+    default List<TlsStateRow> tls() throws SQLException {
+        return List.of();
+    }
+
     /**
      * Every server's ports of {@code virtualServer}, {@code stale} when not reported for {@code stale}: by the
      * database's clock, the one that stamped them, so the servers' clocks need not agree.

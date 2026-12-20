@@ -91,6 +91,16 @@ public final class JsonWriter {
         return this;
     }
 
+    /**
+     * JSON as it is, as the next element of an array: only JSON this program wrote (a {@link #finish()} kept and read
+     * back), never text from outside, which this does not check.
+     */
+    public JsonWriter raw(String json) {
+        element();
+        out.append(json);
+        return this;
+    }
+
     /** A number as the next element of an array. */
     public JsonWriter value(long value) {
         element();

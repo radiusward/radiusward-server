@@ -256,6 +256,7 @@ class CertificatesIT {
             try (RadiusServer radius = RadiusServer.fromConfig(start, NasRegistry.from(start), AuthPlugins.NONE)) {
                 radius.configDatabase(db);
                 db.reloadCheck(radius::checkReload);
+                db.tls(radius::tlsInUse);
                 db.start(radius::reload, 1, radius::portRows);
                 ApiTokens tokens = ApiTokens.of("config.api.token", TOKEN, radius.virtualServers());
                 com.sun.net.httpserver.HttpServer http =
@@ -334,6 +335,33 @@ class CertificatesIT {
                                     .body())
                             .as("which settings use it")
                             .contains("\"usedBy\":[{\"virtualServer\":\"lounge\",\"setting\":\"radsec.ca\"}]");
+                    String loaded = send(client, TOKEN, "GET", api + "/_loaded", null, null)
+                            .body();
+                    assertThat(loaded)
+                            .as("what this server loaded: lounge's stored certificate and CA, default's files")
+                            .contains("\"use\":\"radsec:lounge\",\"family\":\"radsec\",\"virtualServer\":\"lounge\","
+                                    + "\"certificate\":\"db:lounge\",\"ca\":\"db:airport-devices\"")
+                            .contains("\"use\":\"radsec\",\"family\":\"radsec\",\"virtualServer\":\"default\","
+                                    + "\"certificate\":\"" + operator.serverPem + "\"")
+                            .contains(CertificateCheck.sha256(first.certificate()));
+                    io.radiusward.testing.Await.until(
+                            Duration.ofSeconds(10),
+                            "server 1's TLS state in the database",
+                            () -> tlsRow(1, "radsec:lounge").contains(CertificateCheck.sha256(first.certificate())));
+                    try (Connection c = postgres.connect();
+                            java.sql.Statement st = c.createStatement()) {
+                        st.execute("INSERT INTO radiusward_config.server_tls_state (server_id, use, report, updated_at)"
+                                + " VALUES (2, 'radsec:lounge', '{\"use\":\"radsec:lounge\",\"lastError\":\"cannot"
+                                + " read\"}', now() - interval '10 minutes')");
+                    }
+                    String both = send(client, TOKEN, "GET", api + "/_loaded", null, null)
+                            .body();
+                    assertThat(both)
+                            .as("another server's, as it last wrote it, stale")
+                            .contains("{\"serverId\":2,\"self\":false,\"stale\":true,")
+                            .contains("\"lastError\":\"cannot read\"")
+                            .contains("{\"serverId\":1,\"self\":true,\"stale\":false,");
+
                     var inUse = send(client, TOKEN, "DELETE", api + "/airport-devices", null, "\"2\"");
                     assertThat(inUse.statusCode()).as(inUse.body()).isEqualTo(409);
                     assertThat(inUse.body()).contains("virtual-server.lounge.radsec.ca");
@@ -380,6 +408,21 @@ class CertificatesIT {
             socket.startHandshake();
             return CertificateCheck.sha256(
                     (java.security.cert.X509Certificate) socket.getSession().getPeerCertificates()[0]);
+        }
+    }
+
+    /** Server {@code serverId}'s TLS report of {@code use} in the database; empty when none. */
+    private static String tlsRow(int serverId, String use) {
+        try (Connection c = postgres.connect();
+                java.sql.PreparedStatement st = c.prepareStatement(
+                        "SELECT report FROM" + " radiusward_config.server_tls_state WHERE server_id = ? AND use = ?")) {
+            st.setInt(1, serverId);
+            st.setString(2, use);
+            try (ResultSet rs = st.executeQuery()) {
+                return rs.next() ? rs.getString(1) : "";
+            }
+        } catch (java.sql.SQLException e) {
+            return "";
         }
     }
 
