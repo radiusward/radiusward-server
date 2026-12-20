@@ -70,6 +70,15 @@ they looked like (the request's kind, its NAS-Identifier): in `activity` of `GET
 concurrent map (created once, the first time it sends), and an unknown sender goes into a fixed table of 64 slots of
 its receiving thread, one writer each, the oldest replaced; IPv6 senders are counted, not listed. The counters are
 per server and since its start: a console adds them up across servers. TACACS+ is not counted here.
+
+Kept in the database (2026-12-20): counts only in each server's memory started from zero on every restart, and a
+console that reaches one server of several saw that one's traffic only (a device sending to the other looked never
+heard from). Each server now writes its rows every `config.sql.activity` (30 s) on the configuration database's thread,
+like its port state, to `nas_client_activity` (per server and entry) and `nas_unknown_sender` (per server and sender,
+removed after a day), only the entries that changed, in tables with a fill factor of 70 so an update stays on its
+page. At its first write a server reads back its own rows and goes on from them. The API adds this server's live
+counts to the others' rows. Nothing changes on the packet path; a database that is down or slow only delays the
+counts, which are totals and catch up at the next write.
 ## Consequences
 
 - A console or script gives a virtual server its NAS clients, on every transport, without touching a file or reloading

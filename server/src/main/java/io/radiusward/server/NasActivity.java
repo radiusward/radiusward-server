@@ -60,6 +60,14 @@ final class NasActivity {
 
     private final ConcurrentHashMap<String, Counters> byName = new ConcurrentHashMap<>();
 
+    /** What this server counted before it last started, read back from the configuration database: added on top. */
+    private volatile java.util.Map<String, NasActivityRows.Activity> before = java.util.Map.of();
+
+    private volatile java.util.Map<String, NasActivityRows.Unknown> unknownBefore = java.util.Map.of();
+
+    /** The rows last written, to write only entries that changed. */
+    private final java.util.Map<String, NasActivityRows.Activity> written = new java.util.HashMap<>();
+
     /** Unknown IPv6 packets: counted, not listed. */
     private final AtomicLong unknown6 = new AtomicLong();
 
@@ -147,25 +155,110 @@ final class NasActivity {
         }
     }
 
-    /** Entry {@code name}'s counters since start, or none yet. */
+    /** Entry {@code name}'s counters: since this server first counted it, before its last start included. */
     Snapshot of(String name) {
         Counters c = byName.get(name);
-        if (c == null) {
+        NasActivityRows.Activity b = before.get(name);
+        if (c == null && b == null) {
             return Snapshot.NONE;
         }
-        int a = c.lastAddress;
+        long last = c == null ? 0 : c.lastMillis;
+        int a = c == null ? 0 : c.lastAddress;
+        String from = a == 0 ? "" : ipv4(a);
+        if (b != null && b.lastSeen() != null && b.lastSeen().toEpochMilli() > last) {
+            last = b.lastSeen().toEpochMilli();
+            from = b.lastFrom() == null ? "" : b.lastFrom();
+        }
         return new Snapshot(
-                c.access.get(),
-                c.accounting.get(),
-                c.accepted.get(),
-                c.rejected.get(),
-                c.lastMillis,
-                a == 0 ? "" : ipv4(a));
+                (c == null ? 0 : c.access.get()) + (b == null ? 0 : b.access()),
+                (c == null ? 0 : c.accounting.get()) + (b == null ? 0 : b.accounting()),
+                (c == null ? 0 : c.accepted.get()) + (b == null ? 0 : b.accepted()),
+                (c == null ? 0 : c.rejected.get()) + (b == null ? 0 : b.rejected()),
+                last,
+                from);
+    }
+
+    /** What this server wrote before it started: its totals go on from there (once, at the first write). */
+    void restore(List<NasActivityRows.Activity> mine, List<NasActivityRows.Unknown> mineUnknown) {
+        java.util.Map<String, NasActivityRows.Activity> b = new java.util.HashMap<>();
+        mine.forEach(r -> b.put(r.name(), r));
+        before = java.util.Map.copyOf(b);
+        java.util.Map<String, NasActivityRows.Unknown> u = new java.util.HashMap<>();
+        mineUnknown.forEach(r -> u.put(r.address() + "|" + r.virtualServer(), r));
+        unknownBefore = java.util.Map.copyOf(u);
+        synchronized (written) {
+            written.putAll(b); // unchanged since: not written again
+        }
+    }
+
+    /** This server's rows now, every entry it has counted (before its start included). */
+    List<NasActivityRows.Activity> rows(int serverId) {
+        java.util.Set<String> names = new java.util.TreeSet<>(byName.keySet());
+        names.addAll(before.keySet());
+        List<NasActivityRows.Activity> out = new ArrayList<>();
+        for (String name : names) {
+            Snapshot s = of(name);
+            out.add(new NasActivityRows.Activity(
+                    serverId,
+                    name,
+                    s.access(),
+                    s.accounting(),
+                    s.accepted(),
+                    s.rejected(),
+                    s.lastMillis() == 0 ? null : java.time.Instant.ofEpochMilli(s.lastMillis()),
+                    s.lastFrom()));
+        }
+        return out;
+    }
+
+    /** The rows that changed since they were last written: the only ones worth writing. */
+    List<NasActivityRows.Activity> changed(int serverId) {
+        synchronized (written) {
+            return rows(serverId).stream()
+                    .filter(r -> !r.equals(written.get(r.name())))
+                    .toList();
+        }
+    }
+
+    /** {@code rows} are in the database now. */
+    void written(List<NasActivityRows.Activity> rows) {
+        synchronized (written) {
+            rows.forEach(r -> written.put(r.name(), r));
+        }
+    }
+
+    /** This server's unknown senders now as rows, with what it counted of them before it started. */
+    List<NasActivityRows.Unknown> unknownRows(int serverId, java.util.function.IntFunction<String> names) {
+        List<NasActivityRows.Unknown> out = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (Unknown u : unknown(names)) {
+            if (u.virtualServer().isEmpty()) {
+                continue;
+            }
+            String key = u.address() + "|" + u.virtualServer();
+            if (!seen.add(key)) {
+                continue; // the same sender on both receiving threads: listed once, the latest
+            }
+            NasActivityRows.Unknown b = unknownBefore.get(key);
+            out.add(new NasActivityRows.Unknown(
+                    serverId,
+                    u.address(),
+                    u.virtualServer(),
+                    u.kind(),
+                    u.requests() + (b == null ? 0 : b.requests()),
+                    java.time.Instant.ofEpochMilli(u.lastMillis()),
+                    u.nasIdentifier()));
+        }
+        return out;
     }
 
     /** Forgets the entries not in {@code names} (removed by a reload). */
     void keepOnly(java.util.Set<String> names) {
         byName.keySet().retainAll(names);
+        java.util.Map<String, NasActivityRows.Activity> b = new java.util.HashMap<>(before);
+        if (b.keySet().retainAll(names)) {
+            before = java.util.Map.copyOf(b);
+        }
     }
 
     /** The unknown senders listed, the latest first; {@code names}: the virtual servers by index. */

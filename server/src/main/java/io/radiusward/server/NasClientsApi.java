@@ -75,15 +75,17 @@ final class NasClientsApi implements HttpHandler {
         NasActivity activity = server.virtualServerStats() == null
                 ? null
                 : server.virtualServerStats().nas();
+        Map<String, NasActivity.Snapshot> totals = null;
         if (activity != null) {
             activity.keepOnly(all.keySet()); // entries a reload removed are forgotten
+            totals = totals(activity);
         }
         if (path.equals(PATH) || path.equals(PATH + "/")) {
             String only = query(exchange, "virtual-server");
             JsonWriter json = new JsonWriter().array("nasClients");
             for (Entry e : all.values()) {
                 if (scope.reaches(e.virtualServer()) && (only == null || only.equals(e.virtualServer()))) {
-                    write(json.object(), e, activity);
+                    write(json.object(), e, totals);
                     json.end();
                 }
             }
@@ -100,8 +102,26 @@ final class NasClientsApi implements HttpHandler {
             exchange.getResponseHeaders().set("ETag", "\"" + e.version() + "\"");
         }
         JsonWriter json = new JsonWriter();
-        write(json, e, activity);
+        write(json, e, totals);
         HttpJson.respond(exchange, 200, json.finish());
+    }
+
+    /**
+     * Every server's counts by entry: this server's live, the others' as they last wrote them to the configuration
+     * database (within {@code config.sql.activity}). Without a database, or when it cannot be read, this server's.
+     */
+    private Map<String, NasActivity.Snapshot> totals(NasActivity activity) {
+        int self = server.config().serverId();
+        java.util.List<NasActivityRows.Activity> rows = new java.util.ArrayList<>(activity.rows(self));
+        ConfigDatabase db = server.configDatabase();
+        if (db != null) {
+            try {
+                db.activityRows().stream().filter(r -> r.serverId() != self).forEach(rows::add);
+            } catch (java.sql.SQLException ex) {
+                // the others' counts are missing this time; this server's are still right
+            }
+        }
+        return NasActivityRows.total(rows);
     }
 
     /**
@@ -115,10 +135,22 @@ final class NasClientsApi implements HttpHandler {
                 : server.virtualServerStats().nas();
         long ipv6 = 0;
         if (activity != null) {
-            for (NasActivity.Unknown u : activity.unknown(i -> {
+            int self = server.config().serverId();
+            java.util.List<NasActivityRows.Unknown> rows = new java.util.ArrayList<>(activity.unknownRows(self, i -> {
                 VirtualServers.VirtualServer v = server.virtualServers().byIndex(i);
                 return v == null ? null : v.name();
-            })) {
+            }));
+            ConfigDatabase db = server.configDatabase();
+            if (db != null) {
+                try {
+                    db.unknownSenderRows().stream()
+                            .filter(r -> r.serverId() != self)
+                            .forEach(rows::add);
+                } catch (java.sql.SQLException ex) {
+                    // the others' are missing this time; this server's are listed
+                }
+            }
+            for (NasActivity.Unknown u : NasActivityRows.unknownTotal(rows)) {
                 if (u.virtualServer().isEmpty() || !scope.reaches(u.virtualServer())) {
                     continue;
                 }
@@ -208,7 +240,7 @@ final class NasClientsApi implements HttpHandler {
         return out;
     }
 
-    private static void write(JsonWriter json, Entry e, NasActivity activity) {
+    private static void write(JsonWriter json, Entry e, Map<String, NasActivity.Snapshot> totals) {
         json.field("name", e.name()).field("source", e.source()).field("virtualServer", e.virtualServer());
         if (e.version() >= 0) {
             json.field("version", e.version());
@@ -221,8 +253,8 @@ final class NasClientsApi implements HttpHandler {
         json.array("secrets");
         e.secrets().forEach(json::value);
         json.end();
-        if (activity != null) { // since this server started (ADR 0075)
-            NasActivity.Snapshot a = activity.of(e.name());
+        if (totals != null) { // every server's, since each first counted it (ADR 0075)
+            NasActivity.Snapshot a = totals.getOrDefault(e.name(), NasActivity.Snapshot.NONE);
             json.object("activity")
                     .field("access", a.access())
                     .field("accounting", a.accounting())

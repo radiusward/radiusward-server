@@ -87,6 +87,23 @@ interface ConfigStore extends ConfigSource {
     void ports(int serverId, List<PortStateRow> rows) throws SQLException;
 
     /**
+     * Server {@code serverId}'s NAS activity (ADR 0075): {@code changed} entries' rows upserted, its unknown senders
+     * upserted, and unknown senders not seen for a day removed. A store without the tables writes nothing.
+     */
+    default void activity(int serverId, List<NasActivityRows.Activity> changed, List<NasActivityRows.Unknown> unknown)
+            throws SQLException {}
+
+    /** Every server's activity rows; server {@code serverId}'s only when {@code serverId >= 0}. */
+    default List<NasActivityRows.Activity> activity(int serverId) throws SQLException {
+        return List.of();
+    }
+
+    /** Every server's unknown senders seen in the last day; server {@code serverId}'s only when it is {@code >= 0}. */
+    default List<NasActivityRows.Unknown> unknownSenders(int serverId) throws SQLException {
+        return List.of();
+    }
+
+    /**
      * Every server's ports of {@code virtualServer}, {@code stale} when not reported for {@code stale}: by the
      * database's clock, the one that stamped them, so the servers' clocks need not agree.
      */
