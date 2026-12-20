@@ -5,6 +5,7 @@
 package io.radiusward.server;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 import io.radiusward.common.config.Config;
@@ -28,6 +29,15 @@ class ConfigDatabaseWritesTest {
 
     /** The tables in memory. */
     static final class Memory implements ConfigStore {
+
+        private static Map<String, String> secretsAfter(
+                ConfigRow r, Map<String, byte[]> put, java.util.Set<String> drop) {
+            Map<String, String> out = new TreeMap<>(r.secrets());
+            put.forEach((k, v) -> out.put(k, b64(v)));
+            out.keySet().removeAll(drop);
+            return out;
+        }
+
         final Map<String, ConfigRow> rows = new TreeMap<>();
         /** NAS entries' rows (ADR 0075), by name. */
         final Map<String, ConfigRow> nas = new TreeMap<>();
@@ -95,19 +105,29 @@ class ConfigDatabaseWritesTest {
         }
 
         @Override
-        public long create(String name, Map<String, String> settings, String by, byte[] sealed)
+        public long create(
+                String name, Map<String, String> settings, String by, byte[] sealed, Map<String, byte[]> secrets)
                 throws java.sql.SQLException {
             down();
             if (rows.containsKey(name)) {
                 return -1;
             }
-            rows.put(name, new ConfigRow(name, settings, ++sequence, null, b64(sealed), null, null));
+            Map<String, String> kept = new TreeMap<>();
+            secrets.forEach((k, v) -> kept.put(k, b64(v)));
+            rows.put(name, new ConfigRow(name, settings, ++sequence, null, b64(sealed), null, null).withSecrets(kept));
             return sequence;
         }
 
         @Override
         public long replace(
-                String name, Map<String, String> settings, long expected, String by, byte[] sealed, boolean drop)
+                String name,
+                Map<String, String> settings,
+                long expected,
+                String by,
+                byte[] sealed,
+                boolean drop,
+                Map<String, byte[]> put,
+                java.util.Set<String> dropSecrets)
                 throws java.sql.SQLException {
             down();
             Runnable first = beforeReplace;
@@ -126,13 +146,14 @@ class ConfigDatabaseWritesTest {
             rows.put(
                     name,
                     new ConfigRow(
-                            name,
-                            settings,
-                            ++sequence,
-                            null,
-                            secret,
-                            sealed != null || drop ? null : r.previous(),
-                            sealed != null || drop ? null : r.previousUntil()));
+                                    name,
+                                    settings,
+                                    ++sequence,
+                                    null,
+                                    secret,
+                                    sealed != null || drop ? null : r.previous(),
+                                    sealed != null || drop ? null : r.previousUntil())
+                            .withSecrets(secretsAfter(r, put, dropSecrets)));
             return sequence;
         }
 
@@ -642,11 +663,13 @@ class ConfigDatabaseWritesTest {
                         "auth.store.db.url", "jdbc:postgresql://db/radius",
                         "proxy.home.a.secret", "${env:HOME_A}",
                         "auth.eap.tls.key", "/etc/key.pem",
+                        "auth.cui.key", "a-cui-key",
                         "api.token", "abcdefghijklmnop")))
                 .containsEntry("auth.store.db.password", "(hidden)")
                 .containsEntry("auth.store.db.url", "jdbc:postgresql://db/radius")
                 .containsEntry("proxy.home.a.secret", "${env:HOME_A}")
-                .containsEntry("auth.eap.tls.key", "(hidden)")
+                .containsEntry("auth.eap.tls.key", "/etc/key.pem") // a file's path, not a secret
+                .containsEntry("auth.cui.key", "(hidden)")
                 .containsEntry("api.token", "(hidden)");
     }
 
@@ -668,5 +691,95 @@ class ConfigDatabaseWritesTest {
             db.writeState(json);
             assertThat(json.finish()).contains("\"harbour\":\"the secret does not open");
         }
+    }
+
+    /**
+     * A virtual server's secret settings (V6e): sealed apart, bound to it and the key, opened into its properties;
+     * never in clear in its settings; kept unless named, removed by a {@code null}.
+     */
+    @Test
+    void secretSettingsAreSealedApartAndOpenedForTheServers() throws Exception {
+        try (ConfigDatabase db = started(seal)) {
+            ConfigWrites.Refused plain = refused(() -> db.writes()
+                    .create("harbour", Map.of("accounting.port", "21813", "auth.store.db.password", "hunter2"), "t"));
+            assertThat(plain.status).isEqualTo(422);
+            assertThat(plain.problems.getFirst().field()).isEqualTo("auth.store.db.password");
+            assertThat(plain.problems.getFirst().message()).contains("send it in secrets");
+            assertThat(memory.rows).as("nothing stored").isEmpty();
+
+            db.writes()
+                    .create(
+                            "harbour",
+                            Map.of("accounting.port", "21813", "auth.store.db.url", "jdbc:postgresql://db/radius"),
+                            Map.of("auth.store.db.password", "hunter2", "proxy.home.a.secret", "home-a"),
+                            "t");
+            ConfigRow row = memory.rows.get("harbour");
+            assertThat(row.settings()).doesNotContainKey("auth.store.db.password");
+            assertThat(row.secrets()).containsOnlyKeys("auth.store.db.password", "proxy.home.a.secret");
+            assertThat(new String(
+                            java.util.Base64.getDecoder().decode(row.secrets().get("auth.store.db.password"))))
+                    .as("sealed, not in clear")
+                    .doesNotContain("hunter2");
+            assertThat(reloads.getLast().string("virtual-server.harbour.auth.store.db.password"))
+                    .as("opened for the servers")
+                    .isEqualTo("hunter2");
+
+            // a replace keeps the secrets it does not name, sets the ones it does, and a null removes one
+            java.util.Map<String, String> change = new java.util.HashMap<>();
+            change.put("auth.store.db.password", "correct-horse");
+            change.put("proxy.home.a.secret", null);
+            db.writes()
+                    .replace(
+                            "harbour",
+                            Map.of("accounting.port", "21813", "auth.store.db.url", "jdbc:postgresql://db/radius"),
+                            change,
+                            row.version(),
+                            "t");
+            assertThat(memory.rows.get("harbour").secrets()).containsOnlyKeys("auth.store.db.password");
+            assertThat(reloads.getLast().string("virtual-server.harbour.auth.store.db.password"))
+                    .isEqualTo("correct-horse");
+            assertThat(reloads.getLast().has("virtual-server.harbour.proxy.home.a.secret"))
+                    .isFalse();
+            long version = memory.rows.get("harbour").version();
+            db.writes()
+                    .replace(
+                            "harbour",
+                            Map.of("accounting.port", "21813", "auth.store.db.url", "jdbc:postgresql://db/other"),
+                            version,
+                            "t");
+            assertThat(reloads.getLast().string("virtual-server.harbour.auth.store.db.password"))
+                    .as("kept by a write that does not name it")
+                    .isEqualTo("correct-horse");
+
+            ConfigWrites.Refused notSecret = refused(() -> db.writes()
+                    .create("pier", Map.of("accounting.port", "21833"), Map.of("accounting.port", "1"), "t"));
+            assertThat(notSecret.problems.getFirst().field()).isEqualTo("secrets.accounting.port");
+            assertThat(refused(() -> db.writes()
+                            .create(
+                                    "pier",
+                                    Map.of("accounting.port", "21833", "auth.store.db.password", "${env:PIER_DB}"),
+                                    "t")))
+                    .as("a reference to where it comes from is no secret")
+                    .isNull();
+        }
+    }
+
+    @Test
+    void aSecretSettingSealedForAnotherVirtualServerIsRefusedNotOpened() throws Exception {
+        String sealedForHarbour = java.util.Base64.getEncoder()
+                .encodeToString(seal.seal(
+                        ConfigRowProperties.virtualServerBinding("harbour", "auth.store.db.password"), "hunter2"));
+        ConfigRow moved = new ConfigRow("pier", Map.of("accounting.port", "21833"), 1)
+                .withSecrets(Map.of("auth.store.db.password", sealedForHarbour));
+        assertThatThrownBy(() -> new ConfigRowProperties(seal).of(moved, FILE))
+                .as("bound to harbour and its key: copied to pier it does not open")
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("the secret does not open: another key, or another virtual server's");
+        assertThatThrownBy(() -> new ConfigRowProperties(seal)
+                        .of(
+                                new ConfigRow("pier", Map.of("accounting.port", "21833"), 1)
+                                        .withSecrets(Map.of("auth.store.db.url", sealedForHarbour)),
+                                FILE))
+                .hasMessageContaining("not a secret setting");
     }
 }

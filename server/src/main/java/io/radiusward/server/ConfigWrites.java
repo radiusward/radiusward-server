@@ -104,6 +104,11 @@ final class ConfigWrites {
 
     /** Creates virtual server {@code name} (V6c); a catch-all gets a new secret, returned once. */
     Written create(String name, Map<String, String> settings, String by) throws Refused {
+        return create(name, settings, Map.of(), by);
+    }
+
+    /** As above with its secret settings ({@code auth.store.db.password} → value), sealed apart (V6e). */
+    Written create(String name, Map<String, String> settings, Map<String, String> secrets, String by) throws Refused {
         synchronized (db) { // one change at a time, and none while the rows are applied
             if (!name.matches("[a-z0-9][a-z0-9-]{0,30}") || name.equals(VirtualServers.DEFAULT)) {
                 throw new Refused(
@@ -120,10 +125,12 @@ final class ConfigWrites {
             String secret = settings.keySet().stream().anyMatch(k -> k.startsWith(ConfigRowProperties.CATCH_ALL))
                     ? SecretSeal.newSecret()
                     : null;
-            validate(name, settings, secret != null);
+            plainSecrets(settings);
+            Map<String, byte[]> sealed = sealSettings(name, secrets);
+            validate(name, settings, secret != null, base64(sealed));
             long version;
             try {
-                version = store.create(name, settings, by, secret == null ? null : seal.seal(name, secret));
+                version = store.create(name, settings, by, secret == null ? null : seal.seal(name, secret), sealed);
             } catch (SQLException e) {
                 throw unavailable("written", e);
             }
@@ -131,6 +138,7 @@ final class ConfigWrites {
                 throw new Refused(409, "virtual server " + name + " exists already");
             }
             audit("created", name, version, by, settings.keySet(), secret != null);
+            auditSecrets(name, sealed.keySet(), java.util.Set.of());
             db.applyNow();
             return applied(name, new Written(version, secret));
         }
@@ -141,6 +149,15 @@ final class ConfigWrites {
      * a catch-all added now gets a new secret, one taken away loses its secret.
      */
     Written replace(String name, Map<String, String> settings, long expected, String by) throws Refused {
+        return replace(name, settings, Map.of(), expected, by);
+    }
+
+    /**
+     * As above with its secret settings: {@code secrets} set (a {@code null} value removes that one), sealed apart;
+     * the secrets not named are kept (V6e).
+     */
+    Written replace(String name, Map<String, String> settings, Map<String, String> secrets, long expected, String by)
+            throws Refused {
         synchronized (db) { // one change at a time, and none while the rows are applied
             if (db.inFile(name)) {
                 throw new Refused(
@@ -166,7 +183,24 @@ final class ConfigWrites {
             }
             boolean catchAll = settings.keySet().stream().anyMatch(k -> k.startsWith(ConfigRowProperties.CATCH_ALL));
             String secret = catchAll && current.secret() == null ? SecretSeal.newSecret() : null;
-            validate(name, settings, catchAll);
+            plainSecrets(settings);
+            Map<String, String> set = new TreeMap<>();
+            java.util.Set<String> drop = new java.util.TreeSet<>();
+            secrets.forEach((k, v) -> {
+                if (v == null) {
+                    drop.add(k);
+                } else {
+                    set.put(k, v);
+                }
+            });
+            for (String k : drop) {
+                settingSecretKey(k);
+            }
+            Map<String, byte[]> put = sealSettings(name, set);
+            Map<String, String> after = new TreeMap<>(current.secrets());
+            after.putAll(base64(put));
+            after.keySet().removeAll(drop);
+            validate(name, settings, catchAll, after);
             long version;
             try {
                 version = store.replace(
@@ -175,7 +209,9 @@ final class ConfigWrites {
                         expected,
                         by,
                         secret == null ? null : seal.seal(name, secret),
-                        !catchAll && current.secret() != null);
+                        !catchAll && current.secret() != null,
+                        put,
+                        drop);
             } catch (SQLException e) {
                 throw unavailable("written", e);
             }
@@ -190,6 +226,7 @@ final class ConfigWrites {
             changed.removeIf(
                     k -> Objects.equals(settings.get(k), current.settings().get(k)));
             audit("changed", name, version, by, changed, secret != null);
+            auditSecrets(name, put.keySet(), drop);
             db.applyNow();
             return applied(name, new Written(version, secret));
         }
@@ -316,7 +353,8 @@ final class ConfigWrites {
      * Checks a row as a start would, with the file and the rows in use: every refusal named by the setting it is
      * about ({@code 422}). A catch-all is checked with a stand-in secret.
      */
-    private void validate(String name, Map<String, String> settings, boolean catchAll) throws Refused {
+    private void validate(String name, Map<String, String> settings, boolean catchAll, Map<String, String> secrets)
+            throws Refused {
         if (catchAll && seal == null) {
             throw new Refused(
                     422,
@@ -325,7 +363,7 @@ final class ConfigWrites {
                             "needs config.secrets.key-file on the" + " RADIUS servers, which seals its secret")));
         }
         String stand = catchAll ? java.util.Base64.getEncoder().encodeToString(seal.seal(name, "stand-in")) : null;
-        ConfigRow candidate = new ConfigRow(name, settings, 0, null, stand, null, null);
+        ConfigRow candidate = new ConfigRow(name, settings, 0, null, stand, null, null).withSecrets(secrets);
         Map<String, ConfigRow> trial = new TreeMap<>(db.applied());
         trial.put(name, candidate);
         try {
@@ -371,6 +409,67 @@ final class ConfigWrites {
             key = ConfigRowProperties.CATCH_ALL + key.substring(entry.length());
         }
         return new Problem(key, colon < 0 ? message : message.substring(colon + 2));
+    }
+
+    /** A secret in a virtual server's settings, in clear, is refused: it goes in its secrets, sealed (V6e). */
+    private static void plainSecrets(Map<String, String> settings) throws Refused {
+        List<Problem> problems = new java.util.ArrayList<>();
+        new TreeMap<>(settings).forEach((k, v) -> {
+            if (ConfigRowProperties.virtualServerSecret(k) && !v.trim().startsWith("${")) {
+                problems.add(new Problem(
+                        k, "a secret: send it in secrets, which the RADIUS servers seal; never in" + " settings"));
+            }
+        });
+        if (!problems.isEmpty()) {
+            throw new Refused(422, problems);
+        }
+    }
+
+    private static void settingSecretKey(String key) throws Refused {
+        if (!ConfigRowProperties.virtualServerSecret(key)) {
+            throw new Refused(
+                    422,
+                    List.of(new Problem(
+                            "secrets." + key,
+                            "not a secret setting: secrets are auth.* and"
+                                    + " proxy.* passwords, secrets and tokens")));
+        }
+    }
+
+    /** Virtual server {@code name}'s secret settings sealed, each bound to it and its key. */
+    private Map<String, byte[]> sealSettings(String name, Map<String, String> plain) throws Refused {
+        Map<String, byte[]> out = new TreeMap<>();
+        for (Map.Entry<String, String> e : new TreeMap<>(plain).entrySet()) {
+            settingSecretKey(e.getKey());
+            if (e.getValue().isEmpty()) {
+                throw new Refused(422, List.of(new Problem("secrets." + e.getKey(), "empty")));
+            }
+            if (seal == null) {
+                throw new Refused(
+                        422,
+                        List.of(new Problem(
+                                "secrets." + e.getKey(),
+                                "needs config.secrets.key-file on" + " the RADIUS servers, which seals it")));
+            }
+            out.put(e.getKey(), seal.seal(ConfigRowProperties.virtualServerBinding(name, e.getKey()), e.getValue()));
+        }
+        return out;
+    }
+
+    private static Map<String, String> base64(Map<String, byte[]> sealed) {
+        Map<String, String> out = new TreeMap<>();
+        sealed.forEach((k, v) -> out.put(k, java.util.Base64.getEncoder().encodeToString(v)));
+        return out;
+    }
+
+    private static void auditSecrets(String name, java.util.Set<String> set, java.util.Set<String> removed) {
+        if (!set.isEmpty() || !removed.isEmpty()) { // their names only, never a value
+            LOG.info(
+                    "virtual server {}: secrets{}{}",
+                    name,
+                    set.isEmpty() ? "" : " set " + set,
+                    removed.isEmpty() ? "" : " removed " + removed);
+        }
     }
 
     private void audit(

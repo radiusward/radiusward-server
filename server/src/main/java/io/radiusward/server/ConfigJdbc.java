@@ -36,6 +36,9 @@ final class ConfigJdbc implements ConfigStore {
     private static final String SELECT_NAS_SECRETS =
             "SELECT name, key, secret FROM nas_client_secret ORDER BY name, key";
 
+    private static final String SELECT_SETTING_SECRETS =
+            "SELECT name, key, secret FROM virtual_server_setting_secret ORDER BY name, key";
+
     private final String url;
     private final String user;
     private final String password;
@@ -93,16 +96,18 @@ final class ConfigJdbc implements ConfigStore {
     @Override
     public synchronized List<ConfigRow> read() throws SQLException {
         try {
+            Map<String, Map<String, String>> secrets = sealed(SELECT_SETTING_SECRETS); // V6e
             List<ConfigRow> rows = rows(SELECT, "virtual-server.", rs -> {
                 java.sql.Timestamp until = rs.getTimestamp(8);
                 return new ConfigRow(
-                        rs.getString(1),
-                        Map.of(),
-                        rs.getLong(2),
-                        null,
-                        base64(rs.getBytes(6)),
-                        base64(rs.getBytes(7)),
-                        until == null ? null : until.toInstant());
+                                rs.getString(1),
+                                Map.of(),
+                                rs.getLong(2),
+                                null,
+                                base64(rs.getBytes(6)),
+                                base64(rs.getBytes(7)),
+                                until == null ? null : until.toInstant())
+                        .withSecrets(secrets.get(rs.getString(1)));
             });
             rows.addAll(nasRows());
             return rows;
@@ -114,18 +119,24 @@ final class ConfigJdbc implements ConfigStore {
 
     /** The NAS entries' rows (ADR 0075), with their sealed secrets; in the same connection as the virtual servers. */
     private List<ConfigRow> nasRows() throws SQLException {
+        Map<String, Map<String, String>> secrets = sealed(SELECT_NAS_SECRETS);
+        return rows(
+                SELECT_NAS,
+                "nas.",
+                rs -> ConfigRow.nas(rs.getString(1), Map.of(), rs.getLong(2), null, secrets.get(rs.getString(1))));
+    }
+
+    /** Sealed secrets by row name and key, base64, from {@code select} (name, key, secret). */
+    private Map<String, Map<String, String>> sealed(String select) throws SQLException {
         Map<String, Map<String, String>> secrets = new TreeMap<>();
-        try (PreparedStatement st = connection().prepareStatement(SELECT_NAS_SECRETS);
+        try (PreparedStatement st = connection().prepareStatement(select);
                 ResultSet rs = st.executeQuery()) {
             while (rs.next()) {
                 secrets.computeIfAbsent(rs.getString(1), k -> new TreeMap<>())
                         .put(rs.getString(2), base64(rs.getBytes(3)));
             }
         }
-        return rows(
-                SELECT_NAS,
-                "nas.",
-                rs -> ConfigRow.nas(rs.getString(1), Map.of(), rs.getLong(2), null, secrets.get(rs.getString(1))));
+        return secrets;
     }
 
     /** What a row is made of before its settings: read from its first line of {@code SELECT}. */
@@ -240,8 +251,34 @@ final class ConfigJdbc implements ConfigStore {
         }
     }
 
+    /** A virtual server's secret settings put and dropped (V6e), in the transaction of its settings. */
+    private static void settingSecrets(Connection c, String name, Map<String, byte[]> put, java.util.Set<String> drop)
+            throws SQLException {
+        try (PreparedStatement st = c.prepareStatement("INSERT INTO virtual_server_setting_secret (name, key, secret)"
+                + " VALUES (?, ?, ?) ON CONFLICT (name, key) DO UPDATE SET secret = EXCLUDED.secret,"
+                + " changed_at = now()")) {
+            for (Map.Entry<String, byte[]> e : new TreeMap<>(put).entrySet()) {
+                st.setString(1, name);
+                st.setString(2, e.getKey());
+                st.setBytes(3, e.getValue());
+                st.addBatch();
+            }
+            st.executeBatch();
+        }
+        try (PreparedStatement d =
+                c.prepareStatement("DELETE FROM virtual_server_setting_secret WHERE name = ? AND key = ?")) {
+            for (String key : new java.util.TreeSet<>(drop)) {
+                d.setString(1, name);
+                d.setString(2, key);
+                d.addBatch();
+            }
+            d.executeBatch();
+        }
+    }
+
     @Override
-    public synchronized long create(String name, Map<String, String> settings, String by, byte[] sealed)
+    public synchronized long create(
+            String name, Map<String, String> settings, String by, byte[] sealed, Map<String, byte[]> secrets)
             throws SQLException {
         return transaction(c -> {
             try (PreparedStatement st = c.prepareStatement("INSERT INTO virtual_server (name, settings, changed_by)"
@@ -257,6 +294,7 @@ final class ConfigJdbc implements ConfigStore {
                     if (sealed != null) {
                         putSecret(c, name, sealed);
                     }
+                    settingSecrets(c, name, secrets, java.util.Set.of());
                     return version;
                 }
             }
@@ -265,7 +303,14 @@ final class ConfigJdbc implements ConfigStore {
 
     @Override
     public synchronized long replace(
-            String name, Map<String, String> settings, long expected, String by, byte[] sealed, boolean dropSecret)
+            String name,
+            Map<String, String> settings,
+            long expected,
+            String by,
+            byte[] sealed,
+            boolean dropSecret,
+            Map<String, byte[]> put,
+            java.util.Set<String> drop)
             throws SQLException {
         return transaction(c -> {
             try (PreparedStatement st = c.prepareStatement("UPDATE virtual_server SET settings = ?::jsonb,"
@@ -289,6 +334,7 @@ final class ConfigJdbc implements ConfigStore {
                             d.executeUpdate();
                         }
                     }
+                    settingSecrets(c, name, put, drop);
                     return version;
                 }
             }

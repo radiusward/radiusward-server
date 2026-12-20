@@ -198,7 +198,7 @@ final class NasClientsApi implements HttpHandler {
                             422, List.of(new ConfigWrites.Problem("name", "a string, required")));
                 }
                 ConfigWrites.NasWritten w = database.writes()
-                        .createNas(name, JsonApi.settings(body), secrets(body, false), generate(body), by);
+                        .createNas(name, JsonApi.settings(body), JsonApi.secrets(body, false), generate(body), by);
                 written(exchange, 201, name, w);
             } else if (method.equals("PUT") && one.matches()) {
                 Long expected = JsonApi.ifMatch(exchange);
@@ -210,7 +210,7 @@ final class NasClientsApi implements HttpHandler {
                         .replaceNas(
                                 one.group(1),
                                 JsonApi.settings(body),
-                                secrets(body, true),
+                                JsonApi.secrets(body, true),
                                 generate(body),
                                 expected,
                                 by);
@@ -229,30 +229,6 @@ final class NasClientsApi implements HttpHandler {
         } catch (ConfigWrites.Refused e) {
             JsonApi.refused(exchange, e);
         }
-    }
-
-    /** {@code secrets}: an object of strings; on a replace a {@code null} removes that secret. */
-    private static Map<String, String> secrets(Map<String, Object> body, boolean nullRemoves)
-            throws ConfigWrites.Refused {
-        Object secrets = body.getOrDefault("secrets", Map.of());
-        if (!(secrets instanceof Map<?, ?> map)) {
-            throw new ConfigWrites.Refused(422, List.of(new ConfigWrites.Problem("secrets", "an object expected")));
-        }
-        Map<String, String> out = new TreeMap<>();
-        for (Map.Entry<?, ?> e : map.entrySet()) {
-            String key = String.valueOf(e.getKey());
-            if (e.getValue() == null && nullRemoves) {
-                out.put(key, null);
-            } else if (e.getValue() instanceof String v) {
-                out.put(key, v);
-            } else {
-                throw new ConfigWrites.Refused(
-                        422,
-                        List.of(new ConfigWrites.Problem(
-                                "secrets." + key, nullRemoves ? "a string, or null to remove it" : "a string")));
-            }
-        }
-        return out;
     }
 
     /** {@code generate}: the secrets the server makes, comma-separated ({@code "secret, tacacs.key"}). */

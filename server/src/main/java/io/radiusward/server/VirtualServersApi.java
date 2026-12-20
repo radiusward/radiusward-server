@@ -143,6 +143,7 @@ final class VirtualServersApi implements HttpHandler {
         ConfigRow row = database == null || !server.source(name).equals("database") ? null : database.row(name);
         if (row != null) { // V6c/V6d: what the API changes, and every server's ports
             json.field("version", row.version()).fields("settings", redacted(row.settings()));
+            secretNames(json, row);
             if (row.secret() != null) {
                 json.object("catchAll")
                         .field("entry", ConfigRowProperties.catchAllEntry(name))
@@ -160,18 +161,39 @@ final class VirtualServersApi implements HttpHandler {
     }
 
     /**
-     * Settings as shown: a value whose key names a secret ({@code password}, {@code secret}, {@code token}, {@code key})
-     * is never shown unless it only names where it comes from ({@code ${env:...}}).
+     * Settings as shown: a value whose key names a secret ({@code password}, {@code secret}, {@code token}, the keys
+     * {@link ConfigRowProperties#virtualServerSecret} names) is never shown unless it only names where it comes from
+     * ({@code ${env:...}}). A row written through the API holds them sealed apart, listed by name only (V6e); one
+     * written before may still hold them here. A TLS {@code .key} is the path of a file and is shown.
      */
     static java.util.Map<String, String> redacted(java.util.Map<String, String> settings) {
         java.util.Map<String, String> out = new java.util.TreeMap<>();
         settings.forEach((k, v) -> {
             String last = k.substring(k.lastIndexOf('.') + 1).toLowerCase(java.util.Locale.ROOT);
-            boolean secret =
-                    last.contains("password") || last.contains("secret") || last.equals("token") || last.equals("key");
+            boolean secret = ConfigRowProperties.virtualServerSecret(k)
+                    || last.contains("password")
+                    || last.contains("secret")
+                    || last.equals("token");
             out.put(k, secret && !v.trim().startsWith("${") ? "(hidden)" : v);
         });
         return out;
+    }
+
+    private static String refusedJson(String name, ConfigRow row, String why) {
+        JsonWriter json = new JsonWriter()
+                .field("name", name)
+                .field("source", "database")
+                .field("version", row.version())
+                .fields("settings", redacted(row.settings()));
+        secretNames(json, row);
+        return json.field("applied", false).field("refused", why).finish();
+    }
+
+    /** A row's secret settings by name only (V6e): what it has, never a value, sealed or not. */
+    private static void secretNames(JsonWriter json, ConfigRow row) {
+        json.array("secrets");
+        new java.util.TreeSet<>(row.secrets().keySet()).forEach(json::value);
+        json.end();
     }
 
     /** A row of the database that this server has not applied: its version, settings and why. */
@@ -179,17 +201,7 @@ final class VirtualServersApi implements HttpHandler {
         String name = row.name();
         String why = database.refusal(name); // null if it was applied meanwhile
         exchange.getResponseHeaders().set("ETag", "\"" + row.version() + "\"");
-        HttpJson.respond(
-                exchange,
-                200,
-                new JsonWriter()
-                        .field("name", name)
-                        .field("source", "database")
-                        .field("version", row.version())
-                        .fields("settings", redacted(row.settings()))
-                        .field("applied", false)
-                        .field("refused", why)
-                        .finish());
+        HttpJson.respond(exchange, 200, refusedJson(name, row, why));
     }
 
     /** Every server's ports of {@code name} from {@code server_port_state} (V6d); {@code stale}: not reported lately. */
@@ -262,15 +274,17 @@ final class VirtualServersApi implements HttpHandler {
                     throw new ConfigWrites.Refused(
                             422, java.util.List.of(new ConfigWrites.Problem("name", "a string, required")));
                 }
-                ConfigWrites.Written w = database.writes().create(n, JsonApi.settings(body), by);
+                ConfigWrites.Written w =
+                        database.writes().create(n, JsonApi.settings(body), JsonApi.secrets(body, false), by);
                 written(exchange, 201, n, w, failedPorts(n, w));
             } else if (method.equals("PUT") && one.matches()) {
                 Long expected = JsonApi.ifMatch(exchange);
                 if (expected == null) {
                     return;
                 }
-                ConfigWrites.Written w =
-                        database.writes().replace(one.group(1), JsonApi.settings(JsonApi.body(exchange)), expected, by);
+                java.util.Map<String, Object> body = JsonApi.body(exchange);
+                ConfigWrites.Written w = database.writes()
+                        .replace(one.group(1), JsonApi.settings(body), JsonApi.secrets(body, true), expected, by);
                 written(exchange, 200, one.group(1), w, failedPorts(one.group(1), w));
             } else if (method.equals("DELETE") && one.matches()) {
                 Long expected = JsonApi.ifMatch(exchange);

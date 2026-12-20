@@ -54,6 +54,11 @@ record ConfigRow(
         this(name, settings, version, null);
     }
 
+    /** This virtual server's row with its sealed secret settings by key (V6e). */
+    ConfigRow withSecrets(Map<String, String> sealed) {
+        return new ConfigRow(name, settings, version, problem, secret, previous, previousUntil, kind, sealed);
+    }
+
     /** A NAS entry's row, with its sealed secrets by key. */
     static ConfigRow nas(
             String name, Map<String, String> settings, long version, String problem, Map<String, String> secrets) {
