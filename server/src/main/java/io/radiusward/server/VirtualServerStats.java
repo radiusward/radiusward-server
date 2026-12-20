@@ -15,6 +15,14 @@ public final class VirtualServerStats {
     private final AtomicLongArray accounting;
     private final AtomicLongArray access;
     private final AtomicLongArray unknownNas;
+    /** What each NAS entry sends and is answered, and the unknown senders (ADR 0075). */
+    private final NasActivity nasActivity = new NasActivity();
+
+    /** Per NAS entry, and the unknown senders. */
+    NasActivity nas() {
+        return nasActivity;
+    }
+
     /** Access-Request decisions per virtual server: accepted, rejected, challenged, in turn. */
     private final AtomicLongArray decisions;
 

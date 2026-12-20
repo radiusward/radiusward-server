@@ -261,6 +261,19 @@ final class UdpAgent implements Agent {
         }
         if (virtualServerStats != null) {
             virtualServerStats.accounting(virtualServer, nas == null);
+            NasActivity activity = virtualServerStats.nas();
+            long now = System.currentTimeMillis();
+            if (nas != null) {
+                activity.request(nas, from == null ? null : from.getAddress(), true, now);
+            } else if (from != null) {
+                activity.unknown(
+                        activity.accountingSenders(),
+                        from.getAddress(),
+                        virtualServer,
+                        NasActivity.ACCOUNTING,
+                        packet,
+                        now);
+            }
         }
         requestEntry = directory.table().entry(virtualServer); // one read: its salt and name of one table
         userSalt = requestEntry.salt(); // its users are its own in the cluster (V3)

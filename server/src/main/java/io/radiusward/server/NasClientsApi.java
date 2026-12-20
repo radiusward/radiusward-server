@@ -67,13 +67,23 @@ final class NasClientsApi implements HttpHandler {
             writes(exchange, scope, path, method);
             return;
         }
+        if (path.equals(PATH + "/_unknown")) { // no entry's name starts with _
+            unknown(exchange, scope);
+            return;
+        }
         Map<String, Entry> all = entries();
+        NasActivity activity = server.virtualServerStats() == null
+                ? null
+                : server.virtualServerStats().nas();
+        if (activity != null) {
+            activity.keepOnly(all.keySet()); // entries a reload removed are forgotten
+        }
         if (path.equals(PATH) || path.equals(PATH + "/")) {
             String only = query(exchange, "virtual-server");
             JsonWriter json = new JsonWriter().array("nasClients");
             for (Entry e : all.values()) {
                 if (scope.reaches(e.virtualServer()) && (only == null || only.equals(e.virtualServer()))) {
-                    write(json.object(), e);
+                    write(json.object(), e, activity);
                     json.end();
                 }
             }
@@ -90,7 +100,42 @@ final class NasClientsApi implements HttpHandler {
             exchange.getResponseHeaders().set("ETag", "\"" + e.version() + "\"");
         }
         JsonWriter json = new JsonWriter();
-        write(json, e);
+        write(json, e, activity);
+        HttpJson.respond(exchange, 200, json.finish());
+    }
+
+    /**
+     * The recent senders that are no NAS entry of the virtual server they sent to, the latest first: refused, nothing
+     * answered (RFC 2865). Each with its address, virtual server, request kind, count, last time and NAS-Identifier.
+     */
+    private void unknown(HttpExchange exchange, ApiTokens.Scope scope) throws IOException {
+        JsonWriter json = new JsonWriter().array("unknown");
+        NasActivity activity = server.virtualServerStats() == null
+                ? null
+                : server.virtualServerStats().nas();
+        long ipv6 = 0;
+        if (activity != null) {
+            for (NasActivity.Unknown u : activity.unknown(i -> {
+                VirtualServers.VirtualServer v = server.virtualServers().byIndex(i);
+                return v == null ? null : v.name();
+            })) {
+                if (u.virtualServer().isEmpty() || !scope.reaches(u.virtualServer())) {
+                    continue;
+                }
+                json.object()
+                        .field("address", u.address())
+                        .field("virtualServer", u.virtualServer())
+                        .field("kind", u.kind())
+                        .field("requests", u.requests())
+                        .field(
+                                "lastSeen",
+                                java.time.Instant.ofEpochMilli(u.lastMillis()).toString())
+                        .field("nasIdentifier", u.nasIdentifier())
+                        .end();
+            }
+            ipv6 = scope.unrestricted() ? activity.unknown6() : 0;
+        }
+        json.end().field("unknownIpv6", ipv6);
         HttpJson.respond(exchange, 200, json.finish());
     }
 
@@ -163,7 +208,7 @@ final class NasClientsApi implements HttpHandler {
         return out;
     }
 
-    private static void write(JsonWriter json, Entry e) {
+    private static void write(JsonWriter json, Entry e, NasActivity activity) {
         json.field("name", e.name()).field("source", e.source()).field("virtualServer", e.virtualServer());
         if (e.version() >= 0) {
             json.field("version", e.version());
@@ -176,6 +221,23 @@ final class NasClientsApi implements HttpHandler {
         json.array("secrets");
         e.secrets().forEach(json::value);
         json.end();
+        if (activity != null) { // since this server started (ADR 0075)
+            NasActivity.Snapshot a = activity.of(e.name());
+            json.object("activity")
+                    .field("access", a.access())
+                    .field("accounting", a.accounting())
+                    .field("accepted", a.accepted())
+                    .field("rejected", a.rejected());
+            if (a.lastMillis() > 0) {
+                json.field(
+                        "lastSeen",
+                        java.time.Instant.ofEpochMilli(a.lastMillis()).toString());
+            }
+            if (!a.lastFrom().isEmpty()) {
+                json.field("lastFrom", a.lastFrom());
+            }
+            json.end();
+        }
     }
 
     private void writes(HttpExchange exchange, ApiTokens.Scope scope, String path, String method) throws IOException {
