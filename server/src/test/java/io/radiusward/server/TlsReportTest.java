@@ -82,10 +82,16 @@ class TlsReportTest {
         assertThat(report)
                 .contains("\"use\":\"radsec:lounge\",\"family\":\"radsec\",\"virtualServer\":\"lounge\"")
                 .contains("\"certificate\":\"db:lounge\"")
+                .as("a stored certificate's key comes with it: no path")
+                .doesNotContain("\"key\":")
                 .contains("\"ca\":\"" + pki.caPem + "\"")
                 .contains("\"revocation\":\"none\"")
                 .contains("\"reloads\":1,\"reloadFailures\":1")
                 .contains("\"sha256\":\"" + CertificateCheck.sha256(other.certificate()) + "\"")
                 .doesNotContain("lastError");
+        assertThat(TlsReport.of(Map.of("eap", c), f -> null).get("eap"))
+                .as("a file's key: its path, never its content")
+                .contains("\"certificate\":\"" + chain + "\",\"key\":\"" + key + "\"")
+                .doesNotContain("PRIVATE KEY");
     }
 }

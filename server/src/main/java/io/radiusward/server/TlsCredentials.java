@@ -297,6 +297,10 @@ final class TlsCredentials {
         return chain;
     }
 
+    Path keyFile() {
+        return key;
+    }
+
     Path caFile() {
         return ca;
     }
