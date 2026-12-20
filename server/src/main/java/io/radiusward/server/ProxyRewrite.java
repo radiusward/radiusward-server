@@ -50,6 +50,21 @@ final class ProxyRewrite {
         return pre.isEmpty() && add.isEmpty() && post.isEmpty() ? NONE : new ProxyRewrite(pre, add, post);
     }
 
+    /** The standard attributes left out of requests to the home servers ({@code pre-proxy.remove}). */
+    List<String> preRemove() {
+        return preRemoveNames;
+    }
+
+    /** The items added to those requests ({@code pre-proxy.add}), as written; empty for none. */
+    String preAdd() {
+        return preAddText;
+    }
+
+    /** The standard attributes left out of the home servers' answers ({@code post-proxy.remove}). */
+    List<String> postRemove() {
+        return postRemoveNames;
+    }
+
     boolean any() {
         return this != NONE;
     }

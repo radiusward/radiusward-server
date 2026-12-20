@@ -457,16 +457,57 @@ final class ConfigJdbc implements ConfigStore {
         });
     }
 
+    /** A table of reports by server: its statements as constants, so no SQL is put together from text. */
+    private enum Reports {
+        TLS(
+                "DELETE FROM server_tls_state WHERE server_id = ? OR updated_at < now() - interval '1 day'",
+                "INSERT INTO server_tls_state (server_id, use, report) VALUES (?, ?, ?)",
+                "SELECT server_id, use, report, updated_at, extract(epoch FROM now() - updated_at) FROM server_tls_state"
+                        + " WHERE updated_at >= now() - interval '1 day' ORDER BY server_id, use"),
+        PROXY(
+                "DELETE FROM server_proxy_state WHERE server_id = ? OR updated_at < now() - interval '1 day'",
+                "INSERT INTO server_proxy_state (server_id, proxy, report) VALUES (?, ?, ?)",
+                "SELECT server_id, proxy, report, updated_at, extract(epoch FROM now() - updated_at) FROM"
+                        + " server_proxy_state WHERE updated_at >= now() - interval '1 day' ORDER BY server_id, proxy");
+
+        private final String delete;
+        private final String insert;
+        private final String select;
+
+        Reports(String delete, String insert, String select) {
+            this.delete = delete;
+            this.insert = insert;
+            this.select = select;
+        }
+    }
+
     @Override
     public synchronized void tls(int serverId, Map<String, String> reports) throws SQLException {
+        write(Reports.TLS, serverId, reports);
+    }
+
+    @Override
+    public synchronized List<TlsStateRow> tls() throws SQLException {
+        return read(Reports.TLS);
+    }
+
+    @Override
+    public synchronized void proxy(int serverId, Map<String, String> reports) throws SQLException {
+        write(Reports.PROXY, serverId, reports);
+    }
+
+    @Override
+    public synchronized List<TlsStateRow> proxy() throws SQLException {
+        return read(Reports.PROXY);
+    }
+
+    private void write(Reports table, int serverId, Map<String, String> reports) throws SQLException {
         transaction(c -> {
-            try (PreparedStatement d = c.prepareStatement(
-                    "DELETE FROM server_tls_state WHERE server_id = ?" + " OR updated_at < now() - interval '1 day'")) {
+            try (PreparedStatement d = c.prepareStatement(table.delete)) {
                 d.setInt(1, serverId);
                 d.executeUpdate();
             }
-            try (PreparedStatement st =
-                    c.prepareStatement("INSERT INTO server_tls_state (server_id, use, report)" + " VALUES (?, ?, ?)")) {
+            try (PreparedStatement st = c.prepareStatement(table.insert)) {
                 for (Map.Entry<String, String> r : new java.util.TreeMap<>(reports).entrySet()) {
                     st.setInt(1, serverId);
                     st.setString(2, r.getKey());
@@ -479,13 +520,10 @@ final class ConfigJdbc implements ConfigStore {
         });
     }
 
-    @Override
-    public synchronized List<TlsStateRow> tls() throws SQLException {
+    private List<TlsStateRow> read(Reports table) throws SQLException {
         return transaction(c -> {
             List<TlsStateRow> out = new java.util.ArrayList<>();
-            try (PreparedStatement st = c.prepareStatement("SELECT server_id, use, report, updated_at,"
-                            + " extract(epoch FROM now() - updated_at) FROM server_tls_state"
-                            + " WHERE updated_at >= now() - interval '1 day' ORDER BY server_id, use");
+            try (PreparedStatement st = c.prepareStatement(table.select);
                     ResultSet rs = st.executeQuery()) {
                 while (rs.next()) {
                     out.add(new TlsStateRow(

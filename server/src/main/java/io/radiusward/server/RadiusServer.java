@@ -878,6 +878,11 @@ public final class RadiusServer implements AutoCloseable {
         return state.metrics();
     }
 
+    /** What each proxy of this server does (S13), as JSON by the first virtual server that uses it. */
+    java.util.SortedMap<String, String> proxyReports() {
+        return ProxyReport.of(authAgent, virtualServers.all());
+    }
+
     /** Every TLS context this server serves, by use ({@code radsec:lounge}, ...): what each loaded (ADR 0076, C3). */
     java.util.SortedMap<String, TlsCredentials> tlsInUse() {
         return state.credentials();

@@ -87,6 +87,7 @@ final class Proxy {
     private final int[] sent;
     private final int[] generation;
     private final long[] deadline;
+    private final long[] sentAt; // when each slot was last sent (nanoTime), for the round trip
     private final long[] cacheKey;
     private final long[] route;
     private final InetSocketAddress[] from;
@@ -161,6 +162,7 @@ final class Proxy {
         sent = new int[capacity];
         generation = new int[capacity];
         deadline = new long[capacity];
+        sentAt = new long[capacity];
         cacheKey = new long[capacity];
         route = new long[capacity];
         from = new InetSocketAddress[capacity];
@@ -273,6 +275,7 @@ final class Proxy {
             h.counts.increment(Counter.RESENT);
         }
         deadline[slot] = now + config.timeout().toNanos();
+        sentAt[slot] = now;
         if (h.waitingSince == 0) {
             h.waitingSince = now;
         }
@@ -285,6 +288,7 @@ final class Proxy {
     private void transmitTls(HomeState h, int slot, long now) {
         sent[slot] = config.retries() + 1;
         deadline[slot] = now + config.timeout().toNanos() * (config.retries() + 1);
+        sentAt[slot] = now;
         if (h.waitingSince == 0) {
             h.waitingSince = now;
         }
@@ -388,6 +392,7 @@ final class Proxy {
                 h.slotById[id] = -1;
                 h.statusId = -1;
                 homes.alive(h);
+                h.answered(now - h.statusSentAt);
             }
             return;
         }
@@ -406,6 +411,7 @@ final class Proxy {
             return;
         }
         homes.alive(h);
+        h.answered(now - sentAt[slot]);
         h.counts.increment(
                 code == RadiusCode.ACCESS_ACCEPT
                         ? Counter.ACCEPTED
@@ -448,6 +454,7 @@ final class Proxy {
             return;
         }
         h.statusId = id;
+        h.statusSentAt = now; // the poll's clock, as the answer's
         random.nextBytes(h.statusAuthenticator);
         sending.putByte(0, (byte) RadiusCode.STATUS_SERVER);
         sending.putByte(1, (byte) id);
@@ -490,6 +497,11 @@ final class Proxy {
 
     int inFlight() {
         return capacity - freeCount;
+    }
+
+    /** The realms looked up in DNS, as kept; empty without discovery. */
+    List<DiscoveredRealms.Lookup> discoveredRealms() {
+        return discovered == null ? List.of() : discovered.lookups();
     }
 
     List<HomeState> homes() {

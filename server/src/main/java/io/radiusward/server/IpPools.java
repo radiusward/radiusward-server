@@ -13,6 +13,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -106,9 +107,35 @@ final class IpPools {
 
     /** {@code auth.pools} and {@code auth.pool.*}; {@code null} without pools. Creates and fills the table. */
     static IpPools from(Config config) {
+        Map<String, Pool> pools = definitions(config);
+        if (pools.isEmpty()) {
+            return null;
+        }
+        Properties properties = properties(config);
+        String url = config.string("auth.pool.sql.url");
+        boolean sessions = config.bool("auth.pool.sessions", true);
+        try {
+            fill(url, properties, pools.values());
+        } catch (SQLException e) {
+            // the database may come later; allocations fail (no answer) until the table exists
+            LOG.warn("IP pools: could not prepare the table: {}", e.toString());
+        }
+        return new IpPools(pools, sql(url, properties, sessions));
+    }
+
+    /** The JDBC user and password of the pools. */
+    static Properties properties(Config config) {
+        Properties properties = new Properties();
+        properties.setProperty("user", config.string("auth.pool.sql.user", ""));
+        properties.setProperty("password", config.string("auth.pool.sql.password", ""));
+        return properties;
+    }
+
+    /** The pools of {@code auth.pools} as configured, by name; empty without. Touches no database. */
+    static Map<String, Pool> definitions(Config config) {
         List<String> names = config.list("auth.pools", List.of());
         if (names.isEmpty()) {
-            return null;
+            return Map.of();
         }
         Map<String, Pool> pools = new LinkedHashMap<>();
         for (String raw : names) {
@@ -164,18 +191,105 @@ final class IpPools {
                             attribute,
                             prefixes));
         }
-        Properties properties = new Properties();
-        properties.setProperty("user", config.string("auth.pool.sql.user", ""));
-        properties.setProperty("password", config.string("auth.pool.sql.password", ""));
-        String url = config.string("auth.pool.sql.url");
-        boolean sessions = config.bool("auth.pool.sessions", true);
-        try {
-            fill(url, properties, pools.values());
-        } catch (SQLException e) {
-            // the database may come later; allocations fail (no answer) until the table exists
-            LOG.warn("IP pools: could not prepare the table: {}", e.toString());
+        return pools;
+    }
+
+    /** How many addresses or prefixes {@code pool} has. */
+    static long size(Pool pool) {
+        if (!pool.prefixes().isEmpty()) {
+            return pool.prefixes().size();
         }
-        return new IpPools(pools, sql(url, properties, sessions));
+        long size = 0;
+        for (long[] r : pool.ranges()) {
+            size += r[1] - r[0] + 1;
+        }
+        return size;
+    }
+
+    /** Its ranges as written: {@code a.b.c.d-e.f.g.h}, one address as itself. */
+    static List<String> rangesText(Pool pool) {
+        List<String> out = new ArrayList<>();
+        for (long[] r : pool.ranges()) {
+            out.add(r[0] == r[1] ? text(r[0]) : text(r[0]) + "-" + text(r[1]));
+        }
+        return out;
+    }
+
+    /** A lease of {@code ip_pool} as the API shows it (S13): the address and, with an open session, its own. */
+    record Lease(
+            String address,
+            String user,
+            String device,
+            Instant expires,
+            String sessionUser,
+            String nas,
+            Instant started) {}
+
+    /** An entry in use: its lease holds, or (with {@code auth.pool.sessions}) an open session has it. */
+    private static final String IN_USE_NOW = "(p.expires_at > now() OR s.session_key IS NOT NULL)";
+
+    private static final String SESSION_JOIN = " LEFT JOIN LATERAL (SELECT session_key, user_name, nas_ip, started_at"
+            + " FROM accounting_session s WHERE s.stopped_at IS NULL AND (s.framed_ip = p.address OR (p.device IS NOT"
+            + " NULL AND s.calling_station_id = p.device)) ORDER BY s.started_at DESC LIMIT 1) s ON true";
+
+    private static final String NO_SESSION_JOIN = " LEFT JOIN LATERAL (SELECT NULL::text AS session_key, NULL::text"
+            + " AS user_name, NULL::inet AS nas_ip, NULL::timestamptz AS started_at) s ON true";
+
+    /** Pool {@code pool}'s entries in use now, at most {@code limit}, those of {@code q} (address, user, device). */
+    static List<Lease> leases(Config config, String pool, String q, int limit) throws SQLException {
+        String sql = "SELECT abbrev(p.address), p.user_name, p.device, p.expires_at, s.user_name, host(s.nas_ip),"
+                + " s.started_at FROM ip_pool p"
+                + (config.bool("auth.pool.sessions", true) ? SESSION_JOIN : NO_SESSION_JOIN)
+                + " WHERE p.pool = ? AND " + IN_USE_NOW
+                + " AND (? = '' OR abbrev(p.address) LIKE ? OR p.user_name ILIKE ? OR p.device ILIKE ?"
+                + " OR s.user_name ILIKE ?) ORDER BY p.address LIMIT ?";
+        String like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
+        try (Connection c = DriverManager.getConnection(config.string("auth.pool.sql.url"), properties(config));
+                PreparedStatement s = c.prepareStatement(sql)) {
+            s.setQueryTimeout(5);
+            s.setString(1, pool);
+            s.setString(2, q);
+            for (int i = 3; i <= 6; i++) {
+                s.setString(i, like);
+            }
+            s.setInt(7, limit);
+            List<Lease> out = new ArrayList<>();
+            try (ResultSet r = s.executeQuery()) {
+                while (r.next()) {
+                    out.add(new Lease(
+                            r.getString(1),
+                            r.getString(2),
+                            r.getString(3),
+                            instant(r.getTimestamp(4)),
+                            r.getString(5),
+                            r.getString(6),
+                            instant(r.getTimestamp(7))));
+                }
+            }
+            return out;
+        }
+    }
+
+    /** How many entries of each pool of {@code config} are in use now, by pool. */
+    static Map<String, Long> inUse(Config config) throws SQLException {
+        String sql = "SELECT p.pool, count(*) FROM ip_pool p"
+                + (config.bool("auth.pool.sessions", true) ? SESSION_JOIN : NO_SESSION_JOIN)
+                + " WHERE " + IN_USE_NOW + " GROUP BY p.pool";
+        Map<String, Long> out = new LinkedHashMap<>();
+        try (Connection c = DriverManager.getConnection(config.string("auth.pool.sql.url"), properties(config));
+                PreparedStatement s = c.prepareStatement(sql)) {
+            s.setQueryTimeout(5);
+            try (ResultSet r = s.executeQuery()) {
+                while (r.next()) {
+                    out.put(r.getString(1), r.getLong(2));
+                }
+            }
+        }
+        return out;
+    }
+
+    private static Instant instant(java.sql.Timestamp t) {
+        return t == null || t.getTime() <= -62_000_000_000_000L ? null : t.toInstant();
     }
 
     /** {@code a.b.c.d-e.f.g.h}, {@code a.b.c.d/n} or one address; as {first, last}. */

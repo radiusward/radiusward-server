@@ -19,6 +19,21 @@ final class HomeState {
     long waitingSince; // first request sent since the last answer; 0 while answered
     long nextStatus;
     int statusId = -1;
+    long statusSentAt; // nanoTime of the last Status-Server probe
+
+    /** When it last answered (wall clock, ms), 0 never; written by the proxy's thread, read by the API (S13). */
+    volatile long lastAnswerMillis;
+
+    /** Its round trip, smoothed over the last answers (an eighth of each new one); 0 before one. */
+    volatile long roundTripNanos;
+
+    /** An answer after {@code nanos}: its round trip counts in. On the proxy's thread; allocates nothing. */
+    void answered(long nanos) {
+        long r = roundTripNanos;
+        roundTripNanos = r == 0 ? nanos : r + (nanos - r) / 8;
+        lastAnswerMillis = System.currentTimeMillis();
+    }
+
     final HomeConnection tls; // RadSec, TCP or DTLS home servers (ADR 0055); null over UDP
 
     HomeState(int index, ProxyConfig.Home config) {
