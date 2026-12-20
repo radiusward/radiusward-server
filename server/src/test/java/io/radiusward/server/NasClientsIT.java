@@ -102,6 +102,12 @@ class NasClientsIT {
             try (RadiusServer radius = RadiusServer.fromConfig(start, NasRegistry.from(start), AuthPlugins.NONE)) {
                 radius.configDatabase(db);
                 db.reloadCheck(radius::checkReload);
+                db.activity(
+                        radius.virtualServerStats().nas(),
+                        i -> radius.virtualServers().byIndex(i) == null
+                                ? null
+                                : radius.virtualServers().byIndex(i).name(),
+                        Duration.ofMillis(200));
                 db.start(radius::reload, 1, radius::portRows);
                 ApiTokens tokens = ApiTokens.of("config.api.token", TOKEN, radius.virtualServers());
                 com.sun.net.httpserver.HttpServer http =
@@ -186,6 +192,48 @@ class NasClientsIT {
                     assertThat(get(client, MARINA_TOKEN, nas + "/_unknown").body())
                             .as("another virtual server's unknown senders are not marina's to see")
                             .doesNotContain("harbour");
+
+                    // kept in the configuration database: written by this server, added up with another's, and read
+                    // back by a server that starts again
+                    io.radiusward.testing.Await.until(Duration.ofSeconds(10), "harbour-sw's activity written", () -> {
+                        try (Connection c = postgres.connect();
+                                var rs = c.createStatement()
+                                        .executeQuery("SELECT accepted FROM radiusward_config.nas_client_activity"
+                                                + " WHERE server_id = 1 AND name = 'harbour-sw'")) {
+                            return rs.next() && rs.getLong(1) == 1;
+                        } catch (java.sql.SQLException ex) {
+                            return false;
+                        }
+                    });
+                    try (Connection c = postgres.connect()) {
+                        c.createStatement()
+                                .executeUpdate("INSERT INTO radiusward_config.nas_client_activity (server_id, name,"
+                                        + " access, accounting, accepted, rejected, last_seen, last_from) VALUES"
+                                        + " (2, 'harbour-sw', 5, 7, 4, 1, now() + interval '1 minute', '10.9.9.9')");
+                        c.createStatement()
+                                .executeUpdate("INSERT INTO radiusward_config.nas_unknown_sender (server_id, address,"
+                                        + " virtual_server, kind, requests, last_seen, nas_identifier) VALUES"
+                                        + " (2, '198.51.100.77', 'harbour', 'Accounting-Request', 3, now(), 'sw-77')");
+                    }
+                    assertThat(get(client, TOKEN, nas + "/harbour-sw").body())
+                            .as("server 2's counts added to this one's; its later request is the last one")
+                            .contains("\"accounting\":7,")
+                            .contains("\"accepted\":5,")
+                            .contains("\"rejected\":1")
+                            .contains("\"lastFrom\":\"10.9.9.9\"");
+                    assertThat(get(client, TOKEN, nas + "/_unknown").body())
+                            .as("server 2's unknown sender listed too")
+                            .contains("\"address\":\"198.51.100.77\",\"virtualServer\":\"harbour\"")
+                            .contains("\"nasIdentifier\":\"sw-77\"");
+                    NasActivity restarted = new NasActivity();
+                    restarted.restore(
+                            db.activityRows().stream()
+                                    .filter(r -> r.serverId() == 1)
+                                    .toList(),
+                            java.util.List.of());
+                    assertThat(restarted.of("harbour-sw").accepted())
+                            .as("a server that starts again goes on from what it wrote")
+                            .isEqualTo(1);
 
                     var marina = get(client, MARINA_TOKEN, nas);
                     assertThat(marina.body())

@@ -524,6 +524,106 @@ final class ConfigJdbc implements ConfigStore {
     }
 
     @Override
+    public synchronized void activity(
+            int serverId, List<NasActivityRows.Activity> changed, List<NasActivityRows.Unknown> unknown)
+            throws SQLException {
+        transaction(c -> {
+            try (PreparedStatement st = c.prepareStatement("INSERT INTO nas_client_activity (server_id, name, access,"
+                    + " accounting, accepted, rejected, last_seen, last_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                    + " ON CONFLICT (server_id, name) DO UPDATE SET access = EXCLUDED.access,"
+                    + " accounting = EXCLUDED.accounting, accepted = EXCLUDED.accepted, rejected = EXCLUDED.rejected,"
+                    + " last_seen = EXCLUDED.last_seen, last_from = EXCLUDED.last_from, updated_at = now()")) {
+                for (NasActivityRows.Activity r : changed) {
+                    st.setInt(1, serverId);
+                    st.setString(2, r.name());
+                    st.setLong(3, r.access());
+                    st.setLong(4, r.accounting());
+                    st.setLong(5, r.accepted());
+                    st.setLong(6, r.rejected());
+                    st.setTimestamp(7, r.lastSeen() == null ? null : java.sql.Timestamp.from(r.lastSeen()));
+                    st.setString(8, r.lastFrom());
+                    st.addBatch();
+                }
+                st.executeBatch();
+            }
+            try (PreparedStatement st = c.prepareStatement("INSERT INTO nas_unknown_sender (server_id, address,"
+                    + " virtual_server, kind, requests, last_seen, nas_identifier) VALUES (?, ?, ?, ?, ?, ?, ?)"
+                    + " ON CONFLICT (server_id, address, virtual_server) DO UPDATE SET kind = EXCLUDED.kind,"
+                    + " requests = EXCLUDED.requests, last_seen = EXCLUDED.last_seen,"
+                    + " nas_identifier = EXCLUDED.nas_identifier")) {
+                for (NasActivityRows.Unknown u : unknown) {
+                    st.setInt(1, serverId);
+                    st.setString(2, u.address());
+                    st.setString(3, u.virtualServer());
+                    st.setString(4, u.kind());
+                    st.setLong(5, u.requests());
+                    st.setTimestamp(6, java.sql.Timestamp.from(u.lastSeen()));
+                    st.setString(7, u.nasIdentifier());
+                    st.addBatch();
+                }
+                st.executeBatch();
+            }
+            try (PreparedStatement d =
+                    c.prepareStatement("DELETE FROM nas_unknown_sender WHERE last_seen < now() - interval '1 day'")) {
+                d.executeUpdate();
+            }
+            return null;
+        });
+    }
+
+    @Override
+    public synchronized List<NasActivityRows.Activity> activity(int serverId) throws SQLException {
+        try (PreparedStatement st = connection()
+                .prepareStatement("SELECT server_id, name, access, accounting, accepted,"
+                        + " rejected, last_seen, last_from FROM nas_client_activity WHERE ? < 0 OR server_id = ?"
+                        + " ORDER BY server_id, name")) {
+            st.setInt(1, serverId);
+            st.setInt(2, serverId);
+            try (ResultSet rs = st.executeQuery()) {
+                List<NasActivityRows.Activity> out = new ArrayList<>();
+                while (rs.next()) {
+                    java.sql.Timestamp seen = rs.getTimestamp(7);
+                    out.add(new NasActivityRows.Activity(
+                            rs.getInt(1),
+                            rs.getString(2),
+                            rs.getLong(3),
+                            rs.getLong(4),
+                            rs.getLong(5),
+                            rs.getLong(6),
+                            seen == null ? null : seen.toInstant(),
+                            rs.getString(8)));
+                }
+                return out;
+            }
+        }
+    }
+
+    @Override
+    public synchronized List<NasActivityRows.Unknown> unknownSenders(int serverId) throws SQLException {
+        try (PreparedStatement st = connection()
+                .prepareStatement("SELECT server_id, address, virtual_server, kind,"
+                        + " requests, last_seen, nas_identifier FROM nas_unknown_sender WHERE (? < 0 OR server_id = ?)"
+                        + " AND last_seen >= now() - interval '1 day' ORDER BY last_seen DESC")) {
+            st.setInt(1, serverId);
+            st.setInt(2, serverId);
+            try (ResultSet rs = st.executeQuery()) {
+                List<NasActivityRows.Unknown> out = new ArrayList<>();
+                while (rs.next()) {
+                    out.add(new NasActivityRows.Unknown(
+                            rs.getInt(1),
+                            rs.getString(2),
+                            rs.getString(3),
+                            rs.getString(4),
+                            rs.getLong(5),
+                            rs.getTimestamp(6).toInstant(),
+                            rs.getString(7)));
+                }
+                return out;
+            }
+        }
+    }
+
+    @Override
     public synchronized List<PortStateRow> ports(String virtualServer, Duration stale) throws SQLException {
         try (PreparedStatement st = connection()
                 .prepareStatement("SELECT server_id, virtual_server, transport, address, port, state, error,"

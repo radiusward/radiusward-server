@@ -196,6 +196,7 @@ final class ConfigDatabase implements AutoCloseable {
                         check(reload);
                         if (ports != null && source instanceof ConfigStore store) {
                             writePorts(store, serverId, ports.get());
+                            writeActivity(store, serverId);
                         }
                     } catch (RuntimeException e) {
                         LOG.warn("configuration database check failed: {}", e.toString());
@@ -537,6 +538,58 @@ final class ConfigDatabase implements AutoCloseable {
     }
 
     private String portsError;
+
+    private NasActivity activity; // this server's NAS activity (ADR 0075); null: none written
+    private java.util.function.IntFunction<String> virtualServerNames;
+    private Duration activityEvery = Duration.ofSeconds(30);
+    private long activityWrittenNanos;
+    private boolean activityRestored;
+    private String activityError;
+
+    /** Writes {@code activity} every {@code every} with the port state, its virtual servers named by {@code names}. */
+    void activity(NasActivity activity, java.util.function.IntFunction<String> names, Duration every) {
+        this.activity = activity;
+        this.virtualServerNames = names;
+        this.activityEvery = every;
+    }
+
+    /**
+     * This server's NAS activity, every {@code config.sql.activity}: off the packet path, on this thread. Before the
+     * first write the server reads back what it wrote before it started, so its totals go on from there; then only
+     * entries that changed are written. A failure is logged once and tried again next time: the counters are totals.
+     */
+    private void writeActivity(ConfigStore store, int serverId) {
+        if (activity == null
+                || (activityRestored && System.nanoTime() - activityWrittenNanos < activityEvery.toNanos())) {
+            return;
+        }
+        try {
+            if (!activityRestored) {
+                activity.restore(store.activity(serverId), store.unknownSenders(serverId));
+                activityRestored = true;
+            }
+            List<NasActivityRows.Activity> changed = activity.changed(serverId);
+            store.activity(serverId, changed, activity.unknownRows(serverId, virtualServerNames));
+            activity.written(changed);
+            activityWrittenNanos = System.nanoTime();
+            activityError = null;
+        } catch (SQLException e) {
+            if (!Objects.equals(activityError, e.getMessage())) {
+                LOG.warn("configuration database: NAS activity not written: {}", e.getMessage());
+            }
+            activityError = e.getMessage();
+        }
+    }
+
+    /** Every server's NAS activity rows, for the API; empty without a store. */
+    List<NasActivityRows.Activity> activityRows() throws SQLException {
+        return source instanceof ConfigStore store ? store.activity(-1) : List.of();
+    }
+
+    /** Every server's unknown senders of the last day, for the API; empty without a store. */
+    List<NasActivityRows.Unknown> unknownSenderRows() throws SQLException {
+        return source instanceof ConfigStore store ? store.unknownSenders(-1) : List.of();
+    }
 
     private void writePorts(ConfigStore store, int serverId, List<PortStateRow> rows) {
         try {

@@ -84,4 +84,49 @@ class NasActivityTest {
                 .as("kept up to its limit")
                 .hasSize(NasActivity.NAS_IDENTIFIER_MAX);
     }
+
+    @Test
+    void whatAServerWroteBeforeItStartedIsGoneOnFromAndOnlyChangesAreWrittenAgain() throws Exception {
+        java.time.Instant earlier = java.time.Instant.ofEpochMilli(500);
+        activity.restore(
+                java.util.List.of(new NasActivityRows.Activity(1, "wlc", 10, 20, 8, 2, earlier, "10.0.4.9")),
+                java.util.List.of());
+        assertThat(activity.of("wlc")).isEqualTo(new NasActivity.Snapshot(10, 20, 8, 2, 500, "10.0.4.9"));
+        assertThat(activity.changed(1)).as("nothing new since it was written").isEmpty();
+        activity.request(wlc, InetAddress.getByName("10.0.4.12"), false, 1_000);
+        activity.decided(wlc, AccessHandler.ACCEPT);
+        var changed = activity.changed(1);
+        assertThat(changed).singleElement().satisfies(r -> {
+            assertThat(r.access()).isEqualTo(11);
+            assertThat(r.accepted()).isEqualTo(9);
+            assertThat(r.lastFrom()).isEqualTo("10.0.4.12");
+        });
+        activity.written(changed);
+        assertThat(activity.changed(1))
+                .as("written: not again until it changes")
+                .isEmpty();
+        activity.keepOnly(Set.of());
+        assertThat(activity.rows(1))
+                .as("removed by a reload: its earlier counts too")
+                .isEmpty();
+    }
+
+    @Test
+    void everyServersRowsAddUpWithTheLatestRequestOfAny() {
+        java.time.Instant t1 = java.time.Instant.ofEpochMilli(1_000);
+        java.time.Instant t2 = java.time.Instant.ofEpochMilli(2_000);
+        var totals = NasActivityRows.total(java.util.List.of(
+                new NasActivityRows.Activity(1, "wlc", 1, 2, 1, 0, t2, "10.0.4.12"),
+                new NasActivityRows.Activity(2, "wlc", 5, 7, 4, 1, t1, "10.0.4.13"),
+                new NasActivityRows.Activity(2, "core", 3, 0, 3, 0, null, null)));
+        assertThat(totals.get("wlc")).isEqualTo(new NasActivity.Snapshot(6, 9, 5, 1, 2_000, "10.0.4.12"));
+        assertThat(totals.get("core")).isEqualTo(new NasActivity.Snapshot(3, 0, 3, 0, 0, ""));
+        var unknown = NasActivityRows.unknownTotal(java.util.List.of(
+                new NasActivityRows.Unknown(1, "10.0.6.33", "harbour", "Access-Request", 2, t1, ""),
+                new NasActivityRows.Unknown(2, "10.0.6.33", "harbour", "Accounting-Request", 3, t2, "sw-15"),
+                new NasActivityRows.Unknown(2, "198.51.100.7", "default", "Access-Request", 1, t1, "")));
+        assertThat(unknown.getFirst())
+                .isEqualTo(new NasActivity.Unknown("10.0.6.33", "harbour", "Accounting-Request", 5, 2_000, "sw-15"));
+        assertThat(unknown).hasSize(2);
+    }
 }

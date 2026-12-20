@@ -5,3 +5,4 @@ V3__server_port_state.sql
 V4__server_port_state_address.sql
 V5__nas_client.sql
 V6__virtual_server_setting_secret.sql
+V7__nas_client_activity.sql

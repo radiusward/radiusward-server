@@ -105,6 +105,16 @@ public final class ServerMain {
             if (rows != null) {
                 radiusServer.configDatabase(rows);
                 rows.reloadCheck(radiusServer::checkReload); // a write a reload would refuse is refused (V6c)
+                if (radiusServer.virtualServerStats() != null) { // ADR 0075: every server's counts, kept over restarts
+                    rows.activity(
+                            radiusServer.virtualServerStats().nas(),
+                            i -> {
+                                VirtualServers.VirtualServer v =
+                                        radiusServer.virtualServers().byIndex(i);
+                                return v == null ? null : v.name();
+                            },
+                            config.duration("config.sql.activity", java.time.Duration.ofSeconds(30)));
+                }
                 rows.start(radiusServer::reload, serverConfig.serverId(), radiusServer::portRows); // config.sql.poll
             }
             onHangUp(reload);
