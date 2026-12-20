@@ -418,11 +418,13 @@ def run_section(run):
 
 def trend_section(runs):
     by_env = {}
-    for run in runs:
-        by_env.setdefault(run["environment"].get("where", "?"), []).append(run)
+    for run in runs:  # one line per environment and CPU: a runner on another CPU is not a change of radiusward
+        env = run["environment"]
+        key = env.get("where", "?") + (f' · {env["cpu_model"]}' if env.get("cpu_model") else "")
+        by_env.setdefault(key, []).append(run)
     parts = ['<section class="card"><h2>Trend</h2><p class="muted small">Every run per environment, to see whether a '
-             'change made radiusward slower. On a shared machine single runs vary; read the direction, not one '
-             'point.</p>']
+             'change made radiusward slower, per environment and CPU: shared runners come with different CPUs, '
+             'which alone moves the numbers. Single runs vary; read the direction, not one point.</p>']
     for where, rs in by_env.items():
         if len(rs) < 1:
             continue

@@ -252,6 +252,15 @@ class EapLoadTest {
         assertThat(s.maxMicros()).isEqualTo(3_050_000);
         assertThat(s.p90Micros()).isEqualTo(2_400_000);
         assertThat(s.p999Micros()).isEqualTo(3_050_000);
+        assertThat(EapLoad.Spread.steadyCount(starts))
+                .as("started after the first 10 s")
+                .isEqualTo(7);
+        assertThat(EapLoad.Spread.steadyP99(latencies, starts))
+                .as("the 2.4 s login at the start is left out; the 3.05 s one later is not")
+                .isEqualTo(3_050_000);
+        assertThat(EapLoad.Spread.steadyP99(new long[] {2_400_000}, new long[] {1_000_000}))
+                .as("none after the first 10 s")
+                .isZero();
         EapLoad.Spread none = EapLoad.Spread.of(new long[0], new long[0], 3_000_000);
         assertThat(none.slow()).isZero();
         assertThat(none.maxMicros()).isZero();
@@ -263,6 +272,7 @@ class EapLoadTest {
         assertThat(r.out())
                 .containsPattern(
                         "eap: latency p90 [\\d.]+ ms, p99\\.9 [\\d.]+ ms, max [\\d.]+ ms; over 500 ms \\d+ \\(\\d+ in the first 10 s,"
-                                + " \\d+ waited for a resend\\)");
+                                + " \\d+ waited for a resend\\)")
+                .containsPattern("eap: after the first 10 s: p99 [\\d.]+ ms over \\d+ logins");
     }
 }

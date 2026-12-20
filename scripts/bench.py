@@ -82,6 +82,9 @@ EAP = re.compile(r"^eap: started (\d+), accepted (\d+), rejected (\d+), failed (
                  r" (\d+) resumed, (\d+) rounds on average\); latency p50 ([\d.]+) ms, p99 ([\d.]+) ms")
 EAP_SPREAD = re.compile(r"^eap: latency p90 ([\d.]+) ms, p99\.9 ([\d.]+) ms, max ([\d.]+) ms; over (\d+) ms (\d+)"
                         r" \((\d+) in the first (\d+) s, (\d+) waited for a resend\)")
+# the p99 of the logins started after the generator's first seconds: a fresh generator's own JVM and first handshakes
+# are cold, so a step is judged by this one (the full p99 and the early slow logins are kept beside it)
+EAP_STEADY = re.compile(r"^eap: after the first (\d+) s: p99 ([\d.]+) ms over (\d+) logins")
 ACCESS = re.compile(r"^access: sent (\d+) \((\d+) with a wrong password\), accepted (\d+), rejected (\d+), challenged (\d+),"
                     r" timeouts (\d+), unexpected (\d+); latency p50 ([\d.]+) ms, p99 ([\d.]+) ms")
 
@@ -544,7 +547,7 @@ class Remote(threading.Thread):
 
 def combine(outputs, target, workload, seconds):
     """The generators' summaries as one step; the achieved rate counts answered requests over the step's length."""
-    loads, accesses, storms, eaps, spreads = [], [], [], [], []
+    loads, accesses, storms, eaps, spreads, steadies = [], [], [], [], [], []
     for out in outputs:
         for line in out.splitlines():
             if (m := STORM.match(line)):
@@ -557,6 +560,8 @@ def combine(outputs, target, workload, seconds):
                 eaps.append([float(x) for x in m.groups()])
             if (m := EAP_SPREAD.match(line)):
                 spreads.append([float(x) for x in m.groups()])
+            if (m := EAP_STEADY.match(line)):
+                steadies.append([float(x) for x in m.groups()])
     step = {"target_rps": target, "generators": len(outputs)}
     rps = 0.0
     p99s, p50s = [], []
@@ -596,7 +601,12 @@ def combine(outputs, target, workload, seconds):
                 "slow": int(sum(s[4] for s in spreads)), "slow_early": int(sum(s[5] for s in spreads)),
                 "early_s": int(spreads[0][6]), "slow_resent": int(sum(s[7] for s in spreads))})
         rps += step["eap"]["rps"]
-        p99s.append(step["eap"]["p99_ms"])
+        if steadies and sum(s[2] for s in steadies) > 0:  # judged after each generator's own warm-up
+            step["eap"]["steady_after_s"] = int(steadies[0][0])
+            step["eap"]["steady_p99_ms"] = round(max(s[1] for s in steadies), 1)
+            p99s.append(step["eap"]["steady_p99_ms"])
+        else:  # an older radclient, or a step too short to have a steady part
+            p99s.append(step["eap"]["p99_ms"])
     step["rps"] = round(rps, 1)
     step["p99_ms"] = max(p99s) if p99s else None
     if storms:  # each generator: from closing its connections until every one of them was open again
@@ -689,7 +699,8 @@ def verdict(step, limit_ms):
         server = True
     if step.get("p99_ms") is not None and step["p99_ms"] > limit_ms:
         slow = e.get("slow")
-        reasons.append(f"p99 {step['p99_ms']} ms > {limit_ms} ms" + (
+        steady = " after the first {} s".format(e["steady_after_s"]) if "steady_p99_ms" in e else ""
+        reasons.append(f"p99{steady} {step['p99_ms']} ms > {limit_ms} ms" + (
             f" ({slow} logins over {e['slow_over_ms']} ms: {e['slow_early']} in the first {e['early_s']} s,"
             f" {e['slow_resent']} waited for a resend)" if slow else ""))
         server = True
@@ -727,6 +738,20 @@ def only_slow(step):
     """Whether latency was the step's only problem: every request answered, nothing restarted. Such a step may have
     met a noisy moment on a shared host and is worth one more try; a lost request or a crash is not noise."""
     return bool(step["problems"]) and not step["load_limited"] and all(p.startswith("p99 ") for p in step["problems"])
+
+
+def host_cpus():
+    """The CPUs of the host the generators run on when they share it with the stack."""
+    return os.cpu_count() or 1
+
+
+def generator_cap(args, shared, cpus):
+    """How many generators a step may grow to. On a host shared with the stack, at most its CPUs: more would take CPU
+    from radiusward and measure the host instead (a 4-CPU runner with 8 generators overloads and does not recover).
+    External or remote generators have their own machines: --max-generators."""
+    if not shared:
+        return args.max_generators
+    return max(args.generators, min(args.max_generators, cpus or 1))
 
 
 def ladder(workload, steps, args, image, first):
@@ -790,6 +815,8 @@ def ladder(workload, steps, args, image, first):
         return step
 
     count = args.generators
+    shared = not (getattr(args, "external_generators", False) or getattr(STACK, "remote", False))
+    cap = generator_cap(args, shared, host_cpus())
 
     def step_at(rate):
         nonlocal count  # once more generators were needed, the higher rates keep them
@@ -800,10 +827,13 @@ def ladder(workload, steps, args, image, first):
             step["repeated"] = True  # kept in the result, but the try after it decides the step
             log("  only latency failed: once more, to rule out a noisy moment")
             step = probe(rate, count)
-        while step["load_limited"] and count * 2 <= args.max_generators and probes < MAX_PROBES:
+        while step["load_limited"] and count * 2 <= cap and probes < MAX_PROBES:
             count *= 2
             log(f"  short of the rate with latency fine: again with {count} generators")
             step = probe(rate, count)
+        if step["load_limited"] and count * 2 > cap and cap < args.max_generators:
+            step["generator_cap"] = cap
+            log(f"  not more generators: this host has {cap} CPUs, shared with radiusward; the ceiling is a lower bound")
         return step
 
     good, failed = None, None

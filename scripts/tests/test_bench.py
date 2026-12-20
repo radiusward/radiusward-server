@@ -66,6 +66,23 @@ class ParsingTest(unittest.TestCase):
         self.assertEqual(mixed["rps"], 100.0)
         self.assertEqual(mixed["p99_ms"], 7.0)
 
+    def test_an_eap_step_is_judged_after_the_generators_first_seconds(self):
+        eap = ("eap: started 600, accepted 600, rejected 0, failed 0 in 10.0s (60 logins/s, 0 resumed, 9 rounds on"
+               " average); latency p50 40.0 ms, p99 1967.7 ms")
+        spread = ("eap: latency p90 80.0 ms, p99.9 2100.0 ms, max 2200.0 ms; over 500 ms 86 (86 in the first 10 s,"
+                  " 0 waited for a resend)")
+        steady = "eap: after the first 10 s: p99 120.5 ms over 480 logins"
+        step = bench.combine([eap + "\n" + spread + "\n" + steady], 60, "eap-tls", 10)
+        self.assertEqual(step["eap"]["p99_ms"], 1967.7, "the full p99 is kept")
+        self.assertEqual(step["eap"]["steady_p99_ms"], 120.5)
+        self.assertEqual(step["p99_ms"], 120.5, "the step is judged by the warm part")
+        self.assertEqual(bench.verdict(step, 500.0), ([], False))
+        cold = bench.combine([eap + "\n" + spread], 60, "eap-tls", 10)
+        self.assertEqual(cold["p99_ms"], 1967.7, "an older radclient: the full p99, as before")
+        slow = bench.combine([eap + "\n" + spread + "\neap: after the first 10 s: p99 700.0 ms over 480 logins"],
+                             60, "eap-tls", 10)
+        self.assertIn("p99 after the first 10 s 700.0 ms > 500.0 ms", bench.verdict(slow, 500.0)[0][0])
+
     def test_a_step_without_summary_is_an_error(self):
         step = bench.combine(["Error: no such image\n", ""], 100, "accounting", 10)
         self.assertIn("no generator summary: Error: no such image", step["error"])
@@ -136,7 +153,8 @@ class LadderTest(unittest.TestCase):
     `per_generator` requests/s."""
 
     def run_ladder(self, steps, capacity, per_generator, generators=1, max_generators=4, resolution=0.1, reset=False,
-                   step_retries=0, eap_warmup=0, workload="accounting", noisy=()):
+                   step_retries=0, eap_warmup=0, workload="accounting", noisy=(), shared_cpus=None):
+        """`shared_cpus`: the generators share a host of that many CPUs with the stack (else they have their own)."""
         """`noisy`: rates whose first try meets a noisy moment (p99 over the limit, every request answered)."""
         calls = []
         self.warmups = []
@@ -161,7 +179,10 @@ class LadderTest(unittest.TestCase):
                                      resolution=resolution, p99_limit=500.0, pause=0, reset=reset,
                                      step_retries=step_retries, eap_warmup=eap_warmup)
         self.stack = FakeStack()
+        if shared_cpus is not None:
+            self.stack.remote = False
         with mock.patch.object(bench, "STACK", self.stack), \
+                mock.patch.object(bench, "host_cpus", lambda: shared_cpus or 64), \
                 mock.patch.object(bench, "generators", fake_generators), \
                 mock.patch.object(bench, "scrape", lambda url: {}), \
                 mock.patch.object(bench, "log", lambda msg: None), \
@@ -198,6 +219,23 @@ class LadderTest(unittest.TestCase):
         self.assertEqual(result["ceiling_rps"], 3000.0, "what arrived and was answered: a lower bound")
         self.assertIn("only 3000.0 of 4000", result["stopped_by"])
         self.assertNotIn(8000, [r for r, _, _ in calls], "no higher rate after a load-limited step")
+
+    def test_generators_sharing_the_host_never_outnumber_its_cpus(self):
+        # 4 CPUs shared with radiusward: no step with 8 generators, which would measure the host, not radiusward
+        result, calls = self.run_ladder([1000, 4000, 8000], capacity=100_000, per_generator=1500, generators=4,
+                                        max_generators=8, shared_cpus=4)
+        self.assertEqual({c for _, c, _ in calls}, {4}, "never more than the host's 4 CPUs")
+        self.assertTrue(result["load_limited"], "a lower bound: the generators, not radiusward, ran out")
+        self.assertEqual(result["ceiling_rps"], 6000.0)
+        self.assertEqual(result["steps"][-1]["generator_cap"], 4)
+        result, calls = self.run_ladder([1000, 4000, 8000], capacity=100_000, per_generator=1500, generators=4,
+                                        max_generators=8, shared_cpus=8)
+        self.assertIn(8, {c for _, c, _ in calls}, "a host with 8 CPUs may take 8")
+
+    def test_generators_on_their_own_machines_go_up_to_the_most(self):
+        args = types.SimpleNamespace(generators=4, max_generators=8)
+        self.assertEqual(bench.generator_cap(args, shared=False, cpus=2), 8)
+        self.assertEqual(bench.generator_cap(args, shared=True, cpus=2), 4, "never below the generators asked for")
 
     def test_a_step_slow_only_once_is_tried_again_and_the_ladder_goes_on(self):
         result, calls = self.run_ladder([1000, 2000, 4000], capacity=10_000, per_generator=100_000, step_retries=1,
