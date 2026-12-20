@@ -424,6 +424,23 @@ class ConfigDatabaseIT {
                             null);
                     assertThat(noSuchNas.statusCode()).isEqualTo(422);
                     assertThat(noSuchNas.body()).contains("{\"field\":\"nas\"");
+                    var fromItsCatchAll = send(
+                            client,
+                            "POST",
+                            base + "/harbour/login-test",
+                            "{\"user\": \"nemo\", \"password\": \"arctangent\", \"nas\": \"harbour-catch-all\","
+                                    + " \"attributes\": {\"Called-Station-Id\": \"00-11-22-33-44-55:Harbour\"}}",
+                            null);
+                    assertThat(fromItsCatchAll.body())
+                            .as("from one of its NAS entries, with the attributes as sent")
+                            .contains("\"decision\":")
+                            .contains("Called-Station-Id = 00-11-22-33-44-55:Harbour");
+                    var noUser = send(client, "POST", base + "/harbour/login-test", "{\"password\": \"x\"}", null);
+                    assertThat(noUser.statusCode()).isEqualTo(422);
+                    assertThat(noUser.body()).contains("{\"field\":\"user\"");
+                    assertThat(send(client, "POST", base + "/nope/login-test", "{\"user\": \"nemo\"}", null)
+                                    .statusCode())
+                            .isEqualTo(404);
 
                     // V6e: a secret setting goes in secrets, sealed in its own table, listed by name only
                     var plain = send(

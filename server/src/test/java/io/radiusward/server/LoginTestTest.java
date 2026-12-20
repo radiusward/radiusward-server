@@ -91,6 +91,13 @@ class LoginTestTest {
     }
 
     @Test
+    void aPasswordLongerThanRadiusAllowsIsNotTested() {
+        LoginTest.Result r = test("nemo", "x".repeat(129));
+        assertThat(r.decision()).isEqualTo("not tested");
+        assertThat(r.reason()).isEqualTo("the password is longer than 128 bytes");
+    }
+
+    @Test
     void aWrongPasswordOrAnUnknownUserIsRejectedAndSaysWhy() {
         LoginTest.Result wrong = test("dory", "forgot");
         assertThat(wrong.decision()).isEqualTo("Access-Reject");
