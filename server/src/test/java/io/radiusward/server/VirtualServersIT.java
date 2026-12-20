@@ -422,7 +422,8 @@ class VirtualServersIT {
             assertThat(harbourAuth.own()).isTrue();
             assertThat(harbourAuth.storeDetails())
                     .as("its own store, with the methods it allows")
-                    .containsExactly(new RadiusServer.Authentication.Store("guests", "file", true, false, null));
+                    .containsExactly(new RadiusServer.Authentication.Store(
+                            "guests", "file", true, false, null, guests.toString()));
             assertThat(harbourAuth.rejectDelayMillis()).isZero();
             assertThat(harbourAuth.totpDigits()).as("its own auth.totp.*").isEqualTo(8);
             RadiusServer.Authentication marinaAuth = radius.authentication(2);

@@ -250,7 +250,9 @@ new virtual server's handler: one that **gets** settings of its own gets its own
 anything changes (a store that does not open fails the reload, nothing applied); one that **gives them up** goes back
 to `default`'s handler, and its own is retired like a removed virtual server's: requests already with the workers
 are decided with it, then it closes after the grace. A login in the middle of an EAP conversation at that moment
-starts again, as after a restart. Proxy settings of its own for a new virtual server stay restart-only.
+starts again, as after a restart. Proxy settings of its own for a new virtual server stay restart-only. A write
+through the API builds the virtual servers' own stores and closes them again before it is stored, so one that does
+not open (a users file that cannot be read) is refused with why, not stored and left unapplied.
 
 ### Secret settings sealed (2026-12-19, V6e)
 

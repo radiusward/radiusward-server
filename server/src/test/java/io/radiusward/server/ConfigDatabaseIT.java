@@ -290,7 +290,9 @@ class ConfigDatabaseIT {
                             "PUT",
                             base + "/harbour",
                             "{\"settings\": {\"accounting.port\": 0, \"auth.port\": 0, \"catch-all.address\":"
-                                    + " \"127.0.0.1/32\", \"auth.reject.delay\": \"0s\"}}",
+                                    + " \"127.0.0.1/32\", \"auth.reject.delay\": \"0s\", \"auth.stores\": \"own\","
+                                    + " \"auth.store.own.type\": \"file\", \"auth.store.own.path\": \"" + users
+                                    + "\"}}",
                             version);
                     assertThat(ownAuth.statusCode())
                             .as("authentication settings of its own, without a restart (V5f): " + ownAuth.body())
@@ -334,6 +336,42 @@ class ConfigDatabaseIT {
                     assertThat(decide(harbour, first)).as("no more").isEqualTo(-1);
                     assertThat(decide(harbour, second)).isEqualTo(RadiusCode.ACCESS_ACCEPT);
 
+                    // a store of its own that does not open is refused before it is stored, not stored and unused
+                    var missing = send(
+                            client,
+                            "POST",
+                            base,
+                            "{\"name\": \"lagoon\", \"settings\": {\"accounting.port\": 0, \"auth.port\": 0,"
+                                    + " \"auth.stores\": \"guests\", \"auth.store.guests.type\": \"file\","
+                                    + " \"auth.store.guests.path\": \"" + dir.resolve("no-such-file") + "\"}}",
+                            null);
+                    assertThat(missing.statusCode()).as(missing.body()).isEqualTo(422);
+                    assertThat(missing.body()).contains("{\"field\":\"auth.store.guests.path\"");
+                    assertThat(get(client, base + "/lagoon").statusCode())
+                            .as("nothing stored")
+                            .isEqualTo(404);
+                    var lagoon = send(
+                            client,
+                            "POST",
+                            base,
+                            "{\"name\": \"lagoon\", \"settings\": {\"accounting.port\": 0, \"auth.port\": 0,"
+                                    + " \"auth.stores\": \"guests\", \"auth.store.guests.type\": \"file\","
+                                    + " \"auth.store.guests.path\": \"" + users + "\"}}",
+                            null);
+                    assertThat(lagoon.statusCode()).as(lagoon.body()).isEqualTo(201);
+                    assertThat(lagoon.body()).contains("\"applied\":true");
+                    assertThat(send(
+                                            client,
+                                            "DELETE",
+                                            base + "/lagoon",
+                                            null,
+                                            lagoon.headers()
+                                                    .firstValue("ETag")
+                                                    .orElseThrow()
+                                                    .replace("\"", ""))
+                                    .statusCode())
+                            .isEqualTo(204);
+
                     // V6e: a secret setting goes in secrets, sealed in its own table, listed by name only
                     var plain = send(
                             client,
@@ -349,20 +387,21 @@ class ConfigDatabaseIT {
                             "POST",
                             base,
                             "{\"name\": \"pier\", \"settings\": {\"accounting.port\": 0, \"auth.port\": 0,"
-                                    + " \"auth.store.db.url\": \"jdbc:postgresql://db/radius\"},"
-                                    + " \"secrets\": {\"auth.store.db.password\": \"hunter2\"}}",
+                                    + " \"auth.stores\": \"guests\", \"auth.store.guests.type\": \"file\","
+                                    + " \"auth.store.guests.path\": \"" + users + "\"},"
+                                    + " \"secrets\": {\"auth.cui.key\": \"hunter2\"}}",
                             null);
                     assertThat(pier.statusCode()).as(pier.body()).isEqualTo(201);
                     var pierRead = get(client, base + "/pier");
                     assertThat(pierRead.body())
-                            .contains("\"secrets\":[\"auth.store.db.password\"]")
+                            .contains("\"secrets\":[\"auth.cui.key\"]")
                             .doesNotContain("hunter2");
                     try (Connection c = connect();
                             PreparedStatement st = c.prepareStatement("SELECT key, secret FROM"
                                     + " radiusward_config.virtual_server_setting_secret WHERE name = 'pier'");
                             java.sql.ResultSet rs = st.executeQuery()) {
                         assertThat(rs.next()).isTrue();
-                        assertThat(rs.getString(1)).isEqualTo("auth.store.db.password");
+                        assertThat(rs.getString(1)).isEqualTo("auth.cui.key");
                         assertThat(new String(rs.getBytes(2), StandardCharsets.ISO_8859_1))
                                 .as("sealed in the database")
                                 .doesNotContain("hunter2");
@@ -374,7 +413,7 @@ class ConfigDatabaseIT {
                             "PUT",
                             base + "/pier",
                             "{\"settings\": {\"accounting.port\": 0, \"auth.port\": 0}, \"secrets\":"
-                                    + " {\"auth.store.db.password\": null}}",
+                                    + " {\"auth.cui.key\": null}}",
                             pierVersion);
                     assertThat(removed.statusCode()).as(removed.body()).isEqualTo(200);
                     assertThat(get(client, base + "/pier").body()).contains("\"secrets\":[]");
