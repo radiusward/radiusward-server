@@ -878,6 +878,11 @@ public final class RadiusServer implements AutoCloseable {
         return state.metrics();
     }
 
+    /** Every TLS context this server serves, by use ({@code radsec:lounge}, ...): what each loaded (ADR 0076, C3). */
+    java.util.SortedMap<String, TlsCredentials> tlsInUse() {
+        return state.credentials();
+    }
+
     /** Every port of every virtual server as this server has it now, for {@code server_port_state} (V6d). */
     java.util.List<PortStateRow> portRows() {
         return state.portRows();

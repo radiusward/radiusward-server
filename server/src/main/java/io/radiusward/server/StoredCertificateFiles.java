@@ -221,6 +221,19 @@ final class StoredCertificateFiles {
         }
     }
 
+    /** The stored certificate {@code file} is the chain or the CA of, {@code null} for a file of the operator's. */
+    synchronized String storedName(Path file) {
+        if (file == null || !dir.equals(file.getParent())) {
+            return null;
+        }
+        String name = file.getFileName().toString();
+        if (!name.endsWith(".pem")) {
+            return null;
+        }
+        name = name.substring(0, name.length() - ".pem".length());
+        return written.containsKey(name) ? name : null;
+    }
+
     Path chain(String name) {
         return dir.resolve(name + ".pem");
     }

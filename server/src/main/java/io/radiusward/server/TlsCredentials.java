@@ -73,11 +73,26 @@ final class TlsCredentials {
     private final AtomicLong reloadFailures = new AtomicLong();
     private final AtomicLong resumptions = new AtomicLong();
     private volatile SSLContext context;
-    private volatile long notAfterMillis;
-    private volatile String subject = ""; // of the certificate it presents (RFC 2253), as last loaded
 
-    /** The subjects of the CAs peer certificates must chain to, as last loaded (RFC 2253); empty before. */
-    private volatile List<String> trustedCas = List.of();
+    /**
+     * What was last loaded (ADR 0076, C3): the chain it presents, the CAs it trusts, the earliest next update of its
+     * CRLs, when. Replaced only by a load that succeeded: a change that does not load leaves it as it serves.
+     */
+    record Loaded(
+            List<CertificateCheck.Details> chain,
+            List<CertificateCheck.Details> trusted,
+            java.time.Instant crlNextUpdate,
+            java.time.Instant at) {
+
+        static final Loaded NONE = new Loaded(List.of(), List.of(), null, null);
+    }
+
+    private volatile Loaded loaded = Loaded.NONE;
+
+    /** Why the last change of the files did not load, and when; {@code null} once one loads. */
+    private volatile String lastError;
+
+    private volatile java.time.Instant lastErrorAt;
 
     private volatile SSLContext dtls; // built from the same files as context, on first use
     private volatile SSLContext dtlsOf;
@@ -129,7 +144,7 @@ final class TlsCredentials {
             throw new ConfigException(prefix + "revocation: crl needs " + prefix + "crl, the CRL files");
         }
         stamps = stamps();
-        context = build();
+        context = build("TLS", true);
         nextCheck = System.currentTimeMillis() + checkEveryMillis;
     }
 
@@ -225,7 +240,7 @@ final class TlsCredentials {
         if (dtlsOf != tls) {
             synchronized (this) {
                 if (dtlsOf != tls) {
-                    dtls = build("DTLS");
+                    dtls = build("DTLS", false);
                     dtlsOf = tls;
                 }
             }
@@ -246,19 +261,56 @@ final class TlsCredentials {
         resumptions.incrementAndGet();
     }
 
-    /** Expiry of the server certificate last loaded (Unix milliseconds); 0 before one is loaded. */
     /** Whom a device's certificate must be signed by: the subjects of {@code <prefix>ca}, as last loaded. */
     List<String> trustedCas() {
-        return trustedCas;
+        return loaded.trusted().stream().map(CertificateCheck.Details::subject).toList();
     }
 
     /** The subject of the certificate it presents (RFC 2253), as last loaded; empty before. */
     String subject() {
-        return subject;
+        return loaded.chain().isEmpty() ? "" : loaded.chain().getFirst().subject();
     }
 
+    /** Expiry of the server certificate last loaded (Unix milliseconds); 0 before one is loaded. */
     long notAfterMillis() {
-        return notAfterMillis;
+        return loaded.chain().isEmpty()
+                ? 0
+                : loaded.chain().getFirst().notAfter().toEpochMilli();
+    }
+
+    /** What it serves now. */
+    Loaded loaded() {
+        return loaded;
+    }
+
+    /** Why the last change did not load; {@code null} when the files it serves are the newest. */
+    String lastError() {
+        return lastError;
+    }
+
+    java.time.Instant lastErrorAt() {
+        return lastErrorAt;
+    }
+
+    /** The files it reads: its chain, key and CA. */
+    Path chainFile() {
+        return chain;
+    }
+
+    Path caFile() {
+        return ca;
+    }
+
+    Revocation revocation() {
+        return revocation;
+    }
+
+    boolean softFail() {
+        return softFail;
+    }
+
+    URI ocspResponder() {
+        return ocspResponder;
     }
 
     long resumptions() {
@@ -276,13 +328,20 @@ final class TlsCredentials {
             return;
         }
         try {
-            context = build();
+            context = build("TLS", true);
             stamps = current;
+            lastError = null;
+            lastErrorAt = null;
             reloads.incrementAndGet();
-            LOG.info("EAP TLS certificates reloaded from {}", chain);
+            LOG.info("TLS certificates of {}* reloaded from {}", prefix, chain);
         } catch (ConfigException e) {
             reloadFailures.incrementAndGet();
-            LOG.warn("EAP TLS certificates changed but do not load, keeping the previous ones: {}", e.getMessage());
+            lastError = e.getMessage();
+            lastErrorAt = java.time.Instant.now();
+            LOG.warn(
+                    "TLS certificates of {}* changed but do not load, keeping the previous ones: {}",
+                    prefix,
+                    e.getMessage());
         }
     }
 
@@ -306,11 +365,8 @@ final class TlsCredentials {
         return s;
     }
 
-    private SSLContext build() {
-        return build("TLS");
-    }
-
-    private SSLContext build(String protocol) {
+    /** @param publish whether what it loads becomes {@link #loaded()}: the TLS context's build, not DTLS's copy */
+    private SSLContext build(String protocol, boolean publish) {
         try {
             Certificate[] certificates = Pem.certificates(chain).toArray(Certificate[]::new);
             if (certificates.length == 0) {
@@ -320,9 +376,11 @@ final class TlsCredentials {
             if (!matches(privateKey, certificates[0])) {
                 throw new ConfigException(prefix + "key: " + key + " is not the key of the certificate in " + chain);
             }
-            if (certificates[0] instanceof java.security.cert.X509Certificate x509) {
-                notAfterMillis = x509.getNotAfter().getTime();
-                subject = x509.getSubjectX500Principal().getName(javax.security.auth.x500.X500Principal.RFC2253);
+            List<java.security.cert.X509Certificate> chainRead = new ArrayList<>();
+            for (Certificate c : certificates) {
+                if (c instanceof java.security.cert.X509Certificate x509) {
+                    chainRead.add(x509);
+                }
             }
             KeyStore keys = KeyStore.getInstance("PKCS12");
             keys.load(null, null);
@@ -330,11 +388,23 @@ final class TlsCredentials {
             KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
             kmf.init(keys, new char[0]);
             SSLContext ssl = SSLContext.getInstance(protocol);
-            ssl.init(kmf.getKeyManagers(), ca == null ? null : trust().getTrustManagers(), null);
+            List<java.security.cert.X509Certificate> trustedRead = new ArrayList<>();
+            java.time.Instant[] crlNext = new java.time.Instant[1];
+            ssl.init(
+                    kmf.getKeyManagers(),
+                    ca == null ? null : trust(trustedRead, crlNext).getTrustManagers(),
+                    null);
             if (sessionTimeout != null) {
                 // the JDK reads 0 as "no limit": resumption off is a session that expires at once
                 ssl.getServerSessionContext()
                         .setSessionTimeout((int) Math.max(1, Math.min(Integer.MAX_VALUE, sessionTimeout.toSeconds())));
+            }
+            if (publish) {
+                loaded = new Loaded(
+                        CertificateCheck.details(chainRead),
+                        CertificateCheck.details(trustedRead),
+                        crlNext[0],
+                        java.time.Instant.now());
             }
             return ssl;
         } catch (IOException | GeneralSecurityException e) {
@@ -342,18 +412,21 @@ final class TlsCredentials {
         }
     }
 
-    private TrustManagerFactory trust() throws IOException, GeneralSecurityException {
+    /**
+     * @param trusted filled with the CA certificates read
+     * @param crlNext set to the earliest next update of the CRLs read; left {@code null} without one
+     */
+    private TrustManagerFactory trust(List<java.security.cert.X509Certificate> trusted, java.time.Instant[] crlNext)
+            throws IOException, GeneralSecurityException {
         KeyStore anchors = KeyStore.getInstance("PKCS12");
         anchors.load(null, null);
         int n = 0;
-        List<String> subjects = new ArrayList<>();
         for (Certificate c : Pem.certificates(ca)) {
             anchors.setCertificateEntry("ca-" + n++, c);
             if (c instanceof java.security.cert.X509Certificate x509) {
-                subjects.add(x509.getSubjectX500Principal().getName(javax.security.auth.x500.X500Principal.RFC2253));
+                trusted.add(x509);
             }
         }
-        trustedCas = List.copyOf(subjects);
         if (n == 0) {
             throw new ConfigException(prefix + "ca: no certificate in " + ca);
         }
@@ -364,7 +437,13 @@ final class TlsCredentials {
             List<CRL> lists = new ArrayList<>();
             for (Path file : crls) {
                 try (InputStream in = Files.newInputStream(file)) {
-                    lists.addAll(CertificateFactory.getInstance("X.509").generateCRLs(in));
+                    for (CRL crl : CertificateFactory.getInstance("X.509").generateCRLs(in)) {
+                        lists.add(crl);
+                        if (crl instanceof java.security.cert.X509CRL x && x.getNextUpdate() != null) {
+                            java.time.Instant next = x.getNextUpdate().toInstant();
+                            crlNext[0] = crlNext[0] == null || next.isBefore(crlNext[0]) ? next : crlNext[0];
+                        }
+                    }
                 }
             }
             params.addCertStore(CertStore.getInstance("Collection", new CollectionCertStoreParameters(lists)));

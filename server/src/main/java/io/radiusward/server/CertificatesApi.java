@@ -119,6 +119,10 @@ final class CertificatesApi implements HttpHandler {
 
     private void read(HttpExchange exchange, ApiTokens.Scope scope, ConfigDatabase database, String path)
             throws IOException, ConfigWrites.Refused {
+        if (path.equals(PATH + "/_loaded")) { // no certificate's name starts with _
+            loaded(exchange, scope, database);
+            return;
+        }
         List<ConfigStore.StoredCertificate> all = List.of();
         io.radiusward.common.config.Config named = database == null ? null : database.named();
         if (database != null && database.source() instanceof ConfigStore store) {
@@ -166,6 +170,71 @@ final class CertificatesApi implements HttpHandler {
         JsonWriter json = new JsonWriter();
         write(json, c, named);
         HttpJson.respond(exchange, 200, json.finish());
+    }
+
+    /** A server that has not written its TLS state for this long is shown stale: it may be down. */
+    static final java.time.Duration STALE = java.time.Duration.ofMinutes(3);
+
+    /**
+     * {@code GET /certificates/_loaded}: what every RADIUS server loaded for each TLS context, this one's as it is now,
+     * the others' as they last wrote them to the configuration database. A virtual server's own token sees its own.
+     */
+    private void loaded(HttpExchange exchange, ApiTokens.Scope scope, ConfigDatabase database)
+            throws IOException, ConfigWrites.Refused {
+        int self = server.config().serverId();
+        java.util.Map<String, TlsCredentials> inUse = server.tlsInUse();
+        java.util.Map<String, String> mine = database != null ? database.tlsReports(inUse) : TlsReport.of(inUse, null);
+        java.util.Map<Integer, List<ConfigStore.TlsStateRow>> others = new java.util.TreeMap<>();
+        if (database != null) {
+            try {
+                for (ConfigStore.TlsStateRow r : database.tlsRows()) {
+                    if (r.serverId() != self) {
+                        others.computeIfAbsent(r.serverId(), k -> new java.util.ArrayList<>())
+                                .add(r);
+                    }
+                }
+            } catch (SQLException e) {
+                throw ConfigWrites.unavailable("read", e);
+            }
+        }
+        JsonWriter json = new JsonWriter().array("servers");
+        json.object().field("serverId", self).field("self", true).field("stale", false);
+        json.array("uses");
+        mine.forEach((use, report) -> {
+            if (reaches(scope, use)) {
+                json.raw(report);
+            }
+        });
+        json.end().end();
+        others.forEach((id, rows) -> {
+            java.time.Duration age = rows.stream()
+                    .map(ConfigStore.TlsStateRow::age)
+                    .min(java.util.Comparator.naturalOrder())
+                    .orElseThrow();
+            json.object()
+                    .field("serverId", id)
+                    .field("self", false)
+                    .field("stale", age.compareTo(STALE) > 0)
+                    .field(
+                            "updatedAt",
+                            rows.stream()
+                                    .map(ConfigStore.TlsStateRow::updatedAt)
+                                    .max(java.util.Comparator.naturalOrder())
+                                    .orElseThrow()
+                                    .toString());
+            json.array("uses");
+            rows.stream().filter(r -> reaches(scope, r.use())).forEach(r -> json.raw(r.report()));
+            json.end().end();
+        });
+        json.end();
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        HttpJson.respond(exchange, 200, json.finish());
+    }
+
+    /** Whether {@code scope} sees use {@code use} ({@code radsec:lounge} is lounge's, {@code radsec} default's). */
+    private static boolean reaches(ApiTokens.Scope scope, String use) {
+        int colon = use.indexOf(':');
+        return scope.unrestricted() || scope.reaches(colon < 0 ? VirtualServers.DEFAULT : use.substring(colon + 1));
     }
 
     /** A stored certificate as the API shows it: what is read from it now (an expiry shows as it comes), no key. */
@@ -217,27 +286,7 @@ final class CertificatesApi implements HttpHandler {
         json.array("warnings");
         check.warnings().forEach(json::value);
         json.end();
-        json.array("certificates");
-        for (CertificateCheck.Details d : check.certificates()) {
-            json.object()
-                    .field("subject", d.subject())
-                    .field("issuer", d.issuer())
-                    .field("keyType", d.keyType())
-                    .field("keyBits", d.keyBits())
-                    .field("ca", d.ca())
-                    .field("serial", d.serial())
-                    .field("sha256", d.sha256())
-                    .field("notBefore", d.notBefore().toString())
-                    .field("notAfter", d.notAfter().toString());
-            json.array("names");
-            d.names().forEach(json::value);
-            json.end();
-            json.array("uses");
-            d.uses().forEach(json::value);
-            json.end();
-            json.end();
-        }
-        json.end();
+        TlsReport.details(json, "certificates", check.certificates());
     }
 
     private static void written(HttpExchange exchange, int status, String name, ConfigWrites.CertificateWritten w)

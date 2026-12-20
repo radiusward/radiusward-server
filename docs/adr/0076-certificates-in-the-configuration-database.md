@@ -55,7 +55,10 @@ nothing.
 - **C1** — storage, checks and the API (this ADR's `certificate` table; nothing names a stored certificate yet).
 - **C2** — `db:<name>` in TLS settings: resolved, written as files, reloaded on renewal; deletion refused while named.
 - **C3** — what each RADIUS server loaded, files and stored certificates alike: fingerprint, validity, the last reload
-  error, trusted CAs and their revocation (the console's certificate page).
+  error, trusted CAs and their revocation (the console's certificate page). Each server writes a report per TLS
+  context to `server_tls_state` from the configuration database's thread, like its port state, when one changes and
+  at least every minute; `GET /certificates/_loaded` adds this server's live reports to the others'. A report is
+  replaced only by a load that succeeded, so it always says what is served, with the last error beside it.
 
 ## Consequences
 

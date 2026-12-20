@@ -242,7 +242,8 @@ final class CertificateCheck {
         }
     }
 
-    private static List<Details> details(List<X509Certificate> chain) {
+    /** What each certificate of {@code chain} is. */
+    static List<Details> details(List<X509Certificate> chain) {
         List<Details> out = new ArrayList<>();
         for (X509Certificate c : chain) {
             PublicKey k = c.getPublicKey();

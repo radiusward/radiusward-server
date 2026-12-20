@@ -105,6 +105,7 @@ public final class ServerMain {
             if (rows != null) {
                 radiusServer.configDatabase(rows);
                 rows.reloadCheck(radiusServer::checkReload); // a write a reload would refuse is refused (V6c)
+                rows.tls(radiusServer::tlsInUse); // what each TLS context loaded (ADR 0076, C3)
                 if (radiusServer.virtualServerStats() != null) { // ADR 0075: every server's counts, kept over restarts
                     rows.activity(
                             radiusServer.virtualServerStats().nas(),
