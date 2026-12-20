@@ -363,6 +363,7 @@ changed, never a value or a secret.
 | `POST /virtual-servers/{name}/secret/rotate` with `{"overlap": "24h"}` | a new `secret`, shown once; the previous one is accepted until `previousUntil` (at most 30 days) |
 | `POST /virtual-servers/{name}/secret/end-overlap` | only the new secret from now on |
 | `GET /virtual-servers/{name}/impact` | what deleting it stops: its NAS entries, its ports, its requests so far |
+| `POST /virtual-servers/{name}/store-check` with `{"store": "staff", "settings": {"type": "sql", "url": "jdbc:postgresql://db/radius", "user": "radius"}, "secrets": {"password": "…"}}` | whether that identity store opens and answers with the settings as typed, before they are saved: built as a reload builds it, asked once for a user nobody has, closed; `{"ok": true, "millis": 40}` or `{"ok": false, "message": "not reached: …"}`, at most 10 s; a secret not sent is the one sealed for that store, if it has one; nothing is stored |
 
 A refused write answers `422` with `[{"field": "auth.port", "message": "..."}]`. A row holds no `api.token` (tokens take
 effect at a restart: set them in the file). `GET` hides a setting that names a secret (`password`, `secret`,

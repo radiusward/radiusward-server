@@ -750,6 +750,17 @@ public final class RadiusServer implements AutoCloseable {
                 view.string("auth.time.zone", ""));
     }
 
+    /**
+     * Whether identity store {@code name} with {@code settings} opens and answers ({@link StoreCheck}); {@code null}
+     * when this server does no authentication.
+     */
+    public StoreCheck.Result checkStore(String name, java.util.Map<String, String> settings) {
+        if (!(handler instanceof StoreAccessHandler defaults)) {
+            return null;
+        }
+        return StoreCheck.of(name, settings, dictionary, defaults.stores().plugins());
+    }
+
     /** The virtual servers of this RADIUS server (ADR 0074), {@code default} first. */
     public VirtualServers virtualServers() {
         return virtualServers;
