@@ -87,6 +87,36 @@ final class ConfigDatabase implements AutoCloseable {
         this.poll = poll;
         this.rowProperties = new ConfigRowProperties(seal);
         this.writes = new ConfigWrites(this, seal);
+        this.seal = seal;
+    }
+
+    private final SecretSeal seal;
+
+    /** The stored certificates as files (ADR 0076, C2); made at start, once the file names their directory. */
+    private StoredCertificateFiles certificates;
+
+    /**
+     * The configuration {@code file} and {@code rows} make, its {@code db:<name>} settings resolved to the stored
+     * certificates' files.
+     */
+    synchronized Config effective(Config file, Map<String, ConfigRow> rows) {
+        Config named = file.with(rowProperties.properties(rows, file));
+        return certificates == null ? named : certificates.resolve(named);
+    }
+
+    /** The configuration that runs, as its settings say it: {@code db:<name>} as written, not resolved. */
+    synchronized Config named() {
+        return file == null ? Config.of(Map.of()) : file.with(rowProperties.properties(applied, file));
+    }
+
+    /**
+     * The stored certificates read again and their files brought up to date: after a write, so the next write that
+     * names one finds it.
+     *
+     * @return whether a file changed
+     */
+    synchronized boolean refreshCertificates() throws SQLException {
+        return certificates != null && source instanceof ConfigStore store && certificates.update(store.certificates());
     }
 
     /** {@code null} without {@code config.sql.url}. */
@@ -114,9 +144,18 @@ final class ConfigDatabase implements AutoCloseable {
     synchronized Config atStart(Config file, Duration timeout, java.util.function.Consumer<Config> check) {
         this.file = file;
         List<ConfigRow> rows = readWithin(timeout);
+        certificates = StoredCertificateFiles.from(file, seal);
+        try {
+            refreshCertificates();
+        } catch (SQLException e) {
+            LOG.warn(
+                    "configuration database: the stored certificates cannot be read, settings naming one are"
+                            + " refused: {}",
+                    e.getMessage());
+        }
         Map<String, ConfigRow> candidates = shaped(rows);
         while (true) {
-            Config effective = file.with(rowProperties.properties(candidates, file));
+            Config effective = effective(file, candidates);
             try {
                 check.accept(effective);
                 applied = candidates;
@@ -216,8 +255,10 @@ final class ConfigDatabase implements AutoCloseable {
     boolean check(Function<Config, String> reload) {
         long ticket = reads.incrementAndGet(); // taken before reading: a later ticket reads later rows
         List<ConfigRow> rows;
+        List<ConfigStore.StoredCertificate> stored;
         try {
             rows = source.read(); // without this lock: a slow database never holds up /state or the API's reads
+            stored = source instanceof ConfigStore store ? store.certificates() : null;
         } catch (SQLException e) {
             synchronized (this) {
                 if (!Objects.equals(error, UNREADABLE)) {
@@ -236,6 +277,9 @@ final class ConfigDatabase implements AutoCloseable {
             }
             appliedRead = ticket;
             try {
+                if (stored != null && certificates != null && certificates.update(stored)) {
+                    retry = true; // a row refused for a certificate not stored yet is tried again
+                }
                 return apply(rows, reload);
             } finally {
                 publish();
@@ -276,7 +320,7 @@ final class ConfigDatabase implements AutoCloseable {
             return false; // only rows that stay refused changed
         }
         try {
-            String summary = reload.apply(file.with(rowProperties.properties(wanted, file)));
+            String summary = reload.apply(effective(file, wanted));
             applied = wanted;
             retry = false;
             LOG.info("configuration database applied: {}", summary);
@@ -322,7 +366,7 @@ final class ConfigDatabase implements AutoCloseable {
                     trial.put(name, want);
                 }
                 try {
-                    reload.apply(file.with(rowProperties.properties(trial, file)));
+                    reload.apply(effective(file, trial));
                     now = trial;
                     any = true;
                     progress = true;
@@ -356,14 +400,14 @@ final class ConfigDatabase implements AutoCloseable {
             refused = new TreeMap<>();
             Map<String, ConfigRow> wanted = shaped(lastRead == null ? List.of() : lastRead);
             try {
-                String summary = reload.apply(next.with(rowProperties.properties(wanted, file)));
+                String summary = reload.apply(effective(next, wanted));
                 applied = wanted;
                 retry = false;
                 return summary;
             } catch (RuntimeException together) {
                 Map<String, ConfigRow> running = new TreeMap<>(applied);
                 running.keySet().retainAll(wanted.keySet()); // a row the file now names is the file's
-                String summary = reload.apply(next.with(rowProperties.properties(running, file)));
+                String summary = reload.apply(effective(next, running));
                 applied = running;
                 oneAtATime(wanted, reload);
                 return summary;

@@ -241,7 +241,7 @@ final class ConfigWrites {
             Map<String, ConfigRow> without = new TreeMap<>(db.applied());
             without.remove(name);
             try { // what still names it (the file's NAS entries) would stop every RADIUS server's next start
-                Config effective = db.file().with(db.rowProperties().properties(without, db.file()));
+                Config effective = db.effective(db.file(), without);
                 ServerMain.check(effective);
                 if (db.reloadCheck() != null) {
                     db.reloadCheck().accept(effective);
@@ -368,7 +368,7 @@ final class ConfigWrites {
         trial.put(name, candidate);
         try {
             db.rowProperties().of(candidate, db.file());
-            Config effective = db.file().with(db.rowProperties().properties(trial, db.file()));
+            Config effective = db.effective(db.file(), trial);
             ServerMain.check(effective);
             if (db.reloadCheck() != null) {
                 db.reloadCheck().accept(effective); // what only a restart changes is refused before it is stored
@@ -571,6 +571,7 @@ final class ConfigWrites {
                     by,
                     version,
                     check.first().subject());
+            certificatesChanged();
             return new CertificateWritten(version, check);
         }
     }
@@ -624,6 +625,7 @@ final class ConfigWrites {
                     by,
                     version,
                     check.first().subject());
+            certificatesChanged();
             return new CertificateWritten(version, check);
         }
     }
@@ -631,6 +633,13 @@ final class ConfigWrites {
     /** Deletes certificate {@code name} if its version is still {@code expected}. */
     void deleteCertificate(String name, long expected, String by) throws Refused {
         synchronized (db) {
+            List<String> named = StoredCertificateFiles.namedBy(db.named(), name);
+            if (!named.isEmpty()) {
+                throw new Refused(
+                        409,
+                        "certificate " + name + " is in use: " + String.join(", ", named)
+                                + " name it; change those first");
+            }
             long deleted;
             try {
                 deleted = store().deleteCertificate(name, expected);
@@ -645,6 +654,19 @@ final class ConfigWrites {
                 throw new Refused(404, "no such certificate");
             }
             LOG.info("Certificate {} deleted by {}", name, by);
+            certificatesChanged();
+        }
+    }
+
+    /** The stored certificates' files brought up to date at once, and rows waiting for one tried again. */
+    private void certificatesChanged() {
+        try {
+            if (db.refreshCertificates()) {
+                db.applyNow();
+            }
+        } catch (SQLException e) {
+            LOG.warn(
+                    "Stored certificates written but not read back yet; the next check reads them: {}", e.getMessage());
         }
     }
 
@@ -887,7 +909,7 @@ final class ConfigWrites {
         trial.put(candidate.key(), candidate);
         try {
             db.rowProperties().of(candidate, db.file());
-            Config effective = db.file().with(db.rowProperties().properties(trial, db.file()));
+            Config effective = db.effective(db.file(), trial);
             ServerMain.check(effective);
             if (db.reloadCheck() != null) {
                 db.reloadCheck().accept(effective); // what only a restart changes is refused before it is stored

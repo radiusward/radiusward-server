@@ -36,17 +36,19 @@ than Apple devices accept (398 days), a weak key (RSA under 2048 bits), expiry w
 refuses the settings that name it like any bad value. Renewing replaces a certificate under the same name, so no
 virtual server changes; a certificate that a setting names cannot be deleted.
 
-**Loaded as files.** Each RADIUS server writes the stored certificates it is told to use as files in a directory of its
-own (`config.sql.certificates.dir`, readable by the server's user only), atomically, before it applies the settings
-that name them, and resolves `db:<name>` to those files. Everything that loads TLS material — EAP, RadSec, DTLS,
+**Loaded as files.** Each RADIUS server writes every stored certificate as files in a directory of its own
+(`config.sql.certificates.dir`, readable by the server's user only), atomically, before it applies the settings that
+name them, and resolves `db:<name>` to those files. Every one, not only those named: a write that names one is checked
+by loading it, at once. Everything that loads TLS material — EAP, RadSec, DTLS,
 TACACS+ over TLS, revocation, the check for changed files every `reload` and the fall-back to the previous certificate
 when a new one does not load — then works as it does for files the operator places. The directory is rebuilt from the
 database at start. A key is on the server's disk, unencrypted, as with certificates kept in files; the database and
 its backups hold it only sealed.
 
 **Written through `/certificates`** on the management port with `config.api.token` (ADR 0074): list, one by name (with
-`ETag`), its PEM, check, create, replace with `If-Match`, delete with `If-Match`. A virtual server's own token reads
-the certificates its virtual server names and writes nothing.
+`ETag`), its PEM, check, create, replace with `If-Match`, delete with `If-Match`; each certificate with the settings
+that name it (`usedBy`). A virtual server's own token reads the certificates its virtual server names and writes
+nothing.
 
 ## Steps
 

@@ -215,6 +215,182 @@ class CertificatesIT {
         }
     }
 
+    @Test
+    void aVirtualServerNamesStoredCertificatesAndShowsTheRenewedOneWithoutARestart() throws Exception {
+        TestPki operator = new TestPki(dir, "operator");
+        TestPki airport = new TestPki(dir, "airport");
+        Instant now = Instant.now();
+        TestPki.Issued first = airport.issue(
+                "lounge.airport.example",
+                airport.ca,
+                TestPki.KeyType.EC,
+                true,
+                now.minus(1, ChronoUnit.HOURS),
+                now.plus(200, ChronoUnit.DAYS));
+        Path keyFile = Files.writeString(
+                dir.resolve("key"), java.util.Base64.getEncoder().encodeToString(new byte[32]));
+        Path files = dir.resolve("stored");
+        Map<String, String> settings = new HashMap<>(Map.ofEntries(
+                Map.entry("server.id", "1"),
+                Map.entry("server.listen.host", "127.0.0.1"),
+                Map.entry("server.listen.port", "0"),
+                Map.entry("server.aeron.dir", dir.resolve("aeron").toString()),
+                Map.entry("cluster.members", "localhost"),
+                Map.entry("cluster.base.port", Integer.toString(io.radiusward.testing.Ports.freePortBase(1))),
+                Map.entry("nas.local.address", "127.0.0.1"),
+                Map.entry("nas.local.secret", "local-secret"),
+                Map.entry("radsec.enabled", "true"),
+                Map.entry("radsec.port", "0"),
+                Map.entry("radsec.certificate", operator.serverPem.toString()),
+                Map.entry("radsec.key", operator.serverKey.toString()),
+                Map.entry("radsec.ca", operator.caPem.toString()),
+                Map.entry("config.sql.url", postgres.url()),
+                Map.entry("config.sql.user", postgres.user()),
+                Map.entry("config.sql.password", postgres.password()),
+                Map.entry("config.sql.poll", "200ms"),
+                Map.entry("config.sql.certificates.dir", files.toString()),
+                Map.entry("config.secrets.key-file", keyFile.toString())));
+        Config file = Config.of(settings);
+        try (ConfigDatabase db = ConfigDatabase.from(file)) {
+            Config start = db.atStart(file, Duration.ofSeconds(10), ServerMain::check);
+            try (RadiusServer radius = RadiusServer.fromConfig(start, NasRegistry.from(start), AuthPlugins.NONE)) {
+                radius.configDatabase(db);
+                db.reloadCheck(radius::checkReload);
+                db.start(radius::reload, 1, radius::portRows);
+                ApiTokens tokens = ApiTokens.of("config.api.token", TOKEN, radius.virtualServers());
+                com.sun.net.httpserver.HttpServer http =
+                        com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+                http.createContext("/certificates", new CertificatesApi(tokens, radius));
+                http.createContext("/virtual-servers", new VirtualServersApi(tokens, radius));
+                http.start();
+                try (HttpClient client = HttpClient.newHttpClient()) {
+                    String root = "http://127.0.0.1:" + http.getAddress().getPort();
+                    String api = root + "/certificates";
+                    var stored = send(
+                            client,
+                            TOKEN,
+                            "POST",
+                            api,
+                            named(
+                                    "lounge",
+                                    body(
+                                            "server",
+                                            Files.readString(TestPki.writeChain(dir.resolve("first.pem"), first)),
+                                            Files.readString(TestPki.writeKey(dir.resolve("first.key"), first)))),
+                            null);
+                    assertThat(stored.statusCode()).as(stored.body()).isEqualTo(201);
+                    assertThat(send(
+                                            client,
+                                            TOKEN,
+                                            "POST",
+                                            api,
+                                            named("airport-devices", body("ca", Files.readString(airport.caPem), null)),
+                                            null)
+                                    .statusCode())
+                            .isEqualTo(201);
+                    assertThat(Files.getPosixFilePermissions(files.resolve("lounge.key")))
+                            .as("the key's file is the server's user's only")
+                            .containsExactlyInAnyOrder(
+                                    java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                                    java.nio.file.attribute.PosixFilePermission.OWNER_WRITE);
+
+                    var unknown = send(
+                            client,
+                            TOKEN,
+                            "POST",
+                            root + "/virtual-servers",
+                            "{\"name\": \"pier\", \"settings\": {\"accounting.port\": 0, \"radsec.port\": 0,"
+                                    + " \"radsec.certificate\": \"db:missing\", \"radsec.ca\": \"db:airport-devices\"}}",
+                            null);
+                    assertThat(unknown.statusCode()).as(unknown.body()).isEqualTo(422);
+                    assertThat(unknown.body()).contains("no stored certificate missing");
+                    var wrongKind = send(
+                            client,
+                            TOKEN,
+                            "POST",
+                            root + "/virtual-servers",
+                            "{\"name\": \"pier\", \"settings\": {\"accounting.port\": 0, \"radsec.port\": 0,"
+                                    + " \"radsec.certificate\": \"db:airport-devices\", \"radsec.ca\":"
+                                    + " \"db:airport-devices\"}}",
+                            null);
+                    assertThat(wrongKind.body()).contains("airport-devices is a CA; a server certificate is needed");
+
+                    var lounge = send(
+                            client,
+                            TOKEN,
+                            "POST",
+                            root + "/virtual-servers",
+                            "{\"name\": \"lounge\", \"settings\": {\"accounting.port\": 0, \"radsec.port\": 0,"
+                                    + " \"radsec.certificate\": \"db:lounge\", \"radsec.ca\": \"db:airport-devices\","
+                                    + " \"radsec.reload\": \"200ms\"}}",
+                            null);
+                    assertThat(lounge.statusCode()).as(lounge.body()).isEqualTo(201);
+                    int port = radius.streamPort("lounge", "radsec");
+                    assertThat(presented(port, airport))
+                            .as("lounge's port shows the stored certificate to a device of its CA")
+                            .isEqualTo(CertificateCheck.sha256(first.certificate()));
+
+                    assertThat(send(client, TOKEN, "GET", api + "/airport-devices", null, null)
+                                    .body())
+                            .as("which settings use it")
+                            .contains("\"usedBy\":[{\"virtualServer\":\"lounge\",\"setting\":\"radsec.ca\"}]");
+                    var inUse = send(client, TOKEN, "DELETE", api + "/airport-devices", null, "\"2\"");
+                    assertThat(inUse.statusCode()).as(inUse.body()).isEqualTo(409);
+                    assertThat(inUse.body()).contains("virtual-server.lounge.radsec.ca");
+
+                    TestPki.Issued renewed = airport.issue(
+                            "lounge.airport.example",
+                            airport.ca,
+                            TestPki.KeyType.RSA,
+                            true,
+                            now.minus(1, ChronoUnit.HOURS),
+                            now.plus(300, ChronoUnit.DAYS));
+                    var renewal = send(
+                            client,
+                            TOKEN,
+                            "PUT",
+                            api + "/lounge",
+                            body(
+                                    null,
+                                    Files.readString(TestPki.writeChain(dir.resolve("renewed.pem"), renewed)),
+                                    Files.readString(TestPki.writeKey(dir.resolve("renewed.key"), renewed))),
+                            stored.headers().firstValue("ETag").orElseThrow());
+                    assertThat(renewal.statusCode()).as(renewal.body()).isEqualTo(200);
+                    io.radiusward.testing.Await.until(
+                            Duration.ofSeconds(10),
+                            "lounge's port shows the renewed certificate",
+                            () -> CertificateCheck.sha256(renewed.certificate())
+                                    .equals(presentedOrNone(port, airport)));
+                    assertThat(radius.streamPort("lounge", "radsec"))
+                            .as("the same listener: renewed without a restart")
+                            .isEqualTo(port);
+                } finally {
+                    http.stop(0);
+                }
+            }
+        }
+    }
+
+    /** The SHA-256 fingerprint of the certificate RadSec port {@code port} shows a device of {@code pki}'s CA. */
+    private static String presented(int port, TestPki pki) throws Exception {
+        javax.net.ssl.SSLContext context = TestPki.clientContext(pki.client("ap-1"), pki.ca, "TLSv1.3");
+        try (javax.net.ssl.SSLSocket socket =
+                (javax.net.ssl.SSLSocket) context.getSocketFactory().createSocket("127.0.0.1", port)) {
+            socket.setSoTimeout(5_000);
+            socket.startHandshake();
+            return CertificateCheck.sha256(
+                    (java.security.cert.X509Certificate) socket.getSession().getPeerCertificates()[0]);
+        }
+    }
+
+    private static String presentedOrNone(int port, TestPki pki) {
+        try {
+            return presented(port, pki);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     private static byte[] sealedKey(String name) throws Exception {
         try (Connection c = postgres.connect();
                 java.sql.PreparedStatement st =

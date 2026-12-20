@@ -79,7 +79,7 @@ public final class ServerMain {
         Logging.configure(fileConfig.enumValue("profile", Profile.class, Profile.SMALL));
         ConfigDatabase database = ConfigDatabase.from(fileConfig); // ADR 0074, V6a; null without config.sql.url
         Config config = database == null
-                ? fileConfig
+                ? withoutDatabase(fileConfig)
                 : database.atStart(
                         fileConfig,
                         fileConfig.positive("config.sql.start.timeout", java.time.Duration.ofSeconds(30)),
@@ -100,7 +100,7 @@ public final class ServerMain {
                         radiusServer::metrics);
                 ConfigDatabase rows = database) {
             java.util.function.Supplier<String> reload = rows == null
-                    ? () -> radiusServer.reload(Config.load(files, System.getenv())) // ADR 0054
+                    ? () -> radiusServer.reload(withoutDatabase(Config.load(files, System.getenv()))) // ADR 0054
                     : () -> rows.reloadFile(Config.load(files, System.getenv()), radiusServer::reload);
             if (rows != null) {
                 radiusServer.configDatabase(rows);
@@ -149,7 +149,14 @@ public final class ServerMain {
      * What a start reads of the virtual servers, without opening anything: a row of the configuration database that
      * fails here is left out (ADR 0074, V6a).
      */
+    /** A configuration without a configuration database: one naming a stored certificate is refused. */
+    private static Config withoutDatabase(Config config) {
+        StoredCertificateFiles.noneLeft(config);
+        return config;
+    }
+
     static void check(Config config) {
+        StoredCertificateFiles.noneLeft(config); // the database resolved its own; any left has none (ADR 0076)
         ServerConfig serverConfig = ServerConfig.from(config);
         AuthConfig auth = AuthConfig.from(config);
         VirtualServers servers = VirtualServers.from(

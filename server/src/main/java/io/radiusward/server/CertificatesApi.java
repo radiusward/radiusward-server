@@ -120,9 +120,14 @@ final class CertificatesApi implements HttpHandler {
     private void read(HttpExchange exchange, ApiTokens.Scope scope, ConfigDatabase database, String path)
             throws IOException, ConfigWrites.Refused {
         List<ConfigStore.StoredCertificate> all = List.of();
-        if (database != null && scope.unrestricted() && database.source() instanceof ConfigStore store) {
+        io.radiusward.common.config.Config named = database == null ? null : database.named();
+        if (database != null && database.source() instanceof ConfigStore store) {
             try {
-                all = store.certificates();
+                all = store.certificates().stream()
+                        .filter(c -> scope.unrestricted()
+                                || usedBy(named, c.name()).keySet().stream()
+                                        .anyMatch(scope::reaches)) // a virtual server's own token: the ones it uses
+                        .toList();
             } catch (SQLException e) {
                 throw ConfigWrites.unavailable("read", e);
             }
@@ -130,7 +135,7 @@ final class CertificatesApi implements HttpHandler {
         if (path.equals(PATH) || path.equals(PATH + "/")) {
             JsonWriter json = new JsonWriter().array("certificates");
             for (ConfigStore.StoredCertificate c : all) {
-                write(json.object(), c);
+                write(json.object(), c, named);
                 json.end();
             }
             HttpJson.respond(exchange, 200, json.finish());
@@ -159,12 +164,13 @@ final class CertificatesApi implements HttpHandler {
             return;
         }
         JsonWriter json = new JsonWriter();
-        write(json, c);
+        write(json, c, named);
         HttpJson.respond(exchange, 200, json.finish());
     }
 
     /** A stored certificate as the API shows it: what is read from it now (an expiry shows as it comes), no key. */
-    private static void write(JsonWriter json, ConfigStore.StoredCertificate c) {
+    private static void write(
+            JsonWriter json, ConfigStore.StoredCertificate c, io.radiusward.common.config.Config named) {
         json.field("name", c.name())
                 .field("kind", c.kind())
                 .field("version", c.version())
@@ -177,7 +183,33 @@ final class CertificatesApi implements HttpHandler {
         json.array("problems");
         check.refusals().stream().filter(p -> !p.field().equals("key")).forEach(p -> json.value(p.message()));
         json.end();
+        json.array("usedBy"); // the settings that name it, by virtual server
+        usedBy(named, c.name())
+                .forEach((vs, settings) -> settings.forEach(setting -> json.object()
+                        .field("virtualServer", vs)
+                        .field("setting", setting)
+                        .end()));
+        json.end();
         details(json, check);
+    }
+
+    /** The settings naming stored certificate {@code name}, by virtual server, each without its virtual server's prefix. */
+    static Map<String, List<String>> usedBy(io.radiusward.common.config.Config named, String name) {
+        Map<String, List<String>> out = new java.util.TreeMap<>();
+        if (named == null) {
+            return out;
+        }
+        for (String key : StoredCertificateFiles.namedBy(named, name)) {
+            String vs = VirtualServers.DEFAULT;
+            String setting = key;
+            if (key.startsWith("virtual-server.")) {
+                String rest = key.substring("virtual-server.".length());
+                vs = rest.substring(0, rest.indexOf('.'));
+                setting = rest.substring(vs.length() + 1);
+            }
+            out.computeIfAbsent(vs, k -> new java.util.ArrayList<>()).add(setting);
+        }
+        return out;
     }
 
     private static void details(JsonWriter json, CertificateCheck.Result check) {
