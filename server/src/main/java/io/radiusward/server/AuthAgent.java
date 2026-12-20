@@ -370,6 +370,14 @@ final class AuthAgent implements Agent, Proxy.Replies {
         }
         if (virtualServerStats != null) {
             virtualServerStats.access(virtualServer, nas == null);
+            NasActivity activity = virtualServerStats.nas();
+            long now = System.currentTimeMillis();
+            if (nas != null) {
+                activity.request(nas, from == null ? null : from.getAddress(), false, now);
+            } else if (from != null) {
+                activity.unknown(
+                        activity.accessSenders(), from.getAddress(), virtualServer, NasActivity.ACCESS, packet, now);
+            }
         }
         if (packet.code() == RadiusCode.STATUS_SERVER) {
             statusServer(nas, from, route);

@@ -59,6 +59,17 @@ applied the same way.
 - `nas.dynamic.*` stays as it is: unknown addresses looked up per packet, for large fleets that a table of entries does
   not fit.
 
+
+## What each entry does (2026-12-20)
+
+A console that lists NAS entries could not say which still send, which are rejected, or which unknown device is
+knocking. Each server now counts per entry since it started (Access-Requests, accounting requests, accepted,
+rejected, the last request and its IPv4 address) and keeps the recent unknown senders per virtual server with what
+they looked like (the request's kind, its NAS-Identifier): in `activity` of `GET /nas-clients` and in `GET
+/nas-clients/_unknown`. On the hot path nothing is allocated: an entry's counters are found by its name in a
+concurrent map (created once, the first time it sends), and an unknown sender goes into a fixed table of 64 slots of
+its receiving thread, one writer each, the oldest replaced; IPv6 senders are counted, not listed. The counters are
+per server and since its start: a console adds them up across servers. TACACS+ is not counted here.
 ## Consequences
 
 - A console or script gives a virtual server its NAS clients, on every transport, without touching a file or reloading

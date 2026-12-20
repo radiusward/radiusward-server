@@ -170,6 +170,22 @@ class NasClientsIT {
                     var one = get(client, TOKEN, nas + "/harbour-sw");
                     String version = one.headers().firstValue("ETag").orElseThrow();
                     assertThat(one.body()).contains("\"address\":\"127.0.0.1\"").contains("\"applied\":true");
+                    assertThat(one.body())
+                            .as("what it sent and was answered, since start (ADR 0075)")
+                            .contains("\"activity\":{\"access\":")
+                            .contains("\"accepted\":1,")
+                            .contains("\"lastFrom\":\"127.0.0.1\"")
+                            .contains("\"lastSeen\":\"");
+                    var unknown = get(client, TOKEN, nas + "/_unknown");
+                    assertThat(unknown.statusCode()).isEqualTo(200);
+                    assertThat(unknown.body())
+                            .as("the login before harbour had an entry: refused, kept with what it was")
+                            .contains("{\"address\":\"127.0.0.1\",\"virtualServer\":\"harbour\","
+                                    + "\"kind\":\"Access-Request\",\"requests\":1,")
+                            .contains("\"unknownIpv6\":0");
+                    assertThat(get(client, MARINA_TOKEN, nas + "/_unknown").body())
+                            .as("another virtual server's unknown senders are not marina's to see")
+                            .doesNotContain("harbour");
 
                     var marina = get(client, MARINA_TOKEN, nas);
                     assertThat(marina.body())

@@ -66,6 +66,64 @@ class ServerAllocationIT {
         measure(NasRegistry.configured(settings), false, VirtualServers.from(settings, "127.0.0.1", 0, -1));
     }
 
+    /**
+     * Accounting from an address that is no NAS entry of the virtual server (ADR 0075): refused, and the sender kept in
+     * the receiving thread's fixed table with its NAS-Identifier, without allocating.
+     */
+    @Test
+    void unknownSendersAreKeptWithoutAllocating() throws Exception {
+        io.radiusward.common.config.Config settings = io.radiusward.common.config.Config.of(java.util.Map.of(
+                "virtual-server.harbour.accounting.port", "0",
+                "nas.elsewhere.address", "10.9.9.9",
+                "nas.elsewhere.secret", "s",
+                "nas.elsewhere.virtual-server", "harbour"));
+        VirtualServers virtualServers = VirtualServers.from(settings, "127.0.0.1", 0, -1);
+        VirtualServerStats counters = new VirtualServerStats(virtualServers.size());
+        ServerStats stats = new ServerStats();
+        UdpAgent agent = new UdpAgent(
+                UdpAgentTest.config(Duration.ZERO, 1024),
+                NasRegistry.configured(settings),
+                UdpAgentTest.FORMATS,
+                UdpAgentTest.ring(),
+                UdpAgentTest.ring(),
+                stats,
+                () -> 1_000_000_000L);
+        agent.virtualServers(virtualServers, counters, new VirtualServerDirectory(virtualServers));
+        agent.onStart();
+        try (DatagramChannel client = DatagramChannel.open().bind(new InetSocketAddress("127.0.0.1", 0))) {
+            client.connect(new InetSocketAddress("127.0.0.1", agent.localPort(virtualServers.size() - 1)));
+            ByteBuffer[] packets = buildPackets(2 * PACKETS, false);
+            sendUnknown(agent, client, packets, 0, PACKETS, stats); // warm-up
+            long before = THREADS.getCurrentThreadAllocatedBytes();
+            sendUnknown(agent, client, packets, PACKETS, PACKETS, stats);
+            long allocated = THREADS.getCurrentThreadAllocatedBytes() - before;
+            assertThat(stats.get(ServerStats.Counter.UNKNOWN_NAS)).isEqualTo(2L * PACKETS);
+            assertThat(counters.nas().unknown(i -> "harbour"))
+                    .singleElement()
+                    .satisfies(u -> assertThat(u.requests()).isEqualTo(2L * PACKETS));
+            assertThat(allocated)
+                    .as(
+                            "bytes allocated for %d unknown packets (%.3f per packet)",
+                            PACKETS, (double) allocated / PACKETS)
+                    .isLessThan(64 * 1024);
+        } finally {
+            agent.onClose();
+        }
+    }
+
+    private static void sendUnknown(
+            UdpAgent agent, DatagramChannel client, ByteBuffer[] packets, int from, int count, ServerStats stats)
+            throws Exception {
+        for (int i = from; i < from + count; i++) {
+            packets[i].clear();
+            client.write(packets[i]);
+            long target = i + 1L;
+            for (int spin = 0; stats.get(ServerStats.Counter.UNKNOWN_NAS) < target && spin < 1_000_000; spin++) {
+                agent.doWork();
+            }
+        }
+    }
+
     /** Packets that come with a NAS entry's previous secret (ADR 0074, V2c): the second check stays allocation-free. */
     @Test
     void aPreviousSecretDoesNotAllocate() throws Exception {
@@ -236,6 +294,11 @@ class ServerAllocationIT {
                 stats,
                 () -> clock[0]);
         AccessWorker worker = new AccessWorker(0, slots, handler, stats);
+        VirtualServerStats counters = new VirtualServerStats(1); // per NAS entry too (ADR 0075): measured with them
+        agent.virtualServers(
+                VirtualServers.from(io.radiusward.common.config.Config.of(java.util.Map.of()), "127.0.0.1", 0, 0),
+                counters);
+        worker.virtualServerStats(counters);
         agent.rejectDelay(Duration.ofNanos(rejectDelayNanos));
         agent.onStart();
         try (DatagramChannel client = DatagramChannel.open().bind(new InetSocketAddress("127.0.0.1", 0))) {
@@ -252,6 +315,10 @@ class ServerAllocationIT {
             runAccess(agent, worker, client, requests, PACKETS, PACKETS, response, clock);
             long allocated = THREADS.getCurrentThreadAllocatedBytes() - before;
             assertThat(stats.get(expected)).isEqualTo(2L * PACKETS);
+            NasActivity.Snapshot counted = counters.nas().of("local");
+            assertThat(counted.access()).as("counted per NAS entry").isEqualTo(2L * PACKETS);
+            assertThat(expected == AuthStats.Counter.ACCEPTED ? counted.accepted() : counted.rejected())
+                    .isEqualTo(2L * PACKETS);
             if (rejectDelayNanos > 0) {
                 assertThat(stats.get(AuthStats.Counter.REJECTS_DELAYED)).isEqualTo(2L * PACKETS);
             }

@@ -103,6 +103,7 @@ final class AccessWorker extends SlotWorker {
         VirtualServerStats perVirtualServer = virtualServerStats;
         if (perVirtualServer != null) {
             perVirtualServer.decided(virtualServer, code);
+            perVirtualServer.nas().decided(nas, code); // per NAS entry, as the console shows
         }
         switch (code) {
             case AccessHandler.ACCEPT -> stats.increment(AuthStats.Counter.ACCEPTED);
