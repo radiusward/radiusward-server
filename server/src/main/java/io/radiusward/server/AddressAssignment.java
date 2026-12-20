@@ -62,6 +62,10 @@ final class AddressAssignment {
         if (device == null) {
             device = user; // without Calling-Station-Id the user is the device
         }
+        if (context.dry()) { // a test of a login: which pool, no lease
+            StoreAccessHandler.note(context, "address from pool " + pool.name() + ": ", "not leased in a test");
+            return AccessHandler.ACCEPT;
+        }
         String address;
         try {
             address = p.allocate(pool, user, device);
