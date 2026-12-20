@@ -126,7 +126,8 @@ class VirtualServerStreamsIT {
             assertThat(api(radius, "/harbour"))
                     .as("its own EAP: the certificate it presents and whom a client's must be signed by")
                     .containsPattern("\"eap\":\\{\"methods\":\\[\"tls\"\\],\"certificate\":\"CN=[^\"]+\","
-                            + "\"trustedCas\":\\[\"CN=radsec Test CA\"\\]}");
+                            + "\"trustedCas\":\\[\"CN=radsec Test CA\"\\],\"peapInner\":\\[],\"ttlsInner\":\\[],"
+                            + "\"tlsVersions\":\\[\"TLSv1.2\",\"TLSv1.3\"\\]}");
 
             // plain TCP from 127.0.0.1: default's entry on default's port, harbour's on harbour's
             assertThat(tcp(radius.tcpPort(true), "nemo", "arctangent", AuthAgentTest.SECRET))

@@ -688,6 +688,13 @@ final class VirtualServersApi implements HttpHandler {
             }
             json.array("trustedCas");
             auth.eap().trustedCas().forEach(json::value);
+            json.end();
+            json.array("peapInner"); // what PEAP and TTLS offer inside their tunnel, and the TLS versions
+            auth.eap().peapInner().forEach(json::value);
+            json.end().array("ttlsInner");
+            auth.eap().ttlsInner().forEach(json::value);
+            json.end().array("tlsVersions");
+            auth.eap().tlsVersions().forEach(json::value);
             json.end().end();
         }
         if (!auth.totpMode().isEmpty()) {

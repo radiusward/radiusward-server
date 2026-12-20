@@ -277,7 +277,8 @@ nas.harbour-aps.virtual-server = harbour-guests
   Its `authentication` says what it decides with, its own `auth.*` or `default`'s, as applied: `storeDetails` (each
   store in order with its `type`, the login methods it answers — `pap` always, `chap` and `mschap` as opted in — its
   `verifier`, and a users file's `path`), `eap` (`methods` in order, the `certificate` it presents and the `trustedCas` a client's must be
-  signed by), `totp` (`mode`, `digits`), `rejectDelayMillis`, `pools`, `counters`, `rules` (whether a rules file is
+  signed by; `peapInner` and `ttlsInner`, the methods PEAP and TTLS offer inside their tunnel, empty when not offered;
+  `tlsVersions`), `totp` (`mode`, `digits`), `rejectDelayMillis`, `pools`, `counters`, `rules` (whether a rules file is
   set) and `timeZone` when set. The list starts with `transports`: whether a virtual server's ports may use
   authentication (`auth`, `server.auth.enabled`), RadSec (`radsec`), DTLS (`dtls`), plain TCP (`tcp`) and TACACS+
   (`tacacs`) on this server. Each changes with a restart only, so a form can offer only those instead of finding out

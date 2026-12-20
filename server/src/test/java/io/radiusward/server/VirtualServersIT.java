@@ -156,7 +156,7 @@ class VirtualServersIT {
                         .as("what it decides with: default's as built; started without its settings, so no more")
                         .contains("\"authentication\":{\"settings\":\"default\",\"stores\":[\"local\"],"
                                 + "\"storeDetails\":[{\"name\":\"local\",\"type\":\"\",\"pap\":true,\"chap\":false,"
-                                + "\"mschap\":false}],\"eap\":{\"methods\":[\"md5\"],\"trustedCas\":[]},\"pools\":[],"
+                                + "\"mschap\":false}],\"eap\":{\"methods\":[\"md5\"],\"trustedCas\":[],\"peapInner\":[],\"ttlsInner\":[],\"tlsVersions\":[]},\"pools\":[],"
                                 + "\"counters\":[],\"rules\":false}");
                 assertThat(get(client, base + "/nope", TOKEN).statusCode()).isEqualTo(404);
             } finally {
