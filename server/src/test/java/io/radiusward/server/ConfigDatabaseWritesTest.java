@@ -259,6 +259,16 @@ class ConfigDatabaseWritesTest {
     }
 
     @Test
+    void aStoredCertificateIsEqualByItsContentAndNeverPrintsItsKey() {
+        Instant at = Instant.parse("2026-12-20T10:00:00Z");
+        var a = new ConfigStore.StoredCertificate("pier", "server", "PEM", new byte[] {1, 2, 3}, 7, at, "test");
+        var b = new ConfigStore.StoredCertificate("pier", "server", "PEM", new byte[] {1, 2, 3}, 7, at, "test");
+        var c = new ConfigStore.StoredCertificate("pier", "server", "PEM", new byte[] {1, 2, 4}, 7, at, "test");
+        assertThat(a).isEqualTo(b).hasSameHashCodeAs(b).isNotEqualTo(c);
+        assertThat(a.toString()).isEqualTo("StoredCertificate[pier, server, version 7, key sealed]");
+    }
+
+    @Test
     void aServerCertificateNeedsTheKeyFileItsKeyIsSealedWith(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
             throws Exception {
         io.radiusward.testing.TestPki pki = new io.radiusward.testing.TestPki(dir, "pier");

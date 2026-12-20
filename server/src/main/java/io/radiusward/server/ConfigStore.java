@@ -108,7 +108,32 @@ interface ConfigStore extends ConfigSource {
      * certificates) and, for a server certificate, its key sealed to {@code certificate/<name>}.
      */
     record StoredCertificate(
-            String name, String kind, String pem, byte[] key, long version, Instant changedAt, String changedBy) {}
+            String name, String kind, String pem, byte[] key, long version, Instant changedAt, String changedBy) {
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof StoredCertificate c
+                    && name.equals(c.name)
+                    && kind.equals(c.kind)
+                    && pem.equals(c.pem)
+                    && java.util.Arrays.equals(key, c.key)
+                    && version == c.version
+                    && java.util.Objects.equals(changedAt, c.changedAt)
+                    && java.util.Objects.equals(changedBy, c.changedBy);
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hash(name, kind, pem, java.util.Arrays.hashCode(key), version);
+        }
+
+        /** Never the key, not even sealed. */
+        @Override
+        public String toString() {
+            return "StoredCertificate[" + name + ", " + kind + ", version " + version
+                    + (key == null ? "" : ", key sealed") + "]";
+        }
+    }
 
     /** Every stored certificate, by name. */
     default List<StoredCertificate> certificates() throws SQLException {
