@@ -257,12 +257,15 @@ class CertificatesIT {
                 radius.configDatabase(db);
                 db.reloadCheck(radius::checkReload);
                 db.tls(radius::tlsInUse);
+                String report = "{\"virtualServers\":[\"default\"],\"realms\":[{\"name\":\"partner.example\"}]}";
+                db.proxy(() -> java.util.Map.of("default", report)); // S13: as a server with a proxy reports it
                 db.start(radius::reload, 1, radius::portRows);
                 ApiTokens tokens = ApiTokens.of("config.api.token", TOKEN, radius.virtualServers());
                 com.sun.net.httpserver.HttpServer http =
                         com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
                 http.createContext("/certificates", new CertificatesApi(tokens, radius));
                 http.createContext("/virtual-servers", new VirtualServersApi(tokens, radius));
+                http.createContext("/proxy", new ProxyApi(tokens, radius));
                 http.start();
                 try (HttpClient client = HttpClient.newHttpClient()) {
                     String root = "http://127.0.0.1:" + http.getAddress().getPort();
@@ -362,6 +365,24 @@ class CertificatesIT {
                             .contains("\"lastError\":\"cannot read\"")
                             .contains("{\"serverId\":1,\"self\":true,\"stale\":false,");
 
+                    io.radiusward.testing.Await.until(
+                            Duration.ofSeconds(10),
+                            "server 1's proxy report in the database",
+                            () -> report.equals(row("SELECT report FROM radiusward_config.server_proxy_state WHERE"
+                                    + " server_id = 1 AND proxy = 'default'")));
+                    try (Connection c = postgres.connect();
+                            java.sql.Statement st = c.createStatement()) {
+                        st.execute("INSERT INTO radiusward_config.server_proxy_state (server_id, proxy, report,"
+                                + " updated_at) VALUES (2, 'default', '{\"virtualServers\":[\"default\"],\"homes\":"
+                                + "[{\"name\":\"rad1\",\"alive\":false}]}', now() - interval '10 minutes')");
+                    }
+                    String proxy = send(client, TOKEN, "GET", root + "/proxy", null, null)
+                            .body();
+                    assertThat(proxy)
+                            .as("another server's proxies, as it last wrote them, stale: " + proxy)
+                            .contains("{\"serverId\":2,\"self\":false,\"stale\":true,")
+                            .contains("{\"name\":\"rad1\",\"alive\":false}");
+
                     var inUse = send(client, TOKEN, "DELETE", api + "/airport-devices", null, "\"2\"");
                     assertThat(inUse.statusCode()).as(inUse.body()).isEqualTo(409);
                     assertThat(inUse.body()).contains("virtual-server.lounge.radsec.ca");
@@ -408,6 +429,17 @@ class CertificatesIT {
             socket.startHandshake();
             return CertificateCheck.sha256(
                     (java.security.cert.X509Certificate) socket.getSession().getPeerCertificates()[0]);
+        }
+    }
+
+    /** The first column of the first row of {@code sql}; empty when none. */
+    private static String row(String sql) {
+        try (Connection c = postgres.connect();
+                java.sql.Statement st = c.createStatement();
+                ResultSet rs = st.executeQuery(sql)) {
+            return rs.next() ? rs.getString(1) : "";
+        } catch (java.sql.SQLException e) {
+            return "";
         }
     }
 

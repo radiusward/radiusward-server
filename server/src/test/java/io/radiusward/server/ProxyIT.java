@@ -217,6 +217,19 @@ class ProxyIT {
         assertThat(a.requests).hasSize(2);
         assertThat(radiusServer.metrics())
                 .contains("radiusward_server_proxy_requests_total{server=\"1\",home=\"a\",result=\"accepted\"} 2");
+
+        String report = radiusServer.proxyReports().get("default"); // S13: what /proxy shows of this server
+        assertThat(report)
+                .as("the realm as forwarded, its pool, the home servers with their round trip and counts: " + report)
+                .contains("\"virtualServers\":[\"default\"]")
+                .contains("{\"name\":\"partner.example\",\"discover\":false,\"strip\":false,\"pool\":\"partner\"")
+                .contains("{\"name\":\"partner\",\"type\":\"failover\",\"servers\":[\"a\",\"b\"]}")
+                .containsPattern("\\{\"name\":\"a\",\"host\":\"127.0.0.1\",\"port\":\\d+,\"transport\":\"udp\","
+                        + "\"discovered\":false,\"coa\":false,\"alive\":true,\"roundTripMillis\":\\d+,"
+                        + "\"lastAnswer\":\"20[^\"]+\",\"counts\":\\{[^}]*\"accepted\":2,")
+                .as("b took no request, but answered the Status-Server probes: its round trip from them")
+                .containsPattern("\\{\"name\":\"b\",[^{]*\"alive\":true,\"roundTripMillis\":\\d+,[^{]*\"counts\":"
+                        + "\\{\"requests\":0,");
     }
 
     private static void assertForTheNasWithoutState(byte[] reply, byte[] request) {
@@ -309,6 +322,9 @@ class ProxyIT {
                 Duration.ofSeconds(5),
                 "a counted dead",
                 () -> radiusServer.metrics().contains("radiusward_server_proxy_home_alive{server=\"1\",home=\"a\"} 0"));
+        assertThat(radiusServer.proxyReports().get("default"))
+                .as("a dead in the report too")
+                .containsPattern("\\{\"name\":\"a\",[^{]*\"alive\":false");
         byte[] request = pap("f2@partner.example", "x", "aa-bb-cc-00-00-06");
         assertForTheNas(send(port, request, Duration.ofSeconds(3)), request, RadiusCode.ACCESS_ACCEPT);
         assertThat(b.requests).as("the next one in the pool").hasSize(1);

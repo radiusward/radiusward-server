@@ -165,6 +165,14 @@ interface ConfigStore extends ConfigSource {
     /** Server {@code serverId}'s TLS reports, by use, replacing what it wrote before (its rows of other uses go). */
     default void tls(int serverId, Map<String, String> reports) throws SQLException {}
 
+    /** Server {@code serverId}'s proxy reports (S13), by proxy, replacing what it wrote before. */
+    default void proxy(int serverId, Map<String, String> reports) throws SQLException {}
+
+    /** Every server's proxy reports, those not written for a day left out; as TLS reports, {@code use} the proxy. */
+    default List<TlsStateRow> proxy() throws SQLException {
+        return List.of();
+    }
+
     /** Every server's TLS reports, those not written for a day left out. */
     default List<TlsStateRow> tls() throws SQLException {
         return List.of();

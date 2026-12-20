@@ -1,0 +1,163 @@
+/*
+ * Copyright 2026 The radiusward Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package io.radiusward.server;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.qameta.allure.Epic;
+import io.qameta.allure.Feature;
+import io.radiusward.common.config.Config;
+import io.radiusward.testing.Postgres;
+import java.net.http.HttpClient;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.util.HashMap;
+import java.util.Map;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * {@code /pools} and {@code /proxy} (S13) with PostgreSQL: each pool as configured, how many of its addresses are in
+ * use by a lease or an open session, and its leases found by address, user or device; read-only.
+ */
+@Epic("RADIUS server")
+@Feature("Virtual servers")
+class ProxyApiIT {
+
+    private static final String TOKEN = "a-config-token-of-16";
+
+    @TempDir
+    Path dir;
+
+    private static Postgres postgres;
+
+    @BeforeAll
+    static void database() {
+        postgres = Postgres.start();
+    }
+
+    @AfterAll
+    static void stop() {
+        if (postgres != null) {
+            postgres.close();
+        }
+    }
+
+    @Test
+    void poolsShowTheirUseAndLeasesAndNothingIsWritten() throws Exception {
+        try (Connection c = postgres.connect();
+                java.sql.Statement st = c.createStatement()) {
+            st.execute("DROP TABLE IF EXISTS ip_pool");
+            st.execute("DROP TABLE IF EXISTS accounting_session");
+            st.execute("CREATE TABLE accounting_session (session_key text, user_name text, calling_station_id text,"
+                    + " framed_ip inet, nas_ip inet, started_at timestamptz, stopped_at timestamptz)");
+        }
+        Path users = Files.writeString(dir.resolve("users"), "nemo    Cleartext-Password := \"arctangent\"\n");
+        Map<String, String> settings = new HashMap<>(Map.ofEntries(
+                Map.entry("server.id", "1"),
+                Map.entry("server.listen.host", "127.0.0.1"),
+                Map.entry("server.listen.port", "0"),
+                Map.entry("server.aeron.dir", dir.resolve("aeron").toString()),
+                Map.entry("cluster.members", "localhost"),
+                Map.entry("cluster.base.port", Integer.toString(io.radiusward.testing.Ports.freePortBase(1))),
+                Map.entry("server.auth.enabled", "true"),
+                Map.entry("server.auth.port", "0"),
+                Map.entry("auth.stores", "local"),
+                Map.entry("auth.store.local.type", "file"),
+                Map.entry("auth.store.local.path", users.toString()),
+                Map.entry("auth.plugins.dir", dir.resolve("no-plugins").toString()),
+                Map.entry("auth.pools", "vpn, campus-v6"),
+                Map.entry("auth.pool.vpn.range", "10.20.64.10-10.20.64.19"),
+                Map.entry("auth.pool.campus-v6.prefix", "2001:db8:40::/60"),
+                Map.entry("auth.pool.campus-v6.exhausted", "accept"),
+                Map.entry("auth.pool.sql.url", postgres.url()),
+                Map.entry("auth.pool.sql.user", postgres.user()),
+                Map.entry("auth.pool.sql.password", postgres.password()),
+                Map.entry("nas.local.address", "127.0.0.1"),
+                Map.entry("nas.local.secret", "local-secret")));
+        Config config = Config.of(settings);
+        try (RadiusServer radius = RadiusServer.fromConfig(config, NasRegistry.from(config), AuthPlugins.NONE)) {
+            try (Connection c = postgres.connect();
+                    java.sql.Statement st = c.createStatement()) {
+                // one held by its lease (a login whose Start has not arrived), one by an open session
+                st.execute("UPDATE ip_pool SET device = 'aa-bb-cc-00-00-01', user_name = 'd.silva', expires_at ="
+                        + " now() + interval '5 minutes' WHERE pool = 'vpn' AND address = '10.20.64.10'");
+                st.execute("UPDATE ip_pool SET device = 'aa-bb-cc-00-00-02', user_name = 'i.novak' WHERE pool ="
+                        + " 'vpn' AND address = '10.20.64.11'");
+                st.execute("INSERT INTO accounting_session VALUES ('s-1', 'i.novak', 'aa-bb-cc-00-00-02',"
+                        + " '10.20.64.11', '10.0.0.2', now() - interval '1 hour', NULL)");
+                st.execute("INSERT INTO accounting_session VALUES ('s-0', 'gone', 'aa-bb-cc-00-00-03',"
+                        + " '10.20.64.12', '10.0.0.2', now() - interval '2 hours', now() - interval '1 hour')");
+            }
+            ApiTokens tokens = ApiTokens.of("config.api.token", TOKEN, radius.virtualServers());
+            com.sun.net.httpserver.HttpServer http =
+                    com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+            ProxyApi api = new ProxyApi(tokens, radius);
+            http.createContext("/pools", api);
+            http.createContext("/proxy", api);
+            http.start();
+            try (HttpClient client = HttpClient.newHttpClient()) {
+                String root = "http://127.0.0.1:" + http.getAddress().getPort();
+                String pools = get(client, root + "/pools").body();
+                assertThat(pools)
+                        .as("each pool as configured, with how many are in use: " + pools)
+                        .contains(
+                                "{\"name\":\"vpn\",\"virtualServers\":[\"default\"],\"ranges\":[\"10.20.64.10-10.20.64.19\"],"
+                                        + "\"attribute\":\"Framed-IP-Address\",\"size\":10,\"leaseSeconds\":300,"
+                                        + "\"whenEmpty\":\"reject\",\"sessions\":true,\"inUse\":2}")
+                        .contains(
+                                "{\"name\":\"campus-v6\",\"virtualServers\":[\"default\"],\"ranges\":[],"
+                                        + "\"prefix\":\"2001:db8:40::/60\",\"length\":64,\"attribute\":\"Delegated-IPv6-Prefix\","
+                                        + "\"size\":16,\"leaseSeconds\":300,\"whenEmpty\":\"accept\",\"sessions\":true,\"inUse\":0}");
+
+                String leases = get(client, root + "/pools/vpn/leases").body();
+                assertThat(leases)
+                        .as("the lease and the open session; not the closed one")
+                        .contains("{\"address\":\"10.20.64.10\",\"user\":\"d.silva\",\"device\":\"aa-bb-cc-00-00-01\","
+                                + "\"heldUntil\":")
+                        .contains("{\"address\":\"10.20.64.11\",\"user\":\"i.novak\",\"device\":\"aa-bb-cc-00-00-02\","
+                                + "\"nas\":\"10.0.0.2\",\"since\":")
+                        .doesNotContain("10.20.64.12");
+                String found = get(client, root + "/pools/vpn/leases?q=NOVAK").body();
+                assertThat(found).contains("i.novak").doesNotContain("d.silva");
+                assertThat(get(client, root + "/pools/vpn/leases?q=%25").body())
+                        .as("a % is searched for, not a wildcard")
+                        .isEqualTo("{\"pool\":\"vpn\",\"leases\":[]}");
+                assertThat(get(client, root + "/pools/nope/leases").statusCode())
+                        .isEqualTo(404);
+                assertThat(get(client, root + "/proxy").body())
+                        .as("no proxying: this server, no proxies")
+                        .isEqualTo("{\"servers\":[{\"serverId\":1,\"self\":true,\"stale\":false,\"proxies\":[]}]}");
+                var post = client.send(
+                        java.net.http.HttpRequest.newBuilder(java.net.URI.create(root + "/pools"))
+                                .header("Authorization", "Bearer " + TOKEN)
+                                .POST(java.net.http.HttpRequest.BodyPublishers.noBody())
+                                .build(),
+                        HttpResponse.BodyHandlers.ofString());
+                assertThat(post.statusCode()).as("read-only").isEqualTo(405);
+                assertThat(get(client, root + "/pools", "wrong-token-of-16-x").statusCode())
+                        .isEqualTo(401);
+            } finally {
+                http.stop(0);
+            }
+        }
+    }
+
+    private static HttpResponse<String> get(HttpClient client, String url) throws Exception {
+        return get(client, url, TOKEN);
+    }
+
+    private static HttpResponse<String> get(HttpClient client, String url, String token) throws Exception {
+        return client.send(
+                java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
+                        .header("Authorization", "Bearer " + token)
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+}

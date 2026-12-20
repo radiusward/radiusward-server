@@ -464,6 +464,17 @@ alternative names, the certificate alone when its issuer may be an intermediate,
 devices refuse it), an RSA key under 2048 bits, expiry within 30 days. Every write is logged with who made it and the
 certificate's subject.
 
+### Proxying and IP pools over the API
+
+What the proxies do and how full the IP pools are, read-only (realms, home servers and pools stay in the configuration),
+on the management port with `config.api.token`; a virtual server's own token sees what its virtual server uses.
+
+| Request | Answer |
+|---|---|
+| `GET /proxy` | `servers`: each RADIUS server's `proxies` — this one's now, the others' as they last wrote them to the configuration database (when one changes, at least every minute; `stale` after 3 minutes without, `updatedAt`). A proxy: `virtualServers` (those using it), `timeoutMillis`, `retries`, `deadAfterMillis`, `statusIntervalMillis`, `inner`; `realms` (`name`, `pool` or `discover`, `strip`, `preProxyRemove`, `preProxyAdd`, `postProxyRemove`); `pools` (`name`, `type`: `failover` or `load-balance`, `servers`); `homes` (`name`, `host`, `port`, `transport`, `discovered`, `coa`, `alive`, `roundTripMillis` smoothed over requests and Status-Server answers, `lastAnswer`, `counts` since the server started: `requests`, `accepted`, `rejected`, `challenged`, `resent`, `timeouts`, `invalid`); `discovered` (each realm looked up in DNS: `targets` as `host:port`, none when the lookup failed, and `keptSeconds` left in the cache) |
+| `GET /pools` | `pools`: each pool of every virtual server's authentication (default's or its own), once per pool database: `name`, `virtualServers`, `ranges` or `prefix` and `length`, `attribute` it sends, `size`, `leaseSeconds`, `whenEmpty` (`reject`, `accept`), `sessions` (`auth.pool.sessions`), and `inUse` — held by a lease or by an open session in `accounting_session` — or `problem` when the pools' database cannot be read |
+| `GET /pools/{name}/leases?q=…&virtual-server=…` | `leases` in use, at most 100, in address order, those whose address, user or device contains `q` (case-insensitive): `address`, `user` (the open session's, else the lease's), `device`, `nas` and `since` for an open session, `heldUntil` for a lease waiting for its Accounting-Start; `404` for no such pool, `503` when its database cannot be read |
+
 ## NAS entries from a database (server)
 
 [ADR 0046](adr/0046-dynamic-clients.md): a packet from an address no `nas.<name>` entry covers, inside the dynamic

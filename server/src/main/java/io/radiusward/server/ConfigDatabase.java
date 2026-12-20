@@ -603,19 +603,64 @@ final class ConfigDatabase implements AutoCloseable {
      * first write the server reads back what it wrote before it started, so its totals go on from there; then only
      * entries that changed are written. A failure is logged once and tried again next time: the counters are totals.
      */
-    /** Every TLS context this server serves, by use (ADR 0076, C3); {@code null}: nothing reported. */
-    private volatile java.util.function.Supplier<Map<String, TlsCredentials>> tlsInUse;
+    /**
+     * A report this server writes to the database for the others' APIs: when it changes and at least every minute, so
+     * one that stops shows as stale; a failure logged once until it works again.
+     */
+    private static final class Reports {
+        private final String what;
+        private volatile java.util.function.Supplier<Map<String, String>> source;
+        private Map<String, String> written;
+        private long writtenNanos;
+        private boolean error;
 
-    /** What was written last, and when (nanoTime): written again when it changes and at least every minute. */
-    private Map<String, String> tlsWritten;
+        Reports(String what) {
+            this.what = what;
+        }
 
-    private long tlsWrittenNanos;
+        interface Store {
+            void write(Map<String, String> reports) throws SQLException;
+        }
 
-    private boolean tlsError;
+        void write(Store store) {
+            java.util.function.Supplier<Map<String, String>> from = source;
+            if (from == null) {
+                return;
+            }
+            Map<String, String> reports = from.get();
+            long now = System.nanoTime();
+            if (reports.equals(written) && now - writtenNanos < java.util.concurrent.TimeUnit.MINUTES.toNanos(1)) {
+                return;
+            }
+            try {
+                store.write(reports);
+                written = reports;
+                writtenNanos = now;
+                if (error) {
+                    LOG.info("configuration database: this server's {} written again", what);
+                    error = false;
+                }
+            } catch (SQLException e) {
+                if (!error) {
+                    LOG.warn("configuration database: this server's {} cannot be written: {}", what, e.getMessage());
+                    error = true;
+                }
+            }
+        }
+    }
+
+    private final Reports tls = new Reports("TLS state");
+
+    private final Reports proxy = new Reports("proxy state");
 
     /** Reports what {@code inUse} serves, at every poll (before {@link #start}). */
     void tls(java.util.function.Supplier<Map<String, TlsCredentials>> inUse) {
-        this.tlsInUse = inUse;
+        tls.source = () -> tlsReports(inUse.get());
+    }
+
+    /** Reports what this server's proxies do (S13), at every poll (before {@link #start}). */
+    void proxy(java.util.function.Supplier<Map<String, String>> reports) {
+        proxy.source = reports;
     }
 
     /** What this server serves, as reports by use: the stored certificates' files named {@code db:<name>}. */
@@ -632,30 +677,14 @@ final class ConfigDatabase implements AutoCloseable {
         return source instanceof ConfigStore store ? store.tls() : List.of();
     }
 
+    /** Every server's proxy reports in the database (S13). */
+    List<ConfigStore.TlsStateRow> proxyRows() throws SQLException {
+        return source instanceof ConfigStore store ? store.proxy() : List.of();
+    }
+
     private void writeTls(ConfigStore store, int serverId) {
-        java.util.function.Supplier<Map<String, TlsCredentials>> inUse = tlsInUse;
-        if (inUse == null) {
-            return;
-        }
-        Map<String, String> reports = tlsReports(inUse.get());
-        long now = System.nanoTime();
-        if (reports.equals(tlsWritten) && now - tlsWrittenNanos < java.util.concurrent.TimeUnit.MINUTES.toNanos(1)) {
-            return;
-        }
-        try {
-            store.tls(serverId, reports);
-            tlsWritten = reports;
-            tlsWrittenNanos = now;
-            if (tlsError) {
-                LOG.info("configuration database: this server's TLS state written again");
-                tlsError = false;
-            }
-        } catch (SQLException e) {
-            if (!tlsError) {
-                LOG.warn("configuration database: this server's TLS state cannot be written: {}", e.getMessage());
-                tlsError = true;
-            }
-        }
+        tls.write(reports -> store.tls(serverId, reports));
+        proxy.write(reports -> store.proxy(serverId, reports));
     }
 
     private void writeActivity(ConfigStore store, int serverId) {

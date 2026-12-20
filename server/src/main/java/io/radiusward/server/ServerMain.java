@@ -106,6 +106,7 @@ public final class ServerMain {
                 radiusServer.configDatabase(rows);
                 rows.reloadCheck(radiusServer::checkReload); // a write a reload would refuse is refused (V6c)
                 rows.tls(radiusServer::tlsInUse); // what each TLS context loaded (ADR 0076, C3)
+                rows.proxy(radiusServer::proxyReports); // what each proxy does (S13)
                 if (radiusServer.virtualServerStats() != null) { // ADR 0075: every server's counts, kept over restarts
                     rows.activity(
                             radiusServer.virtualServerStats().nas(),
@@ -130,6 +131,9 @@ public final class ServerMain {
                 management.handle("/virtual-servers", new VirtualServersApi(configTokens, radiusServer));
                 management.handle("/nas-clients", new NasClientsApi(configTokens, radiusServer)); // ADR 0075
                 management.handle("/certificates", new CertificatesApi(configTokens, radiusServer)); // ADR 0076
+                ProxyApi proxyApi = new ProxyApi(configTokens, radiusServer); // S13: read-only
+                management.handle("/proxy", proxyApi);
+                management.handle("/pools", proxyApi);
             }
             radiusServer.authLog(config); // ADR 0058
             com.sun.net.httpserver.HttpHandler traceApi = radiusServer.trace(config); // ADR 0052

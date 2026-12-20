@@ -95,6 +95,22 @@ final class DiscoveredRealms implements AutoCloseable {
         return null;
     }
 
+    /** A realm's lookup as kept: its targets (none when it failed or found nothing) and how long it is kept. */
+    record Lookup(String realm, List<RealmDiscovery.Target> targets, java.time.Duration keptFor) {}
+
+    /** Every realm looked up, as kept now; for the API, from any thread (S13). */
+    List<Lookup> lookups() {
+        long now = nanoClock.getAsLong();
+        List<Lookup> out = new ArrayList<>();
+        for (Map.Entry<String, Found> e : new java.util.TreeMap<>(found).entrySet()) {
+            out.add(new Lookup(
+                    e.getKey(),
+                    e.getValue().targets(),
+                    java.time.Duration.ofNanos(Math.max(0, e.getValue().expires() - now))));
+        }
+        return out;
+    }
+
     /** On the lookup thread: NAPTR, SRV, addresses; kept for the TTL, a failure for the negative TTL. */
     private void lookup(String realm) {
         try {
