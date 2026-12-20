@@ -666,7 +666,22 @@ public final class RadiusServer implements AutoCloseable {
          * EAP as offered: its methods in order of preference, and for the TLS-based ones the certificate presented
          * and the CAs a client certificate must be signed by (RFC 2253 subjects, as last loaded).
          */
-        public record Eap(java.util.List<String> methods, String certificate, java.util.List<String> trustedCas) {}
+        /**
+         * EAP as offered: methods, the server certificate's subject and the trusted CAs; the methods PEAP and TTLS
+         * offer inside their tunnel and the TLS versions, as configured (empty when not known).
+         */
+        public record Eap(
+                java.util.List<String> methods,
+                String certificate,
+                java.util.List<String> trustedCas,
+                java.util.List<String> peapInner,
+                java.util.List<String> ttlsInner,
+                java.util.List<String> tlsVersions) {
+
+            public Eap(java.util.List<String> methods, String certificate, java.util.List<String> trustedCas) {
+                this(methods, certificate, trustedCas, java.util.List.of(), java.util.List.of(), java.util.List.of());
+            }
+        }
     }
 
     /**
@@ -686,6 +701,11 @@ public final class RadiusServer implements AutoCloseable {
                 ? java.util.List.of()
                 : p.config().realms().stream().map(ProxyConfig.Realm::name).toList();
         return new Proxying(settings, realms);
+    }
+
+    /** The values of a list setting, trimmed and without empty ones. */
+    private static java.util.List<String> trimmed(java.util.List<String> values) {
+        return values.stream().map(String::trim).filter(v -> !v.isEmpty()).toList();
     }
 
     /** How virtual server {@code index} decides logins. */
@@ -720,7 +740,17 @@ public final class RadiusServer implements AutoCloseable {
                         eap.tls() == null ? "" : eap.tls().context().subject(),
                         eap.tls() == null
                                 ? java.util.List.of()
-                                : eap.tls().context().trustedCas());
+                                : eap.tls().context().trustedCas(),
+                        view == null || !eap.methods().contains("peap")
+                                ? java.util.List.of()
+                                : trimmed(view.list("auth.eap.peap.inner", java.util.List.of("mschapv2"))),
+                        view == null || !eap.methods().contains("ttls")
+                                ? java.util.List.of()
+                                : trimmed(
+                                        view.list("auth.eap.ttls.inner", java.util.List.of("mschapv2", "gtc", "md5"))),
+                        eap.tls() == null
+                                ? java.util.List.of()
+                                : java.util.List.copyOf(eap.tls().versions()));
         if (view == null) {
             return new Authentication(
                     own,
