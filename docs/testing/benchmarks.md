@@ -21,7 +21,7 @@ The image is `radiusward:dev` (`--image` or `RADIUSWARD_IMAGE` for another). Res
 | `--steps` | `500,1000,2000,4000,8000,16000,32000,64000` | target request rates per second; 64,000 since 2026-11-30, when a fast runner passed every step up to 32,000 and the ceilings were only lower bounds |
 | `--duration` | `60` | seconds per step |
 | `--generators` | `4` | radclient containers per step |
-| `--max-generators` | `8` | a step short of its rate with latency fine is repeated with up to this many |
+| `--max-generators` | `8` | a step short of its rate with latency fine is repeated with up to this many; generators that share the host with the stack, never more than its CPUs |
 | `--resolution` | `0.1` | bisect between the last good and the failed step down to this share of the rate |
 | `--workloads` | `accounting,accounting-vendor,access,mix,radsec,radsec-access,tcp,dtls,eap-tls,peap,ttls,teap,peap-resumed` | which ladders; the RadSec, TCP, DTLS and EAP ones only against the compose stack |
 | `--certificates DIR` | | only write fresh throwaway certificates (valid two days) into `DIR` for `RADSEC_CERTS` / `EAP_CERTS`, then exit; a given `RADSEC_CERTS` that expires within a day stops a run |
@@ -74,6 +74,9 @@ and the harness waits until every member is ready again.
 - A step that only misses its rate while every request was answered and p99 stayed within the limit was held back by the load
   generators or the host, not by radiusward: it runs again with twice the generators (up to `--max-generators`).
   If it still misses, the ladder stops and the ceiling is a **lower bound**, shown as "≥" and marked `load_limited`.
+  Generators that share the host with the stack (not `--external`, not ECS) never outnumber its CPUs: on 2026-12-20 a
+  4-CPU runner retried RadSec Access-Requests with 8 generators, the host was overloaded, and the ladder recorded half
+  the rate the 4 had just carried. Such a step says so (`generator_cap`) and its ceiling is a lower bound.
 - **A fresh stack** before each workload, the failover and the storm, and after a step that left requests unanswered
   (a stack the harness started; not `--external` or ECS, and not with `--no-reset`). A ladder ends by overloading the
   stack, and what an overload leaves behind would otherwise decide the steps after it: on 2026-12-06 the 64,000/s
@@ -90,7 +93,9 @@ and the harness waits until every member is ready again.
   pages. GitHub's shared runners differ in both from run to run (on 2026-12-06 the same server code reached 60,601 and
   15,187 Access-Requests/s in two runs, and accounting p99 at 500/s was 25 ms in one and 237 ms in another while
   authentication stayed fast): the cluster waits for the fsync before every Accounting-Response, so a slow disk shows
-  in accounting latency only. Compare runs on similar machines, and judge a change by the trend, not by one run.
+  in accounting latency only. Compare runs on similar machines, and judge a change by the trend, not by one run. The
+  pages draw one trend line per environment and CPU model: GitHub's shared runners come with different CPUs (an AMD
+  EPYC on 2026-12-13, an Intel Xeon a week later, every JMH score 8–21 % apart with no change to the code they run).
 - Per step the **CPU throttling** of each member and RADIUS server from its cgroup `cpu.stat`: the share of 100 ms
   periods its CPU limit cut short and the time it was paused (`throttling`, also in the step's log line and, at each
   ceiling, on the pages). A container held at its limit waits out the rest of the period, which shows as tail latency
@@ -126,7 +131,10 @@ and the harness waits until every member is ready again.
   first handshakes of a cold JVM are slow, and on 2026-12-13, without a warm-up, every EAP ladder failed its first step
   (p99 2–3 s at 48 logins/s, p50 under 10 ms). Each step also keeps the latencies' spread (`p90_ms`, `p999_ms`,
   `max_ms`) and the logins over 500 ms: how many began in the step's first 10 s (`slow_early`, a cold server) and how
-  many took the 3 s timeout or more (`slow_resent`, a request sent again); a failed step's reason says both. `peap-resumed` makes each generator thread a device that roams back: its later logins
+  many took the 3 s timeout or more (`slow_resent`, a request sent again); a failed step's reason says both. An EAP step
+  is judged by the p99 of the logins started after each generator's first 10 s (`steady_p99_ms`; the full `p99_ms` is
+  kept beside it): every step starts fresh generators, whose own JVM and first handshakes are cold, and on 2026-12-20,
+  warm-up or not, every EAP ladder failed its first step on 86–110 such logins, all in the first 10 s. `peap-resumed` makes each generator thread a device that roams back: its later logins
   resume its own session and skip the key exchange and the inner MS-CHAPv2. The load generators are JDK clients and offer the
   post-quantum hybrid key exchange (X25519MLKEM768) that JDK 25 prefers; devices that do not cost the server less.
 - **Reconnect storm**: RadSec accounting at half its ceiling over `--storm-connections` connections per generator and

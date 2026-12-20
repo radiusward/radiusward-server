@@ -147,6 +147,25 @@ final class EapLoad {
                     resent);
         }
 
+        /**
+         * The p99 of the logins started after the first {@link #EARLY_MICROS}: the steady state, once this generator's
+         * own JVM and first handshakes are warm (each benchmark step starts fresh generators); 0 when there are none.
+         */
+        static long steadyP99(long[] latencies, long[] startOffsets) {
+            long[] steady = java.util.stream.IntStream.range(0, latencies.length)
+                    .filter(i -> startOffsets[i] >= EARLY_MICROS)
+                    .mapToLong(i -> latencies[i])
+                    .sorted()
+                    .toArray();
+            return steady.length == 0 ? 0 : RequestPort.percentile(steady, 99);
+        }
+
+        static long steadyCount(long[] startOffsets) {
+            return java.util.Arrays.stream(startOffsets)
+                    .filter(o -> o >= EARLY_MICROS)
+                    .count();
+        }
+
         private static long permille(long[] sorted, int p) {
             return sorted.length == 0
                     ? 0
@@ -242,6 +261,11 @@ final class EapLoad {
                 spread.slowEarly(),
                 EARLY_MICROS / 1_000_000,
                 spread.slowResent());
+        long[] all = latencies.stream().mapToLong(Long::longValue).toArray();
+        long[] offsets = startOffsets.stream().mapToLong(Long::longValue).toArray();
+        out.printf(
+                "eap: after the first %d s: p99 %.1f ms over %d logins%n",
+                EARLY_MICROS / 1_000_000, Spread.steadyP99(all, offsets) / 1000.0, Spread.steadyCount(offsets));
         if (firstFailure != null) {
             out.println("eap: first failure: " + firstFailure);
         }

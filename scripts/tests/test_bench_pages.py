@@ -213,3 +213,15 @@ class PageTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TrendTest(unittest.TestCase):
+    def test_runs_on_another_cpu_get_a_line_of_their_own(self):
+        def run(cpu, ceiling):
+            return {"environment": {"where": "github-ubuntu-24.04", "cpu_model": cpu, "date": "2026-12-20",
+                                    "commit": "abc1234"},
+                    "workloads": {"accounting": {"ceiling_rps": ceiling}}, "jmh": []}
+        html = pages.trend_section([run("AMD EPYC 9V74", 15955), run("INTEL XEON 8573C", 15913)])
+        self.assertIn("github-ubuntu-24.04 · AMD EPYC 9V74", html)
+        self.assertIn("github-ubuntu-24.04 · INTEL XEON 8573C", html)
+
