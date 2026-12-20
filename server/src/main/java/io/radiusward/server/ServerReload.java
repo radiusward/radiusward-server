@@ -100,6 +100,31 @@ final class ServerReload {
     }
 
     /**
+     * Builds and closes again each virtual server's own identity stores of {@code raw}, as a reload would build them:
+     * one that does not open is refused, named by its virtual server's key.
+     */
+    void ownStoresOpen(Config raw, VirtualServers next) {
+        if (!(handler instanceof StoreAccessHandler defaults)) {
+            return; // no authentication here
+        }
+        for (VirtualServers.VirtualServer v : next.all()) {
+            if (v.index() == 0 || !VirtualServerAuth.own(raw, v.name())) {
+                continue;
+            }
+            try (AuthStores stores = AuthStores.from(
+                    VirtualServerAuth.of(raw, v.name()),
+                    workers,
+                    dictionary,
+                    defaults.stores().plugins())) {
+                stores.order(); // opened: closed again at once
+            } catch (ConfigException e) {
+                String m = e.getMessage();
+                throw new ConfigException(m.startsWith("auth.") ? "virtual-server." + v.name() + "." + m : m, e);
+            }
+        }
+    }
+
+    /**
      * Checks {@code raw} and builds everything it needs; nothing is in use until {@link Plan#commit}. Whatever was
      * built before a step that fails is closed again before the failure is thrown.
      */

@@ -549,6 +549,9 @@ final class VirtualServersApi implements HttpHandler {
             if (s.verifier() != null) {
                 json.field("verifier", s.verifier());
             }
+            if (!s.path().isEmpty()) {
+                json.field("path", s.path()); // a users file: where its users are added
+            }
             json.end();
         }
         json.end();

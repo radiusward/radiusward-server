@@ -275,8 +275,8 @@ nas.harbour-aps.virtual-server = harbour-guests
   entries by name, its stores in order and the realms it proxies, and for each TLS listener `certificate`: `own` or
   `default`, with `trustedCas`, the subjects of the CAs a device's certificate must be signed by; never a secret).
   Its `authentication` says what it decides with, its own `auth.*` or `default`'s, as applied: `storeDetails` (each
-  store in order with its `type`, the login methods it answers — `pap` always, `chap` and `mschap` as opted in — and
-  its `verifier`), `eap` (`methods` in order, the `certificate` it presents and the `trustedCas` a client's must be
+  store in order with its `type`, the login methods it answers — `pap` always, `chap` and `mschap` as opted in — its
+  `verifier`, and a users file's `path`), `eap` (`methods` in order, the `certificate` it presents and the `trustedCas` a client's must be
   signed by), `totp` (`mode`, `digits`), `rejectDelayMillis`, `pools`, `counters`, `rules` (whether a rules file is
   set) and `timeZone` when set. The list starts with `transports`: whether a virtual server's ports may use
   authentication (`auth`, `server.auth.enabled`), RadSec (`radsec`), DTLS (`dtls`), plain TCP (`tcp`) and TACACS+
@@ -372,7 +372,10 @@ rotation while the previous secret is still accepted (end the overlap first), on
 database checks it with the change, so of two servers rotating at once one is refused. The API answers on a thread of its
 own, so a slow database never holds up `/health` or `/ready`; a database failure is said without its host or user,
 which go to the log. Port state is `stale` by the database's clock; rows of a server gone for a day are removed.
-What only a restart changes (proxy settings of its own for a new virtual server) is refused before it is stored. A write that is
+What only a restart changes (proxy settings of its own for a new virtual server) is refused before it is stored, and
+so is a virtual server's own identity store that does not open (a users file that cannot be read, a store whose
+settings are wrong): each is built and closed again as a reload would, so the write answers why instead of being
+stored and not applied. A write that is
 stored but that this server then cannot apply says `"applied": false` with the reason, also listed in `/state`. A
 write applied whose port does not listen within 2 seconds (taken by another program) lists it in `"failedPorts"`
 (`socket`, `transport`, `port`, `error`); it is tried again until it is free. A

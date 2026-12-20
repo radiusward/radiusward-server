@@ -491,10 +491,12 @@ public final class RadiusServer implements AutoCloseable {
 
     /**
      * What a reload of {@code raw} refuses before it changes anything: virtual servers and ports that change with a
-     * restart only (ADR 0074). Nothing is opened or kept; the write API checks a change with it first (V6c).
+     * restart only (ADR 0074), and a virtual server's own identity stores that do not open (a users file that cannot
+     * be read, a directory URL that is wrong): built and closed again, nothing kept. The write API checks a change with
+     * it first (V6c), so such a change is refused instead of stored and not applied.
      */
     public synchronized void checkReload(io.radiusward.common.config.Config raw) {
-        reloads.check(raw, virtualServers, restartOnly);
+        reloads.ownStoresOpen(raw, reloads.check(raw, virtualServers, restartOnly));
     }
 
     /**
@@ -655,8 +657,10 @@ public final class RadiusServer implements AutoCloseable {
          * @param chap and {@code mschap}: whether it answers CHAP and MS-CHAP logins ({@code auth.store.<name>.chap},
          *     {@code .mschap}); PAP it always does
          * @param verifier the credential verifier for its users without a password of their own, or {@code null}
+         * @param path a users file's path ({@code auth.store.<name>.path}), where its users are added; empty for
+         *     another type or when not known
          */
-        public record Store(String name, String type, boolean chap, boolean mschap, String verifier) {}
+        public record Store(String name, String type, boolean chap, boolean mschap, String verifier, String path) {}
 
         /**
          * EAP as offered: its methods in order of preference, and for the TLS-based ones the certificate presented
@@ -705,7 +709,8 @@ public final class RadiusServer implements AutoCloseable {
                     view == null ? "" : view.string("auth.store." + name + ".type", ""),
                     Boolean.TRUE.equals(stores.chap().get(name)),
                     Boolean.TRUE.equals(stores.mschap().get(name)),
-                    stores.storeVerifiers().get(name)));
+                    stores.storeVerifiers().get(name),
+                    view == null ? "" : view.string("auth.store." + name + ".path", "")));
         }
         EapConfig eap = stores.eap();
         Authentication.Eap eapReport = eap == null
