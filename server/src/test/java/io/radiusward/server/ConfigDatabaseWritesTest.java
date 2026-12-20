@@ -772,7 +772,9 @@ class ConfigDatabaseWritesTest {
         ConfigRow moved = new ConfigRow("pier", Map.of("accounting.port", "21833"), 1)
                 .withSecrets(Map.of("auth.store.db.password", sealedForHarbour));
         assertThatThrownBy(() -> new ConfigRowProperties(seal).of(moved, FILE))
-                .as("bound to harbour and its key: copied to pier it does not open");
+                .as("bound to harbour and its key: copied to pier it does not open")
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("the secret does not open: another key, or another virtual server's");
         assertThatThrownBy(() -> new ConfigRowProperties(seal)
                         .of(
                                 new ConfigRow("pier", Map.of("accounting.port", "21833"), 1)
