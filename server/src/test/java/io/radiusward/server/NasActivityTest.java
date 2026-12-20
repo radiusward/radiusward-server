@@ -78,7 +78,7 @@ class NasActivityTest {
                 access, InetAddress.getByName("10.2.0.1"), 0, NasActivity.ACCESS, request("x".repeat(100)), 500);
         var listed = activity.unknown(i -> "default");
         assertThat(listed).hasSize(NasActivity.SLOTS);
-        assertThat(listed).noneMatch(u -> u.address().equals("10.1.0.0")).as("the oldest gone");
+        assertThat(listed).as("the oldest gone").noneMatch(u -> u.address().equals("10.1.0.0"));
         assertThat(listed.getFirst().address()).isEqualTo("10.2.0.1");
         assertThat(listed.getFirst().nasIdentifier())
                 .as("kept up to its limit")
