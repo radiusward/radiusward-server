@@ -259,6 +259,22 @@ class ConfigDatabaseWritesTest {
     }
 
     @Test
+    void aServerCertificateNeedsTheKeyFileItsKeyIsSealedWith(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
+            throws Exception {
+        io.radiusward.testing.TestPki pki = new io.radiusward.testing.TestPki(dir, "pier");
+        String pem = java.nio.file.Files.readString(pki.serverPem);
+        String key = java.nio.file.Files.readString(pki.serverKey);
+        try (ConfigDatabase db = started(null)) {
+            ConfigWrites.Refused r = refused(() -> db.writes().createCertificate("pier", "server", pem, key, "test"));
+            assertThat(r.status).isEqualTo(409);
+            assertThat(r.getMessage()).contains("needs config.secrets.key-file");
+            assertThat(refused(() -> db.writes().createCertificate("pier/x", "server", pem, key, "test")).status)
+                    .as("a name that is no file name")
+                    .isEqualTo(422);
+        }
+    }
+
+    @Test
     void aCreatedVirtualServerIsCheckedWrittenAndAppliedAtOnce() throws Exception {
         try (ConfigDatabase db = started(seal)) {
             ConfigWrites.Written w =

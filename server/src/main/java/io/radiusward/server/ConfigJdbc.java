@@ -457,11 +457,89 @@ final class ConfigJdbc implements ConfigStore {
         });
     }
 
+    @Override
+    public synchronized List<StoredCertificate> certificates() throws SQLException {
+        return transaction(c -> {
+            List<StoredCertificate> out = new java.util.ArrayList<>();
+            try (PreparedStatement st = c.prepareStatement("SELECT name, kind, pem, key, version, changed_at,"
+                            + " changed_by FROM certificate ORDER BY name");
+                    ResultSet rs = st.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new StoredCertificate(
+                            rs.getString(1),
+                            rs.getString(2),
+                            rs.getString(3),
+                            rs.getBytes(4),
+                            rs.getLong(5),
+                            rs.getTimestamp(6).toInstant(),
+                            rs.getString(7)));
+                }
+            }
+            return out;
+        });
+    }
+
+    @Override
+    public synchronized long createCertificate(String name, String kind, String pem, byte[] key, String by)
+            throws SQLException {
+        return transaction(c -> {
+            try (PreparedStatement st = c.prepareStatement("INSERT INTO certificate (name, kind, pem, key, changed_by)"
+                    + " VALUES (?, ?, ?, ?, ?) ON CONFLICT (name) DO NOTHING RETURNING version")) {
+                st.setString(1, name);
+                st.setString(2, kind);
+                st.setString(3, pem);
+                st.setBytes(4, key);
+                st.setString(5, by);
+                try (ResultSet rs = st.executeQuery()) {
+                    return rs.next() ? rs.getLong(1) : -1L;
+                }
+            }
+        });
+    }
+
+    @Override
+    public synchronized long replaceCertificate(
+            String name, String kind, String pem, byte[] key, long expected, String by) throws SQLException {
+        return transaction(c -> {
+            try (PreparedStatement st = c.prepareStatement("UPDATE certificate SET pem = ?, key = ?,"
+                    + " version = nextval('certificate_version'), changed_at = now(), changed_by = ?"
+                    + " WHERE name = ? AND version = ? AND kind = ? RETURNING version")) {
+                st.setString(1, pem);
+                st.setBytes(2, key);
+                st.setString(3, by);
+                st.setString(4, name);
+                st.setLong(5, expected);
+                st.setString(6, kind);
+                try (ResultSet rs = st.executeQuery()) {
+                    if (rs.next()) {
+                        return rs.getLong(1);
+                    }
+                }
+            }
+            return exists(c, Table.CERTIFICATE, name) ? -1L : -2L;
+        });
+    }
+
+    @Override
+    public synchronized long deleteCertificate(String name, long expected) throws SQLException {
+        return transaction(c -> {
+            try (PreparedStatement st = c.prepareStatement("DELETE FROM certificate WHERE name = ? AND version = ?")) {
+                st.setString(1, name);
+                st.setLong(2, expected);
+                if (st.executeUpdate() > 0) {
+                    return 0L;
+                }
+            }
+            return exists(c, Table.CERTIFICATE, name) ? -1L : -2L;
+        });
+    }
+
     /** The tables {@link #exists} looks in, each with its query as a constant: no SQL is put together from text. */
     private enum Table {
         VIRTUAL_SERVER("SELECT 1 FROM virtual_server WHERE name = ?"),
         VIRTUAL_SERVER_SECRET("SELECT 1 FROM virtual_server_secret WHERE name = ?"),
-        NAS_CLIENT("SELECT 1 FROM nas_client WHERE name = ?");
+        NAS_CLIENT("SELECT 1 FROM nas_client WHERE name = ?"),
+        CERTIFICATE("SELECT 1 FROM certificate WHERE name = ?");
 
         private final String query;
 
