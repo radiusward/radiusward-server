@@ -273,6 +273,17 @@ once for a user nobody has (so only reaching it counts) and closes it, within 10
 and how long it took, or the store's own reason. A password not sent is the one sealed for that store. Nothing is
 stored or changed, so a console can offer "Check it" next to a store before Save.
 
+### Testing a login (2026-12-20, V5g)
+
+Why a user cannot log in on a virtual server was found by tracing a real attempt from a device. `POST
+/virtual-servers/{name}/login-test` builds a PAP Access-Request of the user, signed as from one of its NAS entries (or a
+stand-in with default settings), and has the virtual server's own handler decide it as a request from the network,
+with a trace forced on: the answer is the decision, the reason and the trace's steps (the request without the
+password, the store that knew the user, groups, checks, limits, pools, rules, the reply). The request is marked dry:
+an address is not leased from a pool (the step names the pool), a place is not held for Simultaneous-Use (the step
+names the limit), the authentication log is not written. It answers whether a password is right, so it takes the
+full token only and each test is logged with its user and decision, never the password.
+
 ## Consequences
 - Each virtual server needs its ports opened: a firewall rule and, on Kubernetes, the Service's ports (the chart's
   values list them). More sockets per server; a few per virtual server.

@@ -761,6 +761,35 @@ public final class RadiusServer implements AutoCloseable {
         return StoreCheck.of(name, settings, dictionary, defaults.stores().plugins());
     }
 
+    /**
+     * How virtual server {@code name} would decide a PAP login of {@code user} ({@link LoginTest}): from NAS entry
+     * {@code nas} of it, or a stand-in with default settings when {@code null}. {@code null} when this server does no
+     * authentication; throws {@link IllegalArgumentException} for a NAS entry it does not have.
+     */
+    public LoginTest.Result testLogin(
+            String name, String nas, String user, String password, java.util.Map<String, String> attributes) {
+        VirtualServers.VirtualServer v = virtualServers.named(name);
+        if (v == null || !(handler instanceof StoreAccessHandler)) {
+            return null;
+        }
+        AccessHandler h = virtualServerHandlers != null ? virtualServerHandlers.forVirtualServer(v.index()) : handler;
+        NasClient entry = null;
+        if (nas != null && !nas.isBlank()) {
+            for (NasClient c : registry.clients()) {
+                if (c.name().equals(nas) && registry.virtualServerOf(c) == v.index()) {
+                    entry = c;
+                }
+            }
+            if (entry == null) {
+                throw new IllegalArgumentException("no NAS entry " + nas + " in virtual server " + name);
+            }
+        } else {
+            entry = NasClient.builder("login-test", 0).build(); // default settings, no vendor's
+        }
+        return LoginTest.run(
+                h, dictionary, entry, v, directory.table().entry(v.index()).salt(), user, password, attributes);
+    }
+
     /** The virtual servers of this RADIUS server (ADR 0074), {@code default} first. */
     public VirtualServers virtualServers() {
         return virtualServers;

@@ -231,6 +231,54 @@ final class VirtualServersApi implements HttpHandler {
         }
     }
 
+    /**
+     * V5g: how virtual server {@code name} would decide a PAP login, without a device: {@code {"user": …, "password":
+     * …, "nas": "lobby-ap" (optional), "attributes": {"Called-Station-Id": …}}}. Nothing is leased, held or logged as a
+     * login; the answer is {@code {"decision": "Access-Accept", "reason": …, "steps": [...]}}, never the password.
+     */
+    private void loginTest(HttpExchange exchange, String name) throws IOException {
+        try {
+            java.util.Map<String, Object> body = JsonApi.body(exchange);
+            if (!(body.get("user") instanceof String user) || user.isBlank()) {
+                throw new ConfigWrites.Refused(
+                        422, java.util.List.of(new ConfigWrites.Problem("user", "a user name, required")));
+            }
+            String password = body.get("password") instanceof String p ? p : "";
+            String nas = body.get("nas") instanceof String n ? n : null;
+            java.util.Map<String, String> attributes = new java.util.LinkedHashMap<>();
+            if (body.get("attributes") instanceof java.util.Map<?, ?> a) {
+                a.forEach((k, val) -> attributes.put(String.valueOf(k), String.valueOf(val)));
+            }
+            LoginTest.Result r;
+            try {
+                r = server.testLogin(name, nas, user, password, attributes);
+            } catch (IllegalArgumentException e) {
+                throw new ConfigWrites.Refused(422, java.util.List.of(new ConfigWrites.Problem("nas", e.getMessage())));
+            }
+            if (r == null) {
+                boolean known = server.virtualServers().named(name) != null;
+                HttpJson.error(
+                        exchange,
+                        known ? 409 : 404,
+                        known
+                                ? "this RADIUS server does no authentication (server.auth.enabled)"
+                                : "no such virtual server");
+                return;
+            }
+            LOG.info("login test on virtual server {}: user {} -> {}", name, user, r.decision()); // never the password
+            JsonWriter json = new JsonWriter()
+                    .field("virtualServer", name)
+                    .field("user", user)
+                    .field("decision", r.decision())
+                    .field("reason", r.reason())
+                    .array("steps");
+            r.steps().forEach(json::value);
+            HttpJson.respond(exchange, 200, json.end().finish());
+        } catch (ConfigWrites.Refused e) {
+            JsonApi.refused(exchange, e);
+        }
+    }
+
     /** The secrets sealed for store {@code store} of virtual server {@code name}, opened, by their key in the store. */
     static java.util.Map<String, String> sealedSecrets(ConfigDatabase database, String name, String store) {
         java.util.Map<String, String> out = new java.util.TreeMap<>();
@@ -296,6 +344,9 @@ final class VirtualServersApi implements HttpHandler {
         json.end();
     }
 
+    private static final org.apache.logging.log4j.Logger LOG =
+            org.apache.logging.log4j.LogManager.getLogger(VirtualServersApi.class);
+
     private static final java.util.regex.Pattern ONE = java.util.regex.Pattern.compile(PATH + "/([a-z0-9-]+)");
     private static final java.util.regex.Pattern SECRET =
             java.util.regex.Pattern.compile(PATH + "/([a-z0-9-]+)/secret/(rotate|end-overlap)");
@@ -303,6 +354,8 @@ final class VirtualServersApi implements HttpHandler {
             java.util.regex.Pattern.compile(PATH + "/([a-z0-9-]+)/impact");
     private static final java.util.regex.Pattern STORE_CHECK =
             java.util.regex.Pattern.compile(PATH + "/([a-z0-9-]+)/store-check");
+    private static final java.util.regex.Pattern LOGIN_TEST =
+            java.util.regex.Pattern.compile(PATH + "/([a-z0-9-]+)/login-test");
 
     /** The writes of V6c; a virtual server's own token reads only. */
     private void writes(HttpExchange exchange, ApiTokens.Scope scope, String path) throws IOException {
@@ -319,6 +372,11 @@ final class VirtualServersApi implements HttpHandler {
         java.util.regex.Matcher check = STORE_CHECK.matcher(path);
         if (method.equals("POST") && check.matches()) {
             storeCheck(exchange, check.group(1));
+            return;
+        }
+        java.util.regex.Matcher test = LOGIN_TEST.matcher(path);
+        if (method.equals("POST") && test.matches()) {
+            loginTest(exchange, test.group(1));
             return;
         }
         ConfigDatabase database = server.configDatabase();

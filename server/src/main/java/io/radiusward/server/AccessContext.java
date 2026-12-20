@@ -31,6 +31,16 @@ public final class AccessContext {
 
     private Tracer.Trace trace;
     private String reason;
+    private boolean dry; // a test of a login (V5g): nothing leased or reserved
+
+    /** Whether this request is a test of a login, decided without leasing an address or holding a place. */
+    boolean dry() {
+        return dry;
+    }
+
+    void dry(boolean dry) {
+        this.dry = dry;
+    }
 
     /** Why the request was rejected or not answered, as the handler recorded it (ADR 0058); {@code null}: unknown. */
     String reason() {
@@ -56,6 +66,7 @@ public final class AccessContext {
     void reset(DirectBuffer buffer, int offset, int length, NasClient nas) {
         trace = null;
         reason = null;
+        dry = false;
         request.wrap(buffer, offset, length);
         this.nas = nas;
         reply.wrap(replyBuffer, 0).header(0, 0); // only the attributes after the header are used
