@@ -128,6 +128,7 @@ public final class ServerMain {
             if (management != null && configTokens.any()) { // ADR 0074; a virtual server's token sees itself (V4c)
                 management.handle("/virtual-servers", new VirtualServersApi(configTokens, radiusServer));
                 management.handle("/nas-clients", new NasClientsApi(configTokens, radiusServer)); // ADR 0075
+                management.handle("/certificates", new CertificatesApi(configTokens, radiusServer)); // ADR 0076
             }
             radiusServer.authLog(config); // ADR 0058
             com.sun.net.httpserver.HttpHandler traceApi = radiusServer.trace(config); // ADR 0052

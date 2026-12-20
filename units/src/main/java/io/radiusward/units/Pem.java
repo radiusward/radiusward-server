@@ -47,14 +47,35 @@ public final class Pem {
      * @throws IllegalArgumentException for another format or algorithm, saying how to convert a key
      */
     public static PrivateKey privateKey(Path pem) throws IOException {
-        String text = Files.readString(pem, StandardCharsets.US_ASCII);
+        return privateKeyOf(Files.readString(pem, StandardCharsets.US_ASCII), pem.toString());
+    }
+
+    /** The certificates of PEM text, in its order (a chain: the certificate first). */
+    public static List<? extends Certificate> certificatesOf(String pem) throws GeneralSecurityException {
+        return List.copyOf(CertificateFactory.getInstance("X.509")
+                .generateCertificates(new java.io.ByteArrayInputStream(pem.getBytes(StandardCharsets.US_ASCII))));
+    }
+
+    /**
+     * An unencrypted PKCS#8 key in PEM text, as {@link #privateKey(Path)}.
+     *
+     * @param source what the text is, for messages ("the key", a file name)
+     * @throws IllegalArgumentException for another format or algorithm, saying how to convert a key
+     */
+    public static PrivateKey privateKeyOf(String text, String source) {
+        String pem = source;
         int begin = text.indexOf(BEGIN_KEY);
         int end = text.indexOf(END_KEY);
         if (begin < 0 || end < begin) {
             throw new IllegalArgumentException(pem + " needs an unencrypted PKCS#8 key (BEGIN PRIVATE KEY);"
                     + " convert with: openssl pkcs8 -topk8 -nocrypt -in key.pem");
         }
-        byte[] der = Base64.getMimeDecoder().decode(text.substring(begin + BEGIN_KEY.length(), end));
+        byte[] der;
+        try {
+            der = Base64.getMimeDecoder().decode(text.substring(begin + BEGIN_KEY.length(), end));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(pem + " holds no valid base64 between its PEM lines");
+        }
         for (String algorithm : List.of("RSA", "EC", "Ed25519", "Ed448")) {
             try {
                 return KeyFactory.getInstance(algorithm).generatePrivate(new PKCS8EncodedKeySpec(der));

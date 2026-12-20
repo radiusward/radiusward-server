@@ -423,6 +423,34 @@ Refusals are the virtual servers' API's: `422` with `[{"field": "address", "mess
 database, `404`, `400`, `413`, `503` and `500` as above. Every write is logged with who made it and which settings and
 secrets changed, never a value.
 
+### Certificates in the configuration database
+
+Server certificates (a chain and its private key) and CAs can be kept in the configuration database
+([ADR 0076](adr/0076-certificates-in-the-configuration-database.md)): checked before they are stored, a server
+certificate's key sealed under `config.secrets.key-file` (needed to store one) and never returned. A certificate's name
+is letters, digits, `.`, `-` and `_`, up to 63 characters. Settings do not name them yet (step C2): they are stored,
+read and renewed through `/certificates` on the management port, with `config.api.token`; a virtual server's own token
+reads none and writes nothing.
+
+| Request | Answer |
+|---|---|
+| `GET /certificates` | `certificates`: each with `name`, `kind` (`server` or `ca`), `version`, `changedAt`, `changedBy`, `problems` (what refuses it now, such as having expired), `warnings`, `endsAtRoot` and `certificates`: every certificate in it, the first the one shown to devices, with `subject`, `issuer`, `names` (`DNS:radius.example.org`), `keyType`, `keyBits`, `uses` (extended key use OIDs), `ca`, `serial`, `sha256`, `notBefore`, `notAfter` |
+| `GET /certificates/{name}` | the same for one, with its `version` also as `ETag` |
+| `GET /certificates/{name}/pem` | its certificates as PEM (`application/x-pem-file`), for a device profile; never the key |
+| `POST /certificates/_check` with `{"kind": "server", "pem": "...", "key": "..."}` | `storable`, `refusals` and what was read, as above, without storing: for a form that shows it before saving |
+| `POST /certificates` with `{"name": "lounge", "kind": "server", "pem": "...", "key": "..."}` (a CA: `"kind": "ca"`, no `key`) | `201` with its `version` (also `ETag`) and what was read |
+| `PUT /certificates/{name}` with `If-Match: <version>` and `{"pem": "...", "key": "..."}` | `200`: a renewal, under the same name and of the same kind |
+| `DELETE /certificates/{name}` with `If-Match: <version>` | `204` |
+
+A write is refused with `422` and `[{"field": "pem", "message": "..."}]` when the PEM or the key do not parse, the key
+is not the certificate's, the chain is out of order (the certificate first, then each issuer), a certificate has
+expired or is not valid yet, the extended key use leaves out server authentication, a CA's certificate is not a CA, or
+a CA comes with a key; `409` for a name taken, a server certificate without `config.secrets.key-file` or no
+configuration database; `412` for another version; `404`. Warnings do not refuse: no DNS name in the subject
+alternative names, the certificate alone when its issuer may be an intermediate, a validity over 398 days (Apple
+devices refuse it), an RSA key under 2048 bits, expiry within 30 days. Every write is logged with who made it and the
+certificate's subject.
+
 ## NAS entries from a database (server)
 
 [ADR 0046](adr/0046-dynamic-clients.md): a packet from an address no `nas.<name>` entry covers, inside the dynamic

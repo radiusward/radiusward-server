@@ -513,6 +513,161 @@ final class ConfigWrites {
      * Creates NAS entry {@code name} (ADR 0075): {@code secrets} set as given, {@code generate} made here and answered
      * once.
      */
+    /** A stored certificate's name (ADR 0076): letters, digits, {@code .}, {@code -} and {@code _}. */
+    static final java.util.regex.Pattern CERTIFICATE_NAME =
+            java.util.regex.Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,62}");
+
+    /** What a stored certificate's key is sealed to: its name, so a sealed key copied to another row does not open. */
+    static String certificateBinding(String name) {
+        return "certificate/" + name;
+    }
+
+    /** A certificate written: its version and what was read. */
+    record CertificateWritten(long version, CertificateCheck.Result check) {}
+
+    /**
+     * What a certificate of {@code kind} ({@code server}, {@code ca}) is and whether it may be stored, without storing
+     * it ({@code POST /certificates/_check}).
+     */
+    static CertificateCheck.Result checkCertificate(String kind, String pem, String key) throws Refused {
+        CertificateCheck.Kind k = CertificateCheck.Kind.of(kind);
+        if (k == null) {
+            throw new Refused(422, List.of(new Problem("kind", "server or ca")));
+        }
+        if (k == CertificateCheck.Kind.CA && key != null && !key.isBlank()) {
+            throw new Refused(422, List.of(new Problem("key", "a CA is stored without a key")));
+        }
+        return k == CertificateCheck.Kind.SERVER
+                ? CertificateCheck.server(pem, key, Instant.now())
+                : CertificateCheck.ca(pem, Instant.now());
+    }
+
+    /** Stores certificate {@code name}, checked first; its key sealed. */
+    CertificateWritten createCertificate(String name, String kind, String pem, String key, String by) throws Refused {
+        synchronized (db) {
+            if (name == null || !CERTIFICATE_NAME.matcher(name).matches()) {
+                throw new Refused(
+                        422,
+                        List.of(new Problem(
+                                "name",
+                                "letters, digits, ., - and _, at most 63 characters, starting with a letter or"
+                                        + " digit")));
+            }
+            CertificateCheck.Result check = checked(kind, pem, key);
+            byte[] sealed = sealKey(name, check.kind(), key);
+            long version;
+            try {
+                version = store().createCertificate(name, check.kind().text, pem, sealed, by);
+            } catch (SQLException e) {
+                throw unavailable("written", e);
+            }
+            if (version < 0) {
+                throw new Refused(409, "certificate " + name + " exists already");
+            }
+            LOG.info(
+                    "Certificate {} ({}) stored by {} (version {}): {}",
+                    name,
+                    kind,
+                    by,
+                    version,
+                    check.first().subject());
+            return new CertificateWritten(version, check);
+        }
+    }
+
+    /**
+     * Replaces certificate {@code name} (a renewal) if its version is still {@code expected}; of the kind it has
+     * when {@code kind} is {@code null}.
+     */
+    CertificateWritten replaceCertificate(String name, String kind, String pem, String key, long expected, String by)
+            throws Refused {
+        synchronized (db) {
+            ConfigStore store = store();
+            ConfigStore.StoredCertificate current;
+            try {
+                current = store.certificates().stream()
+                        .filter(c -> c.name().equals(name))
+                        .findFirst()
+                        .orElse(null);
+            } catch (SQLException e) {
+                throw unavailable("read", e);
+            }
+            if (current == null) {
+                throw new Refused(404, "no such certificate");
+            }
+            String wanted = kind == null ? current.kind() : kind;
+            if (!wanted.equals(current.kind())) {
+                throw new Refused(
+                        422,
+                        List.of(new Problem(
+                                "kind",
+                                "certificate " + name + " is a " + current.kind() + " certificate; it stays one")));
+            }
+            CertificateCheck.Result check = checked(wanted, pem, key);
+            byte[] sealed = sealKey(name, check.kind(), key);
+            long version;
+            try {
+                version = store.replaceCertificate(name, wanted, pem, sealed, expected, by);
+            } catch (SQLException e) {
+                throw unavailable("written", e);
+            }
+            if (version == -1) {
+                throw new Refused(
+                        412, "certificate " + name + " was changed since version " + expected + "; read it again");
+            }
+            if (version == -2) {
+                throw new Refused(404, "no such certificate");
+            }
+            LOG.info(
+                    "Certificate {} replaced by {} (version {}): {}",
+                    name,
+                    by,
+                    version,
+                    check.first().subject());
+            return new CertificateWritten(version, check);
+        }
+    }
+
+    /** Deletes certificate {@code name} if its version is still {@code expected}. */
+    void deleteCertificate(String name, long expected, String by) throws Refused {
+        synchronized (db) {
+            long deleted;
+            try {
+                deleted = store().deleteCertificate(name, expected);
+            } catch (SQLException e) {
+                throw unavailable("written", e);
+            }
+            if (deleted == -1) {
+                throw new Refused(
+                        412, "certificate " + name + " was changed since version " + expected + "; read it again");
+            }
+            if (deleted == -2) {
+                throw new Refused(404, "no such certificate");
+            }
+            LOG.info("Certificate {} deleted by {}", name, by);
+        }
+    }
+
+    private static CertificateCheck.Result checked(String kind, String pem, String key) throws Refused {
+        CertificateCheck.Result check = checkCertificate(kind, pem, key);
+        if (check.refused()) {
+            throw new Refused(422, check.refusals());
+        }
+        return check;
+    }
+
+    /** A server certificate's key sealed to its name; {@code null} for a CA. */
+    private byte[] sealKey(String name, CertificateCheck.Kind kind, String key) throws Refused {
+        if (kind == CertificateCheck.Kind.CA) {
+            return null;
+        }
+        if (seal == null) {
+            throw new Refused(
+                    409, "storing a server certificate needs config.secrets.key-file: its key is sealed" + " with it");
+        }
+        return seal.seal(certificateBinding(name), key);
+    }
+
     NasWritten createNas(
             String name,
             Map<String, String> settings,

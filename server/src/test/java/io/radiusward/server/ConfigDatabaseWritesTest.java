@@ -259,6 +259,32 @@ class ConfigDatabaseWritesTest {
     }
 
     @Test
+    void aStoredCertificateIsEqualByItsContentAndNeverPrintsItsKey() {
+        Instant at = Instant.parse("2026-12-20T10:00:00Z");
+        var a = new ConfigStore.StoredCertificate("pier", "server", "PEM", new byte[] {1, 2, 3}, 7, at, "test");
+        var b = new ConfigStore.StoredCertificate("pier", "server", "PEM", new byte[] {1, 2, 3}, 7, at, "test");
+        var c = new ConfigStore.StoredCertificate("pier", "server", "PEM", new byte[] {1, 2, 4}, 7, at, "test");
+        assertThat(a).isEqualTo(b).hasSameHashCodeAs(b).isNotEqualTo(c);
+        assertThat(a.toString()).isEqualTo("StoredCertificate[pier, server, version 7, key sealed]");
+    }
+
+    @Test
+    void aServerCertificateNeedsTheKeyFileItsKeyIsSealedWith(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
+            throws Exception {
+        io.radiusward.testing.TestPki pki = new io.radiusward.testing.TestPki(dir, "pier");
+        String pem = java.nio.file.Files.readString(pki.serverPem);
+        String key = java.nio.file.Files.readString(pki.serverKey);
+        try (ConfigDatabase db = started(null)) {
+            ConfigWrites.Refused r = refused(() -> db.writes().createCertificate("pier", "server", pem, key, "test"));
+            assertThat(r.status).isEqualTo(409);
+            assertThat(r.getMessage()).contains("needs config.secrets.key-file");
+            assertThat(refused(() -> db.writes().createCertificate("pier/x", "server", pem, key, "test")).status)
+                    .as("a name that is no file name")
+                    .isEqualTo(422);
+        }
+    }
+
+    @Test
     void aCreatedVirtualServerIsCheckedWrittenAndAppliedAtOnce() throws Exception {
         try (ConfigDatabase db = started(seal)) {
             ConfigWrites.Written w =

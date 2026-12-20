@@ -104,6 +104,62 @@ interface ConfigStore extends ConfigSource {
     }
 
     /**
+     * A certificate of the configuration database (ADR 0076): its PEM (a server certificate's chain, or a CA's
+     * certificates) and, for a server certificate, its key sealed to {@code certificate/<name>}.
+     */
+    record StoredCertificate(
+            String name, String kind, String pem, byte[] key, long version, Instant changedAt, String changedBy) {
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof StoredCertificate c
+                    && name.equals(c.name)
+                    && kind.equals(c.kind)
+                    && pem.equals(c.pem)
+                    && java.util.Arrays.equals(key, c.key)
+                    && version == c.version
+                    && java.util.Objects.equals(changedAt, c.changedAt)
+                    && java.util.Objects.equals(changedBy, c.changedBy);
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hash(name, kind, pem, java.util.Arrays.hashCode(key), version);
+        }
+
+        /** Never the key, not even sealed. */
+        @Override
+        public String toString() {
+            return "StoredCertificate[" + name + ", " + kind + ", version " + version
+                    + (key == null ? "" : ", key sealed") + "]";
+        }
+    }
+
+    /** Every stored certificate, by name. */
+    default List<StoredCertificate> certificates() throws SQLException {
+        return List.of();
+    }
+
+    /** A new stored certificate; its version, {@code -1} when the name is taken. {@code key}: sealed, or none (a CA). */
+    default long createCertificate(String name, String kind, String pem, byte[] key, String by) throws SQLException {
+        throw new SQLException("certificates are not stored here");
+    }
+
+    /**
+     * Certificate {@code name} replaced if its version is {@code expected} and its kind {@code kind}: the new version,
+     * {@code -1} when another one changed it since (or it is of the other kind), {@code -2} when it is gone.
+     */
+    default long replaceCertificate(String name, String kind, String pem, byte[] key, long expected, String by)
+            throws SQLException {
+        throw new SQLException("certificates are not stored here");
+    }
+
+    /** Certificate {@code name} deleted if its version is {@code expected}: {@code 0}, {@code -1}, {@code -2}. */
+    default long deleteCertificate(String name, long expected) throws SQLException {
+        throw new SQLException("certificates are not stored here");
+    }
+
+    /**
      * Every server's ports of {@code virtualServer}, {@code stale} when not reported for {@code stale}: by the
      * database's clock, the one that stamped them, so the servers' clocks need not agree.
      */
