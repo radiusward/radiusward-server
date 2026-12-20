@@ -297,6 +297,7 @@ ports, a removed one closes them, a moved port drains (as in [Virtual servers](#
 | `config.sql.url` | — | JDBC URL of the configuration database, e.g. `jdbc:postgresql://db:5432/radius`; unset, there is none |
 | `config.sql.user`, `config.sql.password` | — | its credentials; the password as `${env:...}` |
 | `config.sql.poll` | `5s` | how often the rows are read again |
+| `config.sql.certificates.dir` | the temp dir's `radiusward-certificates-<server.id>` | where this server writes the certificates of the configuration database to load them ([ADR 0076](adr/0076-certificates-in-the-configuration-database.md)); rebuilt from the database at start, the directory and the keys readable by the server's user only |
 | `config.sql.activity` | `30s` | how often this server writes its NAS entries' activity and unknown senders to the database (`nas_client_activity`, `nas_unknown_sender`): only entries that changed, on the database's thread, never on the packet path; at start it reads back what it wrote, so its totals go on over a restart |
 | `config.sql.start.timeout` | `30s` | how long a start waits for the database before it fails: the file's NAS entries may name its virtual servers |
 | `config.secrets.key-file` | — | the key that seals catch-all secrets, NAS entries' secrets and virtual servers' secret settings in the database: 32 bytes as base64 (`openssl rand -base64 32`) or 64 hex digits, the same file on every RADIUS server and nowhere else; without it a row with a catch-all is refused |
@@ -428,13 +429,24 @@ secrets changed, never a value.
 Server certificates (a chain and its private key) and CAs can be kept in the configuration database
 ([ADR 0076](adr/0076-certificates-in-the-configuration-database.md)): checked before they are stored, a server
 certificate's key sealed under `config.secrets.key-file` (needed to store one) and never returned. A certificate's name
-is letters, digits, `.`, `-` and `_`, up to 63 characters. Settings do not name them yet (step C2): they are stored,
-read and renewed through `/certificates` on the management port, with `config.api.token`; a virtual server's own token
-reads none and writes nothing.
+is letters, digits, `.`, `-` and `_`, up to 63 characters.
+
+A TLS setting names one as `db:<name>`: `certificate` and `ca` below `auth.eap.tls.`, `radsec.` (RadSec and DTLS) and
+`tacacs.tls.`, in the file or in a virtual server's settings (`virtual-server.lounge.radsec.certificate = db:lounge`,
+`radsec.ca = db:airport-devices`). A server certificate's key comes with it: no `key` setting beside it. A name that is
+not stored, of the other kind (a CA where a server certificate is needed), or whose key does not open with
+`config.secrets.key-file` refuses the settings that name it; without a configuration database `db:` refuses the start.
+Each RADIUS server writes the stored certificates as files in `config.sql.certificates.dir`, readable by its user only,
+and loads them like any certificate file: a renewal (`PUT`) is read at the next `reload` check of the settings that use
+it, without a restart, and a certificate whose new files do not load keeps the previous one. A certificate a setting
+names cannot be deleted.
+
+They are stored, read and renewed through `/certificates` on the management port, with `config.api.token`; a virtual
+server's own token reads the certificates its settings name and writes nothing.
 
 | Request | Answer |
 |---|---|
-| `GET /certificates` | `certificates`: each with `name`, `kind` (`server` or `ca`), `version`, `changedAt`, `changedBy`, `problems` (what refuses it now, such as having expired), `warnings`, `endsAtRoot` and `certificates`: every certificate in it, the first the one shown to devices, with `subject`, `issuer`, `names` (`DNS:radius.example.org`), `keyType`, `keyBits`, `uses` (extended key use OIDs), `ca`, `serial`, `sha256`, `notBefore`, `notAfter` |
+| `GET /certificates` | `certificates`: each with `name`, `kind` (`server` or `ca`), `version`, `changedAt`, `changedBy`, `problems` (what refuses it now, such as having expired), `warnings`, `endsAtRoot` and `certificates`: every certificate in it, the first the one shown to devices, with `subject`, `issuer`, `names` (`DNS:radius.example.org`), `keyType`, `keyBits`, `uses` (extended key use OIDs), `ca`, `serial`, `sha256`, `notBefore`, `notAfter`; `usedBy`: the settings that name it, `[{"virtualServer": "lounge", "setting": "radsec.ca"}]` |
 | `GET /certificates/{name}` | the same for one, with its `version` also as `ETag` |
 | `GET /certificates/{name}/pem` | its certificates as PEM (`application/x-pem-file`), for a device profile; never the key |
 | `POST /certificates/_check` with `{"kind": "server", "pem": "...", "key": "..."}` | `storable`, `refusals` and what was read, as above, without storing: for a form that shows it before saving |
@@ -445,7 +457,7 @@ reads none and writes nothing.
 A write is refused with `422` and `[{"field": "pem", "message": "..."}]` when the PEM or the key do not parse, the key
 is not the certificate's, the chain is out of order (the certificate first, then each issuer), a certificate has
 expired or is not valid yet, the extended key use leaves out server authentication, a CA's certificate is not a CA, or
-a CA comes with a key; `409` for a name taken, a server certificate without `config.secrets.key-file` or no
+a CA comes with a key; `409` for a name taken, a delete of a certificate a setting names, a server certificate without `config.secrets.key-file` or no
 configuration database; `412` for another version; `404`. Warnings do not refuse: no DNS name in the subject
 alternative names, the certificate alone when its issuer may be an intermediate, a validity over 398 days (Apple
 devices refuse it), an RSA key under 2048 bits, expiry within 30 days. Every write is logged with who made it and the
