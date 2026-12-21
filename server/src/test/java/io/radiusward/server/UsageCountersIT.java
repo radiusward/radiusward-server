@@ -154,8 +154,23 @@ class UsageCountersIT {
                     null,
                     "PAP",
                     "Ethernet"));
-            Await.until(Duration.ofSeconds(5), "the entries written", () -> log.written() == 5);
-            assertThat(log.written()).isEqualTo(5);
+            log.record(new AuthLog.Entry(
+                    Instant.parse("2027-01-15T08:00:05Z"),
+                    "default",
+                    "edge",
+                    "fiona",
+                    null,
+                    true,
+                    null,
+                    AuthLog.RADIUS,
+                    null,
+                    "PEAP",
+                    null,
+                    "sql",
+                    "staff,vpn",
+                    "VLAN 120"));
+            Await.until(Duration.ofSeconds(5), "the entries written", () -> log.written() == 6);
+            assertThat(log.written()).isEqualTo(6);
         }
         try (Connection c = postgres.connect();
                 Statement s = c.createStatement();
@@ -173,7 +188,8 @@ class UsageCountersIT {
                             "bob default",
                             "anna harbour",
                             "dave harbour",
-                            "erin default");
+                            "erin default",
+                            "fiona default");
             try (java.sql.ResultSet p = s.executeQuery(
                     "SELECT username, protocol, coalesce(command, '-') FROM auth_log ORDER BY authdate")) {
                 java.util.List<String> kinds = new java.util.ArrayList<>();
@@ -188,7 +204,8 @@ class UsageCountersIT {
                                 "bob radius -",
                                 "anna radius -",
                                 "dave tacacs reload",
-                                "erin radius -");
+                                "erin radius -",
+                                "fiona radius -");
             }
             try (java.sql.ResultSet d = s.executeQuery("SELECT coalesce(server_id::text, '-'), coalesce(method, '-'),"
                     + " coalesce(nas_port_type, '-') FROM auth_log WHERE username IN ('earlier', 'erin')"
@@ -202,12 +219,23 @@ class UsageCountersIT {
                                 "which server answered (server.id, here 1), the method and the port type; an older row none")
                         .containsExactly("- - -", "1 PAP Ethernet");
             }
+            try (java.sql.ResultSet d = s.executeQuery("SELECT username, coalesce(store, '-'), coalesce(groups, '-'),"
+                    + " coalesce(reply_summary, '-') FROM auth_log WHERE username IN ('earlier', 'erin', 'fiona')"
+                    + " ORDER BY authdate")) {
+                java.util.List<String> decided = new java.util.ArrayList<>();
+                while (d.next()) {
+                    decided.add(d.getString(1) + " " + d.getString(2) + " " + d.getString(3) + " " + d.getString(4));
+                }
+                assertThat(decided)
+                        .as("the store, groups and reply summary added to the older table; written when known")
+                        .containsExactly("earlier - - -", "erin - - -", "fiona sql staff,vpn VLAN 120");
+            }
             try (java.sql.ResultSet x = s.executeQuery(
                     "SELECT count(*) FROM pg_indexes WHERE tablename = 'auth_log' AND indexname = 'auth_log_authdate'")) {
                 x.next();
                 assertThat(x.getInt(1)).as("searched by time: indexed").isEqualTo(1);
             }
-            s.execute("DELETE FROM auth_log WHERE username IN ('earlier', 'anna', 'dave', 'erin')");
+            s.execute("DELETE FROM auth_log WHERE username IN ('earlier', 'anna', 'dave', 'erin', 'fiona')");
         }
         try (Connection c = postgres.connect();
                 Statement s = c.createStatement();

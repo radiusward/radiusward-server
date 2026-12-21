@@ -44,3 +44,10 @@ the outer identity, the device, the method and where it stopped: before a method
 often a device that does not trust the server's certificate, which otherwise left no trace), or inside the tunnel. A
 worker that starts a conversation sweeps the expired ones, at most once a second, so they are logged while EAP requests
 come in; they also count as `abandoned` in `radiusward_server_eap_total`.
+
+An entry also says what decided it: the identity store that found the user (`store`, for a tunneled method the store of
+the inner identity), the user's groups (`groups`, comma-separated), and for an accept a short summary of what the device
+was given (`reply_summary`, in JSON `replySummary`): the VLAN (Tunnel-Private-Group-Id), Session-Timeout, Filter-Id and
+Framed-IP-Address, read from the Access-Accept as sent. It answers "why is this user on that VLAN?" without a trace.
+Other reply attributes and secrets are left out; the summary is built only when the log writes, off the decision.
+The table's existing `reply` column keeps holding `Access-Accept` or `Access-Reject`.

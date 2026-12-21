@@ -117,6 +117,43 @@ class AuthLogTest {
     }
 
     @Test
+    void whatDecidedIsWrittenWhenKnown() {
+        assertThat(AuthLog.json(new AuthLog.Entry(
+                        java.time.Instant.parse("2026-12-21T10:00:00Z"),
+                        "default",
+                        "ap-1",
+                        "j.meyer",
+                        null,
+                        true,
+                        null,
+                        AuthLog.RADIUS,
+                        null,
+                        "PEAP",
+                        null,
+                        "sql",
+                        "staff,vpn",
+                        "VLAN 120 · Session-Timeout 28800 s")))
+                .endsWith("\"method\":\"PEAP\",\"store\":\"sql\",\"groups\":\"staff,vpn\","
+                        + "\"replySummary\":\"VLAN 120 · Session-Timeout 28800 s\"}");
+        assertThat(AccessWorker.store(null)).isNull();
+        assertThat(AccessWorker.groups(null)).isNull();
+        UserDirectory.Found alone = new UserDirectory.Found(
+                "file", new io.radiusward.auth.UserRecord("j.meyer", List.of(), List.of(), List.of()));
+        assertThat(AccessWorker.store(alone)).isEqualTo("file");
+        assertThat(AccessWorker.groups(alone)).as("in no group").isNull();
+        UserDirectory.Found grouped = new UserDirectory.Found(
+                "sql",
+                new io.radiusward.auth.UserRecord(
+                        "j.meyer",
+                        List.of(),
+                        List.of(),
+                        List.of(
+                                new io.radiusward.auth.UserRecord.Group("staff", List.of(), List.of()),
+                                new io.radiusward.auth.UserRecord.Group("vpn", List.of(), List.of()))));
+        assertThat(AccessWorker.groups(grouped)).isEqualTo("staff,vpn");
+    }
+
+    @Test
     void theMethodAndPortTypeAreWrittenWhenKnown() {
         java.time.Instant t = java.time.Instant.parse("2026-12-21T10:00:00Z");
         assertThat(AuthLog.json(new AuthLog.Entry(

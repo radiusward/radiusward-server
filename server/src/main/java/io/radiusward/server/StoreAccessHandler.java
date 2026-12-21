@@ -148,6 +148,7 @@ final class StoreAccessHandler implements AccessHandler, AutoCloseable {
             return a.code();
         }
         UserDirectory.Found found = a.found();
+        context.found(found); // its store and groups, for the authentication log
         if (method == AccessRequests.METHOD_EAP) {
             a = eap.authenticate(auth, a);
             if (auth.eap.conversation != null && auth.eap.conversation.method != null) {
@@ -163,6 +164,7 @@ final class StoreAccessHandler implements AccessHandler, AutoCloseable {
                 return a.code(); // CHALLENGE (another round trip), REJECT or DROP
             }
             found = a.found();
+            context.found(found); // the inner user, inside the tunnel
         } else {
             int checked = passwordChecks.check(auth, method, userName, a);
             if (checked == REJECT) {

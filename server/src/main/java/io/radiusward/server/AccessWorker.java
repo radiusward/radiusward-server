@@ -109,7 +109,12 @@ final class AccessWorker extends SlotWorker {
                     TacacsLink.tacacs(slots.route[slot]) ? AuthLog.TACACS : AuthLog.RADIUS, // its login, decided here
                     null,
                     context.method(),
-                    nasPortType(context.request())));
+                    nasPortType(context.request()),
+                    store(context.found()),
+                    groups(context.found()),
+                    code == AccessHandler.ACCEPT
+                            ? ReplySummary.of(context.replyBuffer(), context.replyAttributesLength())
+                            : null));
         }
         VirtualServerStats perVirtualServer = virtualServerStats;
         if (perVirtualServer != null) {
@@ -174,6 +179,23 @@ final class AccessWorker extends SlotWorker {
 
     /** RFC 2865 §5.41 NAS-Port-Type. */
     private static final int NAS_PORT_TYPE = 61;
+
+    /** The store that found the user, for the log; {@code null} when none did. */
+    static String store(UserDirectory.Found found) {
+        return found == null ? null : found.store();
+    }
+
+    /** The user's groups, comma-separated, for the log; {@code null} when none or no user was found. */
+    static String groups(UserDirectory.Found found) {
+        if (found == null || found.user().groups().isEmpty()) {
+            return null;
+        }
+        StringBuilder out = new StringBuilder();
+        for (var g : found.user().groups()) {
+            out.append(out.isEmpty() ? "" : ",").append(g.name());
+        }
+        return out.toString();
+    }
 
     /** NAS-Port-Type names by value (RFC 2865 §5.41 and the IANA registry): the common ones, constants. */
     private static final String[] PORT_TYPES = new String[35];

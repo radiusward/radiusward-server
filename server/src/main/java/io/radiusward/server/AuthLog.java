@@ -55,7 +55,40 @@ final class AuthLog implements AutoCloseable {
             String protocol,
             String command,
             String method,
-            String nasPortType) {
+            String nasPortType,
+            String store,
+            String groups,
+            String replySummary) {
+
+        /** An entry without what decided it. */
+        Entry(
+                Instant time,
+                String virtualServer,
+                String nas,
+                String user,
+                String station,
+                boolean accepted,
+                String reason,
+                String protocol,
+                String command,
+                String method,
+                String nasPortType) {
+            this(
+                    time,
+                    virtualServer,
+                    nas,
+                    user,
+                    station,
+                    accepted,
+                    reason,
+                    protocol,
+                    command,
+                    method,
+                    nasPortType,
+                    null,
+                    null,
+                    null);
+        }
 
         /** An entry without its method and NAS-Port-Type. */
         Entry(
@@ -106,13 +139,16 @@ final class AuthLog implements AutoCloseable {
             + " authdate timestamptz NOT NULL, nas text NOT NULL, username text, calling_station_id text,"
             + " reply text NOT NULL, reason text, virtual_server text NOT NULL DEFAULT 'default',"
             + " protocol text NOT NULL DEFAULT 'radius', command text, server_id integer, method text,"
-            + " nas_port_type text);"
+            + " nas_port_type text, store text, groups text, reply_summary text);"
             + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS virtual_server text NOT NULL DEFAULT 'default';"
             + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS protocol text NOT NULL DEFAULT 'radius';"
             + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS command text;"
             + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS server_id integer;"
             + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS method text;"
             + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS nas_port_type text;"
+            + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS store text;"
+            + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS groups text;"
+            + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS reply_summary text;"
             + " CREATE INDEX IF NOT EXISTS %2$s_authdate ON %1$s (authdate)";
 
     private final int serverId;
@@ -147,8 +183,8 @@ final class AuthLog implements AutoCloseable {
         this.serverId = serverId;
         this.create = CREATE_TABLE.formatted(table, table.replace('.', '_'));
         this.insert = "INSERT INTO " + table + " (authdate, nas, username, calling_station_id, reply, reason,"
-                + " virtual_server, protocol, command, server_id, method, nas_port_type)"
-                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                + " virtual_server, protocol, command, server_id, method, nas_port_type, store, groups, reply_summary)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         this.queue = new ArrayBlockingQueue<>(capacity);
         this.dir = dir;
         this.url = url;
@@ -274,6 +310,9 @@ final class AuthLog implements AutoCloseable {
                     s.setInt(10, serverId);
                     s.setString(11, e.method());
                     s.setString(12, e.nasPortType());
+                    s.setString(13, e.store());
+                    s.setString(14, e.groups());
+                    s.setString(15, e.replySummary());
                     s.addBatch();
                 }
                 s.executeBatch();
@@ -302,6 +341,15 @@ final class AuthLog implements AutoCloseable {
         }
         if (e.nasPortType() != null) {
             json.field("nasPortType", e.nasPortType());
+        }
+        if (e.store() != null) {
+            json.field("store", e.store());
+        }
+        if (e.groups() != null) {
+            json.field("groups", e.groups());
+        }
+        if (e.replySummary() != null) {
+            json.field("replySummary", e.replySummary());
         }
         if (!RADIUS.equals(e.protocol())) { // RADIUS lines as before
             json.field("protocol", e.protocol());
