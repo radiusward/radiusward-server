@@ -55,4 +55,61 @@ class TacacsRulesFileTest {
         clock[0] += 60_000;
         assertThat(rules.current().size()).isEqualTo(1);
     }
+
+    @Test
+    void itsStatusSaysWhatRunsAndWhyAChangeWasRefusedUntilOneLoads(@TempDir Path dir) throws Exception { // ADR 0080
+        String first = "alice priv-lvl=1\n";
+        Path file = Files.writeString(dir.resolve("tacacs.rules"), first);
+        long[] clock = {1_000};
+        TacacsRulesFile rules = new TacacsRulesFile(file, Duration.ofSeconds(5), d -> true, () -> clock[0]);
+        TacacsRulesFile.Status s = rules.status();
+        assertThat(s.path()).isEqualTo(file.toString());
+        assertThat(s.rules()).isEqualTo(1);
+        assertThat(s.sha256())
+                .isEqualTo(TacacsRulesFile.sha256(first.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                .hasSize(64);
+        assertThat(s.loadedAtMillis()).isEqualTo(1_000);
+        assertThat(s.refused()).isNull();
+
+        Files.writeString(file, "alice priv-lvl=1\nbob color=red\n");
+        Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 10_000));
+        clock[0] += 5_000;
+        rules.current();
+        TacacsRulesFile.Status refused = rules.status();
+        assertThat(refused.refused()).as("why, with its line").contains("line 2");
+        assertThat(refused.refusedAtMillis()).isEqualTo(6_000);
+        assertThat(refused.sha256()).as("what runs is unchanged").isEqualTo(s.sha256());
+        assertThat(refused.loadedAtMillis()).isEqualTo(1_000);
+
+        Files.writeString(file, "alice priv-lvl=1\nbob priv-lvl=1\n");
+        Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 20_000));
+        clock[0] += 5_000;
+        rules.current();
+        TacacsRulesFile.Status fixed = rules.status();
+        assertThat(fixed.refused()).as("a change that loads clears it").isNull();
+        assertThat(fixed.rules()).isEqualTo(2);
+        assertThat(fixed.sha256()).isNotEqualTo(s.sha256());
+        assertThat(fixed.loadedAtMillis()).isEqualTo(11_000);
+    }
+
+    @Test
+    void aReloadOfTheConfigurationReportsItsRefusalAndWhatItLoaded(@TempDir Path dir) throws Exception {
+        Path file = Files.writeString(dir.resolve("tacacs.rules"), "alice priv-lvl=1\n");
+        long[] clock = {1_000};
+        TacacsRulesFile rules = new TacacsRulesFile(file, Duration.ZERO, d -> true, () -> clock[0]);
+        Files.writeString(file, "alice devices=nowhere\n");
+        clock[0] = 2_000;
+        assertThatThrownBy(() -> rules.read(d -> false)).isInstanceOf(ConfigException.class);
+        assertThat(rules.status().refused()).contains("nowhere");
+        assertThat(rules.status().refusedAtMillis()).isEqualTo(2_000);
+
+        Files.writeString(file, "alice priv-lvl=1\nbob priv-lvl=1\n");
+        clock[0] = 3_000;
+        TacacsRules next = rules.read(d -> true);
+        assertThat(rules.status().rules()).as("read, not yet used").isEqualTo(1);
+        rules.use(next);
+        assertThat(rules.status().rules()).isEqualTo(2);
+        assertThat(rules.status().loadedAtMillis()).isEqualTo(3_000);
+        assertThat(rules.status().refused()).isNull();
+    }
 }

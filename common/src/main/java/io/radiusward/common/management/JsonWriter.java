@@ -101,6 +101,13 @@ public final class JsonWriter {
         return this;
     }
 
+    /** JSON as it is, as the value of field {@code name}: as {@link #raw(String)}, only JSON this program wrote. */
+    public JsonWriter raw(String name, String json) {
+        name(name);
+        out.append(json);
+        return this;
+    }
+
     /** A number as the next element of an array. */
     public JsonWriter value(long value) {
         element();

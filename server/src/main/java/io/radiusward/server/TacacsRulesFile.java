@@ -31,15 +31,73 @@ final class TacacsRulesFile {
     private volatile long modified;
     private volatile long nextCheck;
 
+    /** The file as read and parsed: its rules and the SHA-256 of its bytes. */
+    private record Loaded(TacacsRules rules, String sha256) {}
+
+    /**
+     * What this server runs, for the other servers and the console to compare: the file, its rule count and SHA-256,
+     * when it was loaded; and the last change that was refused (the rules in use kept), until one loads again.
+     *
+     * @param loadedAtMillis wall-clock time the rules in use were loaded
+     * @param refused why the last change was refused; {@code null} when the file in use is the newest
+     * @param refusedAtMillis when it was refused; 0 without
+     */
+    record Status(String path, int rules, String sha256, long loadedAtMillis, String refused, long refusedAtMillis) {}
+
+    private volatile Status status;
+
+    /** Read by {@link #read}, not yet used: its SHA-256 goes with it into {@link #use}. */
+    private Loaded pending;
+
     TacacsRulesFile(Path path, Duration interval, Predicate<String> knownDevice, LongSupplier clockMillis) {
         this.path = path;
         this.intervalMillis = interval.toMillis();
         this.knownDevice = knownDevice;
         this.clockMillis = clockMillis;
         this.modified = modified();
-        this.rules = TacacsRules.read(path, knownDevice);
+        Loaded first = load(knownDevice);
+        this.rules = first.rules();
+        this.status = new Status(path.toString(), rules.size(), first.sha256(), clockMillis.getAsLong(), null, 0);
         this.nextCheck = clockMillis.getAsLong() + intervalMillis;
         LOG.info("TACACS+ rules: {} from {}", rules.size(), path);
+    }
+
+    /** What this server runs now, and the last change refused. */
+    Status status() {
+        return status;
+    }
+
+    private Loaded load(Predicate<String> known) {
+        byte[] bytes;
+        try {
+            bytes = Files.readAllBytes(path);
+        } catch (IOException e) {
+            throw new io.radiusward.common.config.ConfigException(
+                    "tacacs.rules: cannot read " + path + ": " + e.getMessage());
+        }
+        return new Loaded(
+                TacacsRules.parse(new String(bytes, java.nio.charset.StandardCharsets.UTF_8), path.toString(), known),
+                sha256(bytes));
+    }
+
+    static String sha256(byte[] bytes) {
+        try {
+            return java.util.HexFormat.of()
+                    .formatHex(
+                            java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e); // every JDK has it
+        }
+    }
+
+    private void loaded(Loaded l) {
+        rules = l.rules();
+        status = new Status(path.toString(), l.rules().size(), l.sha256(), clockMillis.getAsLong(), null, 0);
+    }
+
+    private void refused(String why) {
+        Status s = status;
+        status = new Status(s.path(), s.rules(), s.sha256(), s.loadedAtMillis(), why, clockMillis.getAsLong());
     }
 
     /** The rules in use, read again first if the file changed. */
@@ -62,11 +120,12 @@ final class TacacsRulesFile {
         }
         modified = seen;
         try {
-            rules = TacacsRules.read(path, knownDevice);
+            loaded(load(knownDevice));
             reloads.incrementAndGet();
             LOG.info("TACACS+ rules reloaded: {} from {}", rules.size(), path);
         } catch (RuntimeException e) {
             reloadFailures.incrementAndGet();
+            refused(e.getMessage());
             LOG.warn("TACACS+ rules not reloaded, the previous ones stay: {}", e.getMessage());
         }
     }
@@ -89,13 +148,25 @@ final class TacacsRulesFile {
      * @param knownDevice the NAS entries of the configuration being loaded
      * @throws io.radiusward.common.config.ConfigException if it does not parse
      */
-    TacacsRules read(Predicate<String> knownDevice) {
-        return TacacsRules.read(path, knownDevice);
+    synchronized TacacsRules read(Predicate<String> knownDevice) {
+        try {
+            pending = load(knownDevice);
+            return pending.rules();
+        } catch (RuntimeException e) {
+            refused(e.getMessage()); // the reload fails; the rules in use stay
+            throw e;
+        }
     }
 
     /** Uses rules read by {@link #read}; a change to the file after it is read again as usual. */
     synchronized void use(TacacsRules next) {
-        rules = next;
+        Loaded read = pending;
+        pending = null;
+        if (read != null && read.rules() == next) {
+            loaded(read);
+        } else {
+            rules = next;
+        }
         modified = modified();
         LOG.info("TACACS+ rules reloaded: {} from {}", next.size(), path);
     }

@@ -81,5 +81,6 @@
 | [0077](0077-devices-behind-a-nas-entry.md) | The devices behind a NAS entry: listed by the MAC in Called-Station-Id per server, verified requests only, a bounded lock-free table per entry, kept in the configuration database, `GET /nas-clients/{name}/devices` with the secret each sends during a rotation; devices registered or blocked, and unknown ones refused on request | Accepted |
 | [0078](0078-proxy-settings-reloaded.md) | Proxy settings reloaded: changed proxies built before the commit, replaced at once, the old ones polled until their requests in flight are done; unchanged ones kept with their connections; the CoA relay's listener still restart-only | Accepted |
 | [0079](0079-operating-proxies-and-pools.md) | Operating proxies and pools: drain and resume a home server (kept in the configuration database), release a held lease, refuse unknown realms before the stores, a smaller pool range never hands out the addresses taken out | Accepted |
+| [0080](0080-what-each-server-loaded.md) | What each server loaded: its TACACS+ rules file (count, SHA-256, when, the last refused change and why) and its NAS entries (a checksum without secrets), reported to the configuration database and compared by `GET /loaded` | Accepted |
 
 Format: context, decision, consequences. A superseded ADR stays and links to its replacement.

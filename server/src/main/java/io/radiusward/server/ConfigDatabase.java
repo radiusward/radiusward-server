@@ -655,6 +655,18 @@ final class ConfigDatabase implements AutoCloseable {
 
     private final Reports proxy = new Reports("proxy state");
 
+    private final Reports loaded = new Reports("loaded state");
+
+    /** Reports what this server has loaded (ADR 0080), at every poll (before {@link #start}). */
+    void loaded(java.util.function.Supplier<Map<String, String>> reports) {
+        loaded.source = reports;
+    }
+
+    /** Every server's reports of what it has loaded, in the database (ADR 0080). */
+    List<ConfigStore.TlsStateRow> loadedRows() throws SQLException {
+        return source instanceof ConfigStore store ? store.loaded() : List.of();
+    }
+
     /** Reports what {@code inUse} serves, at every poll (before {@link #start}). */
     void tls(java.util.function.Supplier<Map<String, TlsCredentials>> inUse) {
         tls.source = () -> tlsReports(inUse.get());
@@ -687,6 +699,7 @@ final class ConfigDatabase implements AutoCloseable {
     private void writeTls(ConfigStore store, int serverId) {
         tls.write(reports -> store.tls(serverId, reports));
         proxy.write(reports -> store.proxy(serverId, reports));
+        loaded.write(reports -> store.loaded(serverId, reports));
     }
 
     private void writeActivity(ConfigStore store, int serverId) {
