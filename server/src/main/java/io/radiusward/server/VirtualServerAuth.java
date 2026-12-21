@@ -15,7 +15,11 @@ import java.util.Set;
 final class VirtualServerAuth {
 
     /** Process-wide keys under {@code auth.}: kept as they are in a virtual server's view. */
-    static final Set<String> SHARED = Set.of("auth.log.", "auth.plugins.dir");
+    /**
+     * default's settings a virtual server's own authentication settings keep unless they set them: the log, the
+     * plug-ins, and the pools' database ({@code ip_pool} is shared, ADR 0079), so its own pools need no URL of their own.
+     */
+    static final Set<String> SHARED = Set.of("auth.log.", "auth.plugins.dir", "auth.pool.sql.", "auth.pool.sessions");
 
     private VirtualServerAuth() {}
 

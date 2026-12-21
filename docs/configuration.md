@@ -176,7 +176,10 @@ nas.harbour-aps.virtual-server = harbour-guests
   pools, CUI, the time zone, the reject delay). A virtual server with any of them decides with those only; one with
   none uses `default`'s `auth.*`. Never a mix: a key it does not set is not taken from `default`.
   `virtual-server.<name>.auth.port` is its port, not such a setting. The authentication log (`auth.log.*`) and the
-  plug-in directory stay the process's.
+  plug-in directory stay the process's, and its own pools use `default`'s pools database (`auth.pool.sql.*`,
+  `auth.pool.sessions`) unless it sets its own. Pool names are unique across virtual servers, and two pools in one
+  database never share an address or prefix: `ip_pool` is keyed by pool and address, so they would give it out twice.
+  Such a change is refused before it is stored.
 
   ```properties
   virtual-server.harbour-guests.auth.stores                = lobby
@@ -852,7 +855,7 @@ RADIUS servers with `server.auth.enabled=true` ([ADR 0021](adr/0021-identity-sto
 | `auth.pool.<name>.lease` | `5m` | how long an address stays taken without an open exported session (until the Accounting-Start reaches PostgreSQL) |
 | `auth.pool.<name>.exhausted` | `reject` | an empty pool: `reject`, or `accept` without an address |
 | `auth.pool.sessions` | `true` | an address of an open session in `accounting_session` is taken; `false`: the lease alone (no PostgreSQL sink) |
-| `auth.pool.sql.url` / `.user` / `.password` | — / empty / empty | JDBC connection of the pools; the RADIUS server creates and fills `ip_pool`; unreachable = no answer |
+| `auth.pool.sql.url` / `.user` / `.password` | — / empty / empty | JDBC connection of the pools; the RADIUS server creates and fills `ip_pool`; unreachable = no answer. A virtual server's own pools use `default`'s unless it sets its own |
 | `auth.rules` | none | a rules file applied to Access-Accepts: `if <conditions> { reply … / remove … / reject / stop }` ([ADR 0051](adr/0051-rules.md)); a file that does not parse stops the RADIUS server |
 | `auth.rules.reload.interval` | `5s` | how often the rules file is checked for changes; a broken change keeps the previous rules; `0s` = never |
 | `auth.totp.mode` | `challenge` | users with `TOTP-Secret := <base32>` need a code ([ADR 0053](adr/0053-totp.md)): `challenge` (Access-Challenge after the right password; the code comes with the State) or `append` (the code follows the password); over TACACS+ the interactive login is asked for the code ([tacacs.md](tacacs.md#one-time-codes)) |

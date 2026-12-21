@@ -118,4 +118,89 @@ class IpPoolsTest {
             assertThatThrownBy(() -> IpPools.from(Config.of(settings))).isInstanceOf(ConfigException.class);
         }
     }
+
+    private static void check(Map<String, String> settings) {
+        Config config = Config.of(settings);
+        ServerReload.poolsValid(config, VirtualServers.from(config, "127.0.0.1", 0, 0));
+    }
+
+    private static final Map<String, String> DEFAULTS = Map.of(
+            "auth.pool.sql.url", "jdbc:postgresql://db/pools",
+            "auth.pools", "vpn",
+            "auth.pool.vpn.range", "10.20.64.10-10.20.79.250");
+
+    private static Map<String, String> with(Map<String, String> more) {
+        Map<String, String> out = new java.util.HashMap<>(DEFAULTS);
+        out.putAll(more);
+        out.put("virtual-server.pier.accounting.port", "0");
+        out.put("virtual-server.pier.auth.port", "0");
+        out.put("virtual-server.pier.auth.stores", "own");
+        out.put("virtual-server.pier.auth.store.own.type", "file");
+        return out;
+    }
+
+    @Test
+    void aVirtualServersOwnPoolUsesDefaultsPoolDatabase() { // ADR 0079: it was refused by every reload
+        check(with(Map.of(
+                "virtual-server.pier.auth.pools", "lab", "virtual-server.pier.auth.pool.lab.range", "10.40.0.0/24")));
+        Config config = Config.of(with(Map.of("virtual-server.pier.auth.pools", "lab")));
+        assertThat(VirtualServerAuth.of(config, "pier").string("auth.pool.sql.url", ""))
+                .isEqualTo("jdbc:postgresql://db/pools");
+        assertThatThrownBy(() -> check(Map.of("auth.pools", "vpn", "auth.pool.vpn.range", "10.0.0.0/24")))
+                .hasMessageContaining("auth.pool.sql.url");
+    }
+
+    @Test
+    void poolsThatWouldGiveOutOneAddressTwiceAreRefused() {
+        assertThatThrownBy(() -> check(with(Map.of(
+                        "virtual-server.pier.auth.pools",
+                        "lab",
+                        "virtual-server.pier.auth.pool.lab.range",
+                        "10.20.64.0/24"))))
+                .hasMessageStartingWith(
+                        "virtual-server.pier.auth.pool.lab.range: 10.20.64.10 is in pool vpn of default");
+        assertThatThrownBy(() -> check(with(Map.of(
+                        "virtual-server.pier.auth.pools",
+                        "vpn",
+                        "virtual-server.pier.auth.pool.vpn.range",
+                        "10.40.0.0/24"))))
+                .hasMessageContaining("pool vpn is default's already");
+        assertThatThrownBy(() -> check(with(Map.of(
+                        "auth.pools",
+                        "vpn, v6",
+                        "auth.pool.v6.prefix",
+                        "2001:db8:40::/48",
+                        "auth.pool.v6.length",
+                        "56",
+                        "virtual-server.pier.auth.pools",
+                        "pd",
+                        "virtual-server.pier.auth.pool.pd.prefix",
+                        "2001:db8:40::/52",
+                        "virtual-server.pier.auth.pool.pd.length",
+                        "56"))))
+                .hasMessageContaining("2001:db8:40");
+        check(with(Map.of(
+                "virtual-server.pier.auth.pools",
+                "vpn",
+                "virtual-server.pier.auth.pool.vpn.range",
+                "10.20.64.0/24",
+                "virtual-server.pier.auth.pool.sql.url",
+                "jdbc:postgresql://other/pools")));
+        // its own database: its own table, so the same name and addresses do not clash
+    }
+
+    @Test
+    void sharedFindsTheFirstAddressBothGiveOut() {
+        IpPools.Pool a = IpPools.definitions(
+                        Config.of(Map.of("auth.pools", "a", "auth.pool.a.range", "10.0.0.10-10.0.0.20")))
+                .get("a");
+        IpPools.Pool b = IpPools.definitions(
+                        Config.of(Map.of("auth.pools", "b", "auth.pool.b.range", "10.0.0.20-10.0.0.30")))
+                .get("b");
+        IpPools.Pool c = IpPools.definitions(
+                        Config.of(Map.of("auth.pools", "c", "auth.pool.c.range", "10.0.0.21-10.0.0.30")))
+                .get("c");
+        assertThat(IpPools.shared(a, b)).isEqualTo("10.0.0.20");
+        assertThat(IpPools.shared(a, c)).isNull();
+    }
 }

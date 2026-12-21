@@ -108,20 +108,55 @@ final class ServerReload {
      */
     /**
      * Refuses {@code raw} when a pool of {@code default}'s or of a virtual server's own authentication settings does
-     * not parse (a range that is no range, a lease that is no duration): the write API's check (V6c) then refuses the
-     * change instead of storing what no reload would apply (ADR 0079). Parsing only: no database.
+     * not parse (a range that is no range, a lease that is no duration), has no database, or clashes with a pool of
+     * another's in the same database: the same name, or an address or prefix both would give out ({@code ip_pool} is
+     * keyed by pool and address, so two pools could hand out one address twice). The write API's check (V6c) then
+     * refuses the change instead of storing what no reload would apply (ADR 0079). Touches no database.
      */
-    void poolsValid(Config raw, VirtualServers next) {
-        IpPools.definitions(raw);
+    static void poolsValid(Config raw, VirtualServers next) {
+        record Defined(String owner, String key, String database, IpPools.Pool pool) {}
+        List<Defined> all = new ArrayList<>();
         for (VirtualServers.VirtualServer v : next.all()) {
-            if (v.index() == 0 || !VirtualServerAuth.own(raw, v.name())) {
-                continue;
+            boolean own = v.index() > 0 && VirtualServerAuth.own(raw, v.name());
+            if (v.index() > 0 && !own) {
+                continue; // default's pools
             }
+            Config view = own ? VirtualServerAuth.of(raw, v.name()) : raw;
+            String scope = own ? "virtual-server." + v.name() + "." : "";
             try {
-                IpPools.definitions(VirtualServerAuth.of(raw, v.name()));
+                Map<String, IpPools.Pool> pools = IpPools.definitions(view);
+                if (!pools.isEmpty()) {
+                    view.string("auth.pool.sql.url"); // required: refused here, not at the reload
+                }
+                pools.values()
+                        .forEach(p -> all.add(new Defined(
+                                v.name(),
+                                scope + "auth.pool." + p.name() + ".",
+                                view.string("auth.pool.sql.url", ""),
+                                p)));
             } catch (ConfigException e) {
                 String m = e.getMessage();
-                throw new ConfigException(m.startsWith("auth.") ? "virtual-server." + v.name() + "." + m : m, e);
+                throw new ConfigException(m.startsWith("auth.") ? scope + m : m, e);
+            }
+        }
+        for (int i = 0; i < all.size(); i++) {
+            for (int j = 0; j < i; j++) {
+                Defined a = all.get(i);
+                Defined b = all.get(j);
+                if (!a.database().equals(b.database())) {
+                    continue;
+                }
+                if (a.pool().name().equals(b.pool().name())) {
+                    throw new ConfigException(
+                            a.key() + "range: pool " + a.pool().name() + " is " + b.owner()
+                                    + "'s already; pool names are unique across virtual servers");
+                }
+                String shared = IpPools.shared(a.pool(), b.pool());
+                if (shared != null) {
+                    throw new ConfigException(a.key() + (a.pool().prefixes().isEmpty() ? "range" : "prefix") + ": "
+                            + shared + " is in pool " + b.pool().name() + " of " + b.owner()
+                            + " too; two pools would give it out twice");
+                }
             }
         }
     }
