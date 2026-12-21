@@ -950,6 +950,29 @@ public final class RadiusServer implements AutoCloseable {
         return state.metrics();
     }
 
+    private final LoadedReport loaded = new LoadedReport();
+
+    /** What this server has loaded (ADR 0080): its TACACS+ rules file and NAS entries, as JSON by what. */
+    java.util.SortedMap<String, String> loadedReports() {
+        return loaded.of(running(), tacacsRulesStatus(), System.currentTimeMillis());
+    }
+
+    /**
+     * This server's TACACS+ rules file as loaded; {@code null} without command authorization. The file is checked for
+     * a change first (at most every {@code tacacs.rules.reload.interval}, as a request would), so a server without
+     * TACACS+ traffic reports the file as it is, not as the last request found it.
+     */
+    TacacsRulesFile.Status tacacsRulesStatus() {
+        if (tacacsAgent == null
+                || tacacsAgent.authorizations() == null
+                || tacacsAgent.authorizations().rules() == null) {
+            return null;
+        }
+        TacacsRulesFile rules = tacacsAgent.authorizations().rules();
+        rules.current();
+        return rules.status();
+    }
+
     /** What each proxy of this server does (S13), as JSON by the first virtual server that uses it. */
     java.util.SortedMap<String, String> proxyReports() {
         return ProxyReport.of(authAgent, virtualServers.all());

@@ -185,6 +185,7 @@ outcome.
 | `auth_timeouts` | slow identity stores (logins, authorizations), or no majority in the cluster (accounting) |
 | `accounting_unsupported` | state version 10 is not active: a member still runs a release without TACACS+ |
 | authorization ERROR | no rules file (`tacacs.rules`), or a store that cannot say a user's groups |
+| an admin let in by one server and refused by another | the servers run different rules files: `GET /loaded` on the management port lists each server's rule count, SHA-256 and load time, says whether they are the same, and shows a change a server refused with its line ([ADR 0080](adr/0080-what-each-server-loaded.md)) |
 
 Every login is also in the authentication log, and every authorization decision with the rule that made it.
 

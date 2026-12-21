@@ -468,7 +468,12 @@ final class ConfigJdbc implements ConfigStore {
                 "DELETE FROM server_proxy_state WHERE server_id = ? OR updated_at < now() - interval '1 day'",
                 "INSERT INTO server_proxy_state (server_id, proxy, report) VALUES (?, ?, ?)",
                 "SELECT server_id, proxy, report, updated_at, extract(epoch FROM now() - updated_at) FROM"
-                        + " server_proxy_state WHERE updated_at >= now() - interval '1 day' ORDER BY server_id, proxy");
+                        + " server_proxy_state WHERE updated_at >= now() - interval '1 day' ORDER BY server_id, proxy"),
+        LOADED(
+                "DELETE FROM server_loaded_state WHERE server_id = ? OR updated_at < now() - interval '1 day'",
+                "INSERT INTO server_loaded_state (server_id, what, report) VALUES (?, ?, ?)",
+                "SELECT server_id, what, report, updated_at, extract(epoch FROM now() - updated_at) FROM"
+                        + " server_loaded_state WHERE updated_at >= now() - interval '1 day' ORDER BY server_id, what");
 
         private final String delete;
         private final String insert;
@@ -499,6 +504,16 @@ final class ConfigJdbc implements ConfigStore {
     @Override
     public synchronized List<TlsStateRow> proxy() throws SQLException {
         return read(Reports.PROXY);
+    }
+
+    @Override
+    public synchronized void loaded(int serverId, Map<String, String> reports) throws SQLException {
+        write(Reports.LOADED, serverId, reports);
+    }
+
+    @Override
+    public synchronized List<TlsStateRow> loaded() throws SQLException {
+        return read(Reports.LOADED);
     }
 
     private void write(Reports table, int serverId, Map<String, String> reports) throws SQLException {
