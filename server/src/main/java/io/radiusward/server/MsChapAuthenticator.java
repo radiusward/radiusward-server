@@ -51,6 +51,7 @@ final class MsChapAuthenticator {
         AccessContext context = auth.context();
         byte[] ntHash = localNtHash(found, passwords);
         if (ntHash == null) {
+            StoreAccessHandler.because(context, "no NT-Password or cleartext password stored, which MS-CHAP needs", "");
             return false;
         }
         Request r = request(context.request(), method);

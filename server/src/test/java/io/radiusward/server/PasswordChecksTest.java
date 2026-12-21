@@ -21,9 +21,19 @@ class PasswordChecksTest extends HandlerFixture {
         StoreAccessHandler h = handler(Map.of("main", true), Map.of());
         assertThat(handle(h, AccessRequestBuilder.chap("alice", "arctangent"))).isEqualTo(AccessHandler.ACCEPT);
         assertThat(handle(h, AccessRequestBuilder.chap("alice", "wrong"))).isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason()).as("a wrong password").isEqualTo("wrong password");
+        assertThat(context.method()).isEqualTo("CHAP");
         assertThat(handle(h, AccessRequestBuilder.chap("bob", "pw")))
                 .as("store second does not allow CHAP")
                 .isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason())
+                .as("the right password, but CHAP not allowed: said so, not 'wrong password'")
+                .isEqualTo("CHAP not allowed for the user's store");
+        main.user("carol", List.of(item("NT-Password", ":=", "8846F7EAEE8FB117AD06BDD830B7586C")), List.of());
+        assertThat(handle(h, AccessRequestBuilder.chap("carol", "password"))).isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason())
+                .as("only an NT hash stored: CHAP cannot be checked")
+                .isEqualTo("no cleartext password stored, which CHAP needs");
     }
 
     @Test
