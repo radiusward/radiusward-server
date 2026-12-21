@@ -28,6 +28,8 @@ public final class ServerStats {
          * its sessions split (ADR 0019)
          */
         IDENTITY_FALLBACK,
+        /** a verified request of a device that is blocked, or not registered where unknown devices are refused */
+        DEVICE_REFUSED,
         CACHE_HITS,
         RETRANSMIT_IN_FLIGHT,
         RESUBMITTED,

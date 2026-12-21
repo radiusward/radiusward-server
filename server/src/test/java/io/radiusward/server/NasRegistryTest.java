@@ -88,6 +88,42 @@ class NasRegistryTest {
     }
 
     @Test
+    void anEntryThatToldDevicesApartByMacMayRefuseTheOnesItHasNotRegistered() throws Exception {
+        NasRegistry registry = NasRegistry.from(Config.of(Map.of(
+                "nas.hotel.address", "81.2.69.160/29",
+                "nas.hotel.secret", "s",
+                "nas.hotel.identity", "called-station-id",
+                "nas.hotel.devices.unknown", "refuse",
+                "nas.core.address", "10.255.0.1",
+                "nas.core.secret", "s")));
+        assertThat(registry.refusesUnknownDevices(registry.lookup(InetAddress.getByName("81.2.69.161"))))
+                .isTrue();
+        assertThat(registry.refusesUnknownDevices(registry.lookup(InetAddress.getByName("10.255.0.1"))))
+                .isFalse();
+        NasRegistry reloaded = NasRegistry.configured(Config.of(Map.of(
+                "nas.hotel.address", "81.2.69.160/29",
+                "nas.hotel.secret", "s",
+                "nas.hotel.identity", "called-station-id")));
+        registry.replace(reloaded);
+        assertThat(registry.refusesUnknownDevices(registry.lookup(InetAddress.getByName("81.2.69.161"))))
+                .as("a reload that allows them again")
+                .isFalse();
+        assertThatThrownBy(() -> NasRegistry.from(Config.of(Map.of(
+                        "nas.core.address", "10.255.0.1",
+                        "nas.core.secret", "s",
+                        "nas.core.devices.unknown", "refuse"))))
+                .isInstanceOf(io.radiusward.common.config.ConfigException.class)
+                .hasMessageContaining("nas.core.devices.unknown: refuse needs nas.core.identity");
+        assertThatThrownBy(() -> NasRegistry.from(Config.of(Map.of(
+                        "nas.hotel.address", "81.2.69.160/29",
+                        "nas.hotel.secret", "s",
+                        "nas.hotel.identity", "called-station-id",
+                        "nas.hotel.devices.unknown", "drop"))))
+                .isInstanceOf(io.radiusward.common.config.ConfigException.class)
+                .hasMessageContaining("nas.hotel.devices.unknown");
+    }
+
+    @Test
     void deviceIdentityBehindNat() throws Exception {
         NasRegistry registry = NasRegistry.from(Config.of(Map.of(
                 "nas.cloud.address", "0.0.0.0/0",

@@ -11,6 +11,7 @@ radiusward_server_packets_total{server="1",result="message_authenticator_failed"
 radiusward_server_packets_total{server="1",result="missing_session_id"}
 radiusward_server_packets_total{server="1",result="identity_missing"}
 radiusward_server_packets_total{server="1",result="identity_fallback"}
+radiusward_server_packets_total{server="1",result="device_refused"}
 radiusward_server_packets_total{server="1",result="cache_hits"}
 radiusward_server_packets_total{server="1",result="retransmit_in_flight"}
 radiusward_server_packets_total{server="1",result="resubmitted"}
@@ -50,6 +51,7 @@ radiusward_server_access_requests_total{server="1",result="status_server"}
 radiusward_server_access_requests_total{server="1",result="unknown_nas"}
 radiusward_server_access_requests_total{server="1",result="message_authenticator_missing"}
 radiusward_server_access_requests_total{server="1",result="message_authenticator_failed"}
+radiusward_server_access_requests_total{server="1",result="device_refused"}
 radiusward_server_access_requests_total{server="1",result="cache_hits"}
 radiusward_server_access_requests_total{server="1",result="retransmit_in_flight"}
 radiusward_server_access_requests_total{server="1",result="proxied"}

@@ -135,6 +135,69 @@ class UdpAgentTest {
         }
     }
 
+    /**
+     * ADR 0077, D2: accounting from a blocked device, or from one not registered where unknown devices are refused, is
+     * answered nothing and never reaches the cluster; accounting without a MAC (an Interim leaving Called-Station-Id
+     * out) goes on, its entry's secret having verified it.
+     */
+    @Test
+    void accountingFromARefusedDeviceIsAnsweredNothingAndWithoutAMacItGoesOn() throws Exception {
+        io.radiusward.common.config.Config settings = io.radiusward.common.config.Config.of(java.util.Map.of(
+                "nas.hotel.address", "127.0.0.1",
+                "nas.hotel.secret", new String(SECRET, StandardCharsets.US_ASCII),
+                "nas.hotel.identity", "called-station-id",
+                "nas.hotel.devices.unknown", "refuse"));
+        VirtualServerStats counters = new VirtualServerStats(1);
+        counters.nas()
+                .devices()
+                .registrations(List.of(
+                        new NasDevices.Registration("hotel", "a483e7001122", "lobby", "registered", null, "t"),
+                        new NasDevices.Registration("hotel", "f09fc2417a03", "cafe", "blocked", null, "t")));
+        toCluster = ring();
+        fromCluster = ring();
+        agent = new UdpAgent(
+                config(Duration.ZERO, 1024),
+                NasRegistry.configured(settings),
+                FORMATS,
+                toCluster,
+                fromCluster,
+                stats,
+                () -> clock[0]);
+        VirtualServers servers = VirtualServers.from(settings, "127.0.0.1", 0, -1);
+        agent.virtualServers(servers, counters, new VirtualServerDirectory(servers));
+        agent.onStart();
+        client = DatagramChannel.open().bind(new InetSocketAddress("127.0.0.1", 0));
+        client.configureBlocking(false);
+        client.connect(new InetSocketAddress("127.0.0.1", agent.localPort(0)));
+
+        send(deviceRequest(1, 1, "s-1", null, "F0-9F-C2-41-7A-03:Guest"));
+        assertThat(commands()).as("blocked: not submitted").isEmpty();
+        send(deviceRequest(2, 1, "s-2", null, "DC-A6-32-9E-11-FE:Guest"));
+        assertThat(commands())
+                .as("not registered, unknown ones refused: not submitted")
+                .isEmpty();
+        assertThat(stats.get(ServerStats.Counter.DEVICE_REFUSED)).isEqualTo(2);
+
+        send(deviceRequest(3, 1, "s-3", null, "A4-83-E7-00-11-22:Guest"));
+        List<Command> registered = commands();
+        assertThat(registered).as("registered: submitted").hasSize(1);
+        send(deviceRequest(4, 3, "s-3", null, null));
+        assertThat(commands()).as("no MAC: the secret verified it, it goes on").hasSize(1);
+        assertThat(stats.get(ServerStats.Counter.DEVICE_REFUSED)).isEqualTo(2);
+        commit(registered.get(0).correlationId(), Outcome.APPLIED);
+        assertThat(receive())
+                .as("the registered device is answered after the commit")
+                .isNotNull();
+
+        assertThat(counters.nas().devices().rows(1))
+                .filteredOn(r -> r.mac().equals("f09fc2417a03"))
+                .singleElement()
+                .satisfies(r -> {
+                    assertThat(r.accounting()).isEqualTo(1);
+                    assertThat(r.refused()).isEqualTo(1);
+                });
+    }
+
     // ---- helpers ---------------------------------------------------------------------------------
 
     void send(byte[] packet) throws Exception {

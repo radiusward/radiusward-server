@@ -5,3 +5,4 @@ V4__server_id.sql
 V5__tacacs_accounting.sql
 V6__virtual_server.sql
 V7__tacacs_virtual_server.sql
+V8__session_device_online.sql

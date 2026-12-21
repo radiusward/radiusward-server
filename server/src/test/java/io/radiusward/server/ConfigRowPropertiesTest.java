@@ -41,7 +41,8 @@ class ConfigRowPropertiesTest {
                         "accounting.port", "21813",
                         "catch-all.address", "10.1.0.0/16",
                         "catch-all.identity", "harbour-aps",
-                        "catch-all.vendor", "cisco"),
+                        "catch-all.vendor", "cisco",
+                        "catch-all.unknown", "refuse"),
                 3,
                 null,
                 sealed("harbour", "current-secret"),
@@ -54,6 +55,7 @@ class ConfigRowPropertiesTest {
                 .containsEntry("nas.harbour-catch-all.message-authenticator", "required")
                 .containsEntry("nas.harbour-catch-all.identity", "harbour-aps")
                 .containsEntry("nas.harbour-catch-all.vendor", "cisco")
+                .containsEntry("nas.harbour-catch-all.devices.unknown", "refuse")
                 .containsEntry("nas.harbour-catch-all.secret.previous", "previous-secret")
                 .containsEntry("nas.harbour-catch-all.secret.previous.until", later.toString())
                 .doesNotContainKey("virtual-server.harbour.catch-all.address");

@@ -60,6 +60,13 @@ final class NasActivity {
 
     private final ConcurrentHashMap<String, Counters> byName = new ConcurrentHashMap<>();
 
+    /** The devices behind the entries that tell them apart by MAC (ADR 0077): written and read back with these. */
+    private final NasDevices devices = new NasDevices();
+
+    NasDevices devices() {
+        return devices;
+    }
+
     /** What this server counted before it last started, read back from the configuration database: added on top. */
     private volatile java.util.Map<String, NasActivityRows.Activity> before = java.util.Map.of();
 
@@ -255,6 +262,7 @@ final class NasActivity {
     /** Forgets the entries not in {@code names} (removed by a reload). */
     void keepOnly(java.util.Set<String> names) {
         byName.keySet().retainAll(names);
+        devices.keepOnly(names);
         java.util.Map<String, NasActivityRows.Activity> b = new java.util.HashMap<>(before);
         if (b.keySet().retainAll(names)) {
             before = java.util.Map.copyOf(b);

@@ -395,6 +395,22 @@ final class AuthAgent implements Agent, Proxy.Replies {
         if (!verified(verifier.verdict())) {
             return;
         }
+        if (virtualServerStats != null && nas.identifiesByMac()) { // verified: its device is listed (ADR 0077)
+            NasDevices devices = virtualServerStats.nas().devices();
+            long mac = DeviceIdentity.mac(packet);
+            devices.request(
+                    nas,
+                    mac,
+                    from == null ? null : from.getAddress(),
+                    false,
+                    verifier.usedPrevious(),
+                    System.currentTimeMillis());
+            if (devices.refuses(nas, mac, registry.refusesUnknownDevices(nas))) { // blocked, or not registered
+                devices.refused(nas, mac);
+                stats.increment(AuthStats.Counter.DEVICE_REFUSED);
+                return; // as an unknown address: no answer (RFC 2865)
+            }
+        }
 
         long key = ResponseCache.requestKey(from, route, packet, received);
         int cached = cache.lookup(key, now);

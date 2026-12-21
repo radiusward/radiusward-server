@@ -159,8 +159,9 @@ final class ConfigRowProperties {
         }
         String key = "virtual-server." + r.name() + "." + CATCH_ALL;
         for (String k : catchAll.keySet()) {
-            if (!Set.of("address", "identity", "vendor").contains(k)) {
-                throw new ConfigException(key + k + ": unknown; a catch-all takes address, identity and vendor");
+            if (!Set.of("address", "identity", "vendor", "unknown").contains(k)) {
+                throw new ConfigException(
+                        key + k + ": unknown; a catch-all takes address, identity, vendor and unknown");
             }
         }
         String address = catchAll.getOrDefault("address", "").trim();
@@ -195,6 +196,9 @@ final class ConfigRowProperties {
         out.put(entry + "message-authenticator", "required"); // always on a catch-all (ADR 0074)
         if (catchAll.containsKey("identity")) {
             out.put(entry + "identity", catchAll.get("identity"));
+        }
+        if (catchAll.containsKey("unknown")) { // allow or refuse the devices not registered (ADR 0077)
+            out.put(entry + "devices.unknown", catchAll.get("unknown"));
         }
         if (catchAll.containsKey("vendor")) {
             out.put(entry + "vendor", catchAll.get("vendor"));

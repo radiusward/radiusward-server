@@ -55,6 +55,28 @@ class ServerAllocationIT {
         measure(UdpAgentTest.natRegistry(), true);
     }
 
+    /** The devices behind a catch-all listed by MAC (ADR 0077): counted per device without allocating. */
+    @Test
+    void devicesBehindAnEntryAreListedWithoutAllocating() throws Exception {
+        VirtualServers defaults =
+                VirtualServers.from(io.radiusward.common.config.Config.of(java.util.Map.of()), "127.0.0.1", 0, 0);
+        java.util.List<NasDevices.Registration> registered = new java.util.ArrayList<>();
+        for (int i = 0; i < 50; i++) { // every device registered, one more blocked: each request is checked (D2)
+            registered.add(new NasDevices.Registration(
+                    "cloud", String.format("aabbccddee%02x", i), "ap-" + i, "registered", null, "test"));
+        }
+        registered.add(new NasDevices.Registration("cloud", "0123456789ab", "", "blocked", null, "test"));
+        VirtualServerStats counted = measure(
+                UdpAgentTest.natRegistry(),
+                true,
+                defaults,
+                s -> s.nas().devices().registrations(registered));
+        assertThat(counted.nas().devices().rows(1))
+                .as("the 50 MACs of the packets, each listed once")
+                .hasSize(50)
+                .allSatisfy(r -> assertThat(r.accounting()).isEqualTo(2L * PACKETS / 50));
+    }
+
     /** On a virtual server's own socket (ADR 0074): its NAS look-up, counters and reply socket stay allocation-free. */
     @Test
     void aVirtualServersSocketDoesNotAllocate() throws Exception {
@@ -131,11 +153,21 @@ class ServerAllocationIT {
     }
 
     private static void measure(NasRegistry registry, boolean devices) throws Exception {
-        measure(registry, devices, null);
+        measure(registry, devices, (VirtualServers) null);
     }
 
     /** @param virtualServers {@code null}: {@code default} only; else the packets go to the last one's socket */
-    private static void measure(NasRegistry registry, boolean devices, VirtualServers virtualServers) throws Exception {
+    private static VirtualServerStats measure(NasRegistry registry, boolean devices, VirtualServers virtualServers)
+            throws Exception {
+        return measure(registry, devices, virtualServers, s -> {});
+    }
+
+    private static VirtualServerStats measure(
+            NasRegistry registry,
+            boolean devices,
+            VirtualServers virtualServers,
+            java.util.function.Consumer<VirtualServerStats> prepare)
+            throws Exception {
         long[] clock = {1_000_000_000L};
         ServerStats stats = new ServerStats();
         OneToOneRingBuffer toCluster = UdpAgentTest.ring();
@@ -148,11 +180,10 @@ class ServerAllocationIT {
                 fromCluster,
                 stats,
                 () -> clock[0]);
+        VirtualServerStats counters = virtualServers == null ? null : new VirtualServerStats(virtualServers.size());
         if (virtualServers != null) {
-            agent.virtualServers(
-                    virtualServers,
-                    new VirtualServerStats(virtualServers.size()),
-                    new VirtualServerDirectory(virtualServers));
+            prepare.accept(counters);
+            agent.virtualServers(virtualServers, counters, new VirtualServerDirectory(virtualServers));
         }
         agent.onStart();
         try (DatagramChannel client = DatagramChannel.open().bind(new InetSocketAddress("127.0.0.1", 0))) {
@@ -174,6 +205,7 @@ class ServerAllocationIT {
             assertThat(allocated)
                     .as("bytes allocated for %d packets (%.3f per packet)", PACKETS, (double) allocated / PACKETS)
                     .isLessThan(64 * 1024);
+            return counters;
         } finally {
             agent.onClose();
         }
@@ -275,7 +307,18 @@ class ServerAllocationIT {
         accessPath("wrong-pass", 1_000_000, AuthStats.Counter.REJECTED);
     }
 
+    /** Access-Requests from devices behind an entry that lists them by MAC (ADR 0077), accepted and counted. */
+    @Test
+    void accessRequestsFromListedDevicesDoNotAllocate() throws Exception {
+        accessPath("arctangent", 0, AuthStats.Counter.ACCEPTED, true);
+    }
+
     private void accessPath(String passwordText, long rejectDelayNanos, AuthStats.Counter expected) throws Exception {
+        accessPath(passwordText, rejectDelayNanos, expected, false);
+    }
+
+    private void accessPath(String passwordText, long rejectDelayNanos, AuthStats.Counter expected, boolean devices)
+            throws Exception {
         long[] clock = {1_000_000_000L};
         AuthStats stats = new AuthStats();
         AccessSlots slots = new AccessSlots(64);
@@ -289,7 +332,14 @@ class ServerAllocationIT {
         AuthAgent agent = new AuthAgent(
                 UdpAgentTest.config(Duration.ZERO, 1024),
                 new AuthConfig(true, 0, 1, 64, 4096, Duration.ofMillis(1)),
-                AuthAgentTest.registry(NasClient.MessageAuthenticatorPolicy.REQUIRED),
+                devices
+                        ? NasRegistry.of(java.util.List.of(NasClient.builder("local", 1001)
+                                .network(0x7F000001, 32)
+                                .secret(AuthAgentTest.SECRET)
+                                .accessMessageAuthenticator(NasClient.MessageAuthenticatorPolicy.REQUIRED)
+                                .identity(NasClient.Identity.CALLED_STATION_ID)
+                                .build()))
+                        : AuthAgentTest.registry(NasClient.MessageAuthenticatorPolicy.REQUIRED),
                 slots,
                 stats,
                 () -> clock[0]);
@@ -306,7 +356,15 @@ class ServerAllocationIT {
             client.connect(new InetSocketAddress("127.0.0.1", agent.localPort()));
             ByteBuffer[] requests = new ByteBuffer[2 * PACKETS];
             for (int i = 0; i < requests.length; i++) {
-                byte[] r = AuthAgentTest.accessRequest(i & 0xFF, passwordText, true, false);
+                byte[] r = devices
+                        ? io.radiusward.client.PacketBuilder.accessRequest(i & 0xFF)
+                                .attribute(1, "nemo")
+                                .password(passwordText)
+                                .attribute(30, String.format("AA-BB-CC-DD-EE-%02X:Guest", i % 50))
+                                .messageAuthenticator()
+                                .secret(AuthAgentTest.SECRET)
+                                .build()
+                        : AuthAgentTest.accessRequest(i & 0xFF, passwordText, true, false);
                 requests[i] = ByteBuffer.allocateDirect(r.length).put(r).flip();
             }
             ByteBuffer response = ByteBuffer.allocateDirect(4096);
@@ -321,6 +379,12 @@ class ServerAllocationIT {
                     .isEqualTo(2L * PACKETS);
             if (rejectDelayNanos > 0) {
                 assertThat(stats.get(AuthStats.Counter.REJECTS_DELAYED)).isEqualTo(2L * PACKETS);
+            }
+            if (devices) {
+                assertThat(counters.nas().devices().rows(1))
+                        .as("each device's requests and acceptances")
+                        .hasSize(50)
+                        .allSatisfy(r -> assertThat(r.accepted()).isEqualTo(2L * PACKETS / 50));
             }
             assertThat(allocated)
                     .as(

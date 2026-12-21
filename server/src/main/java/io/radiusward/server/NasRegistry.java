@@ -67,6 +67,9 @@ public final class NasRegistry {
 
     private volatile DynamicClients dynamic; // entries looked up on demand (ADR 0046), after the configured ones
 
+    /** The entries that refuse devices they have not registered (ADR 0077); swapped with the tables. */
+    private volatile java.util.Set<String> refusingUnknown = java.util.Set.of();
+
     private NasRegistry(List<NasClient> clients) {
         this(clients, Map.of(), 1);
     }
@@ -141,6 +144,7 @@ public final class NasRegistry {
             throw new IllegalArgumentException("virtual server indexes are never given back while the server runs");
         }
         this.virtualServerOf = other.virtualServerOf;
+        this.refusingUnknown = other.refusingUnknown;
         this.all = other.all;
         this.tables = other.tables;
     }
@@ -161,7 +165,15 @@ public final class NasRegistry {
         int capacity = Math.max(
                 previous == null ? 0 : previous.size(),
                 indexes.values().stream().mapToInt(Integer::intValue).max().orElse(0) + 1);
-        return new NasRegistry(clients, NasConfig.virtualServers(config, clients, indexes), capacity);
+        NasRegistry registry = new NasRegistry(clients, NasConfig.virtualServers(config, clients, indexes), capacity);
+        registry.refusingUnknown = NasConfig.refusingUnknown(config, clients);
+        return registry;
+    }
+
+    /** Whether {@code nas} refuses the devices it has not registered (ADR 0077). Allocation-free. */
+    boolean refusesUnknownDevices(NasClient nas) {
+        java.util.Set<String> names = refusingUnknown;
+        return !names.isEmpty() && names.contains(nas.name());
     }
 
     public static NasRegistry from(Config config) {

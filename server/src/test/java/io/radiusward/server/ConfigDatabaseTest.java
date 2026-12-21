@@ -91,6 +91,51 @@ class ConfigDatabaseTest {
     }
 
     @Test
+    void registeredDevicesAreReadAtEachPollAndKeptWhenTheDatabaseCannotBeRead() {
+        java.util.concurrent.atomic.AtomicReference<Object> registered =
+                new java.util.concurrent.atomic.AtomicReference<>(List.of(
+                        new NasDevices.Registration("hotel", "a483e7001122", "lobby", "registered", null, "t")));
+        ConfigStore store = (ConfigStore) java.lang.reflect.Proxy.newProxyInstance(
+                ConfigStore.class.getClassLoader(), new Class<?>[] {ConfigStore.class}, (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "read" -> {
+                            return List.of();
+                        }
+                        case "registrations" -> {
+                            if (registered.get() instanceof java.sql.SQLException e) {
+                                throw e;
+                            }
+                            return registered.get();
+                        }
+                        case "hashCode" -> {
+                            return 1;
+                        }
+                        case "equals" -> {
+                            return proxy == args[0];
+                        }
+                        default -> {
+                            return null;
+                        }
+                    }
+                });
+        ConfigDatabase db = new ConfigDatabase(store, Duration.ofSeconds(5));
+        NasActivity activity = new NasActivity();
+        db.activity(activity, i -> null, Duration.ofDays(1));
+        db.refreshDevices();
+        assertThat(activity.devices().registrations()).hasSize(1);
+        registered.set(new java.sql.SQLException("connection refused"));
+        db.refreshDevices();
+        assertThat(activity.devices().registrations())
+                .as("a database that cannot be read keeps the last ones")
+                .hasSize(1);
+        registered.set(List.of());
+        db.refreshDevices();
+        assertThat(activity.devices().registrations())
+                .as("read again once it can be")
+                .isEmpty();
+    }
+
+    @Test
     void aStartWithoutTheDatabaseFailsAfterItsTimeout() {
         rows = null;
         ConfigDatabase db = new ConfigDatabase(source, Duration.ofSeconds(5));

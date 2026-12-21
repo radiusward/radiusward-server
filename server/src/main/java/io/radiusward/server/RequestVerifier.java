@@ -94,6 +94,7 @@ final class RequestVerifier {
      * verdict is {@link #verdict()}. Counts which secret the request came with. Allocation-free.
      */
     NasClient verify(int kind, RadiusPacket packet, NasClient nas) {
+        usedPrevious = false;
         int v = check(kind, packet, nas);
         NasClient.PreviousSecret previous = nas.previous();
         if (previous != null) {
@@ -103,6 +104,7 @@ final class RequestVerifier {
                 int old = check(kind, packet, previous.entry());
                 if (status(old) == OK) {
                     previous.countPrevious();
+                    usedPrevious = true;
                     this.verdict = old;
                     return previous.entry();
                 }
@@ -110,6 +112,13 @@ final class RequestVerifier {
         }
         this.verdict = v;
         return nas;
+    }
+
+    private boolean usedPrevious;
+
+    /** Whether the last {@link #verify} succeeded with the entry's previous secret (a rotation's overlap). */
+    boolean usedPrevious() {
+        return usedPrevious;
     }
 
     /** The verdict of the last {@link #verify}. */
