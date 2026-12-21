@@ -4,6 +4,7 @@
  */
 package io.radiusward.server;
 
+import static io.radiusward.radius.codec.attributes.Ietf.CALLING_STATION_ID;
 import static io.radiusward.radius.codec.attributes.Ietf.STATE;
 
 import io.radiusward.auth.AttributeItem;
@@ -112,6 +113,9 @@ final class EapAuthenticator {
                 return AccessHandler.REJECT;
             }
             round.conversation = new EapConversations.Conversation(context.nas().name(), identity);
+            round.conversation.station = request.string(CALLING_STATION_ID);
+            round.conversation.virtualServer = context.virtualServerName();
+            sweepAbandoned(context);
             return AccessHandler.ACCEPT;
         }
         byte[] state = request.octets(STATE);
@@ -218,6 +222,7 @@ final class EapAuthenticator {
         long now = clockMillis.getAsLong();
         c.identifier = (eap.identifier() + 1) & 0xFF;
         c.expires = now + stores.eap().timeout().toMillis();
+        c.lastRound = now;
         byte[] state = conversations.put(c, now);
         if (state == null) {
             once.warn("eap-full", "EAP conversations full (auth.eap.conversations): new rounds are not answered", null);
@@ -296,5 +301,55 @@ final class EapAuthenticator {
             return new EapMethod.Subscriber(AccessHandler.REJECT, List.of());
         }
         return new EapMethod.Subscriber(AccessHandler.ACCEPT, found.user().check());
+    }
+
+    /** The next time a worker sweeps expired conversations (milliseconds): at most once a second. */
+    private final java.util.concurrent.atomic.AtomicLong nextSweep = new java.util.concurrent.atomic.AtomicLong();
+
+    /**
+     * Logs the conversations whose device stopped answering (ADR 0058, amended): without it a device that gives up in
+     * the TLS handshake, because it does not trust the server's certificate, left no trace in the log.
+     */
+    void sweepAbandoned(AccessContext context) {
+        long now = clockMillis.getAsLong();
+        long next = nextSweep.get();
+        if (now < next || !nextSweep.compareAndSet(next, now + 1000)) {
+            return;
+        }
+        AuthLog log = context.authLog();
+        conversations.sweepExpired(now, c -> {
+            if (c.method != null) {
+                metrics.eapOutcome(c.method.type(), AuthMetrics.ABANDONED);
+            }
+            if (log != null) {
+                log.record(new AuthLog.Entry(
+                        java.time.Instant.ofEpochMilli(c.lastRound),
+                        c.virtualServer,
+                        c.nas,
+                        c.identity,
+                        c.station,
+                        false,
+                        abandoned(c),
+                        AuthLog.RADIUS,
+                        null,
+                        c.method == null ? "EAP" : StoreAccessHandler.eapName(c.method.type()),
+                        null));
+            }
+        });
+    }
+
+    /** Where the device stopped answering, in words. */
+    static String abandoned(EapConversations.Conversation c) {
+        if (c.method == null) {
+            return "abandoned before an EAP method was chosen";
+        }
+        String inner = c.method.innerIdentity();
+        if (inner != null) {
+            return "abandoned inside the tunnel, as " + inner;
+        }
+        return switch (c.method.type()) {
+            case 13, 21, 25, 55 -> "abandoned in the TLS handshake (did the device trust the server certificate?)";
+            default -> "abandoned during " + StoreAccessHandler.eapName(c.method.type());
+        };
     }
 }

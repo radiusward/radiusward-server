@@ -67,6 +67,17 @@ public final class AccessContext {
         this.method = method;
     }
 
+    /** The authentication log of the worker deciding this request; {@code null}: none. Not reset per request. */
+    private AuthLog authLog;
+
+    AuthLog authLog() {
+        return authLog;
+    }
+
+    void authLog(AuthLog log) {
+        this.authLog = log;
+    }
+
     /** The trace of this request (ADR 0052), {@code null} when it is not traced. */
     Tracer.Trace trace() {
         return trace;

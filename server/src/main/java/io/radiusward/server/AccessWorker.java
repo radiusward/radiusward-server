@@ -74,6 +74,7 @@ final class AccessWorker extends SlotWorker {
         context.virtualServer(virtualServer);
         VirtualServerDirectory.Entry who = directory.table().entry(virtualServer); // one read for the request
         context.virtualServerName(who.name()); // the entry's own string: no allocation
+        context.authLog(authLog); // an abandoned EAP conversation is logged by whichever worker finds it
         context.userSalt(who.salt());
         Tracer t = tracer;
         Tracer.Trace trace = t == null ? null : t.start(context.request(), nas, who.name());

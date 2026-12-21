@@ -305,6 +305,23 @@ abstract class HandlerFixture {
     }
 
     /** An Access-Request carrying one EAP response, with a State when the conversation goes on. */
+    /** An EAP Access-Request from the device {@code station} (its Calling-Station-Id). */
+    static byte[] eapRequest(EapPacket eap, byte[] state, String station) {
+        byte[] base = eapRequest(eap, state);
+        UnsafeBuffer buffer = new UnsafeBuffer(new byte[RadiusPacket.MAX_LENGTH]);
+        buffer.putBytes(0, base);
+        int length = base.length;
+        byte[] value = station.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        buffer.putByte(length, (byte) 31);
+        buffer.putByte(length + 1, (byte) (value.length + 2));
+        buffer.putBytes(length + 2, value);
+        length += value.length + 2;
+        buffer.putShort(2, (short) length, java.nio.ByteOrder.BIG_ENDIAN);
+        byte[] out = new byte[length];
+        buffer.getBytes(0, out);
+        return out;
+    }
+
     static byte[] eapRequest(EapPacket eap, byte[] state) {
         UnsafeBuffer buffer = new UnsafeBuffer(new byte[RadiusPacket.MAX_LENGTH]);
         RadiusPacketEncoder enc = new RadiusPacketEncoder()

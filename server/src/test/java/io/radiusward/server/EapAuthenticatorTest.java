@@ -100,6 +100,85 @@ class EapAuthenticatorTest extends HandlerFixture {
     }
 
     @Test
+    void aConversationItsDeviceAbandonsIsLoggedWithWhereItStopped(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        main.user("alice", List.of(item("Cleartext-Password", ":=", "arctangent")), List.of());
+        chapStores.put("main", true);
+        StoreAccessHandler h = handler(chapStores, Map.of());
+        try (AuthLog log =
+                AuthLog.from(io.radiusward.common.config.Config.of(Map.of("auth.log.dir", dir.toString())))) {
+            context.authLog(log);
+            handle(h, eapRequest(identity(1, "alice"), null, "3C-22-FB-91-0E-4A"));
+            assertThat(replyEap().type())
+                    .as("EAP-MD5 asked for; the device never answers")
+                    .isEqualTo(EapPacket.TYPE_MD5);
+            long answered = now[0];
+            now[0] += 31_000; // past auth.eap.timeout
+            handle(h, eapRequest(identity(1, "bob"), null)); // the next conversation's worker sweeps
+            io.radiusward.testing.Await.until(
+                    java.time.Duration.ofSeconds(5), "the abandoned one logged", () -> log.written() == 1);
+            String line;
+            try (var files = java.nio.file.Files.list(dir)) {
+                line = files.flatMap(f -> {
+                            try {
+                                return java.nio.file.Files.readAllLines(f).stream();
+                            } catch (java.io.IOException e) {
+                                throw new java.io.UncheckedIOException(e);
+                            }
+                        })
+                        .findFirst()
+                        .orElseThrow();
+            }
+            assertThat(line)
+                    .contains(
+                            "\"time\":\"" + java.time.Instant.ofEpochMilli(answered) + "\"",
+                            "\"user\":\"alice\"",
+                            "\"station\":\"3C-22-FB-91-0E-4A\"",
+                            "\"result\":\"reject\"",
+                            "\"reason\":\"abandoned during EAP-MD5\"",
+                            "\"method\":\"EAP-MD5\"");
+            assertThat(h.metrics().eapOutcome("md5", "abandoned")).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void whereAnAbandonedConversationStoppedIsSaid() {
+        EapConversations.Conversation c = new EapConversations.Conversation("nas", "anonymous@example.org");
+        assertThat(EapAuthenticator.abandoned(c)).isEqualTo("abandoned before an EAP method was chosen");
+        c.method = method(25, null);
+        assertThat(EapAuthenticator.abandoned(c))
+                .isEqualTo("abandoned in the TLS handshake (did the device trust the server certificate?)");
+        c.method = method(25, "j.meyer");
+        assertThat(EapAuthenticator.abandoned(c)).isEqualTo("abandoned inside the tunnel, as j.meyer");
+        c.method = method(52, null);
+        assertThat(EapAuthenticator.abandoned(c)).isEqualTo("abandoned during EAP-pwd");
+    }
+
+    private static EapMethod method(int type, String inner) {
+        return new EapMethod() {
+            @Override
+            public int type() {
+                return type;
+            }
+
+            @Override
+            public Step start(int identifier, Credentials credentials) {
+                return null;
+            }
+
+            @Override
+            public Step process(int identifier, byte[] data, Credentials credentials) {
+                return null;
+            }
+
+            @Override
+            public String innerIdentity() {
+                return inner;
+            }
+        };
+    }
+
+    @Test
     void eapRoundsAndConversationsAreBounded() throws Exception {
         main.user("alice", List.of(item("Cleartext-Password", ":=", "arctangent")), List.of());
         chapStores.put("main", true);

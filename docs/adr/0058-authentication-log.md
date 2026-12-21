@@ -38,3 +38,9 @@ Each entry also says which RADIUS server answered (`server_id` in the table, its
 the table gets an index on `authdate`, which every search by time uses. A wrong password, a request without a password
 or user name, and a failed EAP method now say so, instead of `credentials or method rejected`, which stays for a reject
 nothing named.
+
+An EAP conversation whose device stops answering (it expires after `auth.eap.timeout`) is logged too, as a reject with
+the outer identity, the device, the method and where it stopped: before a method was chosen, in the TLS handshake (most
+often a device that does not trust the server's certificate, which otherwise left no trace), or inside the tunnel. A
+worker that starts a conversation sweeps the expired ones, at most once a second, so they are logged while EAP requests
+come in; they also count as `abandoned` in `radiusward_server_eap_total`.
