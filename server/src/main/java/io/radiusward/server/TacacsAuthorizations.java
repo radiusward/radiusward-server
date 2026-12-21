@@ -99,6 +99,17 @@ final class TacacsAuthorizations {
         return rules;
     }
 
+    private volatile TacacsAuthorizer.Groups groups = TacacsAuthorizer.Groups.NONE;
+
+    /** How a user's groups are looked up in the stores, as the workers do: for {@code POST /tacacs/check}. */
+    void groups(TacacsAuthorizer.Groups groups) {
+        this.groups = groups;
+    }
+
+    TacacsAuthorizer.Groups groups() {
+        return groups;
+    }
+
     /** The authentication log (ADR 0058) the workers write decisions to; {@code null}: none. */
     void authLog(AuthLog log) {
         this.authLog = log;

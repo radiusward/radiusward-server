@@ -61,7 +61,29 @@ public final class TacacsRules {
      * @param reason why, in a few words, for the authorization log and the dry run
      * @param arguments the response's arguments for a shell start: {@code priv-lvl}, {@code timeout}, {@code idletime}
      */
-    public record Decision(boolean permitted, int line, String reason, List<String> arguments) {}
+    public record Decision(
+            boolean permitted, int line, String reason, List<String> arguments, String commandSet, String pattern) {
+
+        Decision(boolean permitted, int line, String reason, List<String> arguments) {
+            this(permitted, line, reason, arguments, null, null);
+        }
+    }
+
+    /**
+     * A rule as written, for showing (ADR 0080): its line, users and devices as in the file ({@code *}: every device),
+     * whether it denies, its command set and its shell arguments.
+     */
+    public record RuleView(
+            int line, String users, String devices, boolean deny, String commands, List<String> arguments) {}
+
+    /** A device group as written: its line and members (NAS entry names, {@code *} as a wildcard). */
+    public record DeviceGroup(String name, int line, List<String> members) {}
+
+    /** A command set as written: its line and its permit and deny lines in order. */
+    public record CommandSetView(String name, int line, List<EntryView> entries) {}
+
+    /** One line of a command set: permit or deny, and the pattern as written. */
+    public record EntryView(int line, boolean permit, String pattern) {}
 
     private record Rule(
             int line,
@@ -71,7 +93,9 @@ public final class TacacsRules {
             List<Pattern> devices,
             boolean deny,
             CommandSet commands,
-            List<String> arguments) {
+            List<String> arguments,
+            String usersText,
+            String devicesText) {
 
         boolean matches(String user, Collection<String> userGroups, String device) {
             boolean who = everyone || users.contains(user);
@@ -95,18 +119,75 @@ public final class TacacsRules {
         }
     }
 
-    private record Entry(boolean permit, Pattern pattern) {}
+    private record Entry(boolean permit, Pattern pattern, int line) {}
 
-    private record CommandSet(String name, List<Entry> entries) {}
+    private record CommandSet(String name, List<Entry> entries, int line) {}
 
-    private static final CommandSet ALL = new CommandSet("all", List.of(new Entry(true, Pattern.compile(".*"))));
-    private static final CommandSet NONE_SET = new CommandSet("none", List.of());
+    private static final CommandSet ALL = new CommandSet("all", List.of(new Entry(true, Pattern.compile(".*"), 0)), 0);
+    private static final CommandSet NONE_SET = new CommandSet("none", List.of(), 0);
     private static final List<Pattern> EVERY_DEVICE = List.of(Pattern.compile(".*"));
 
     private final List<Rule> rules;
 
+    private final List<DeviceGroup> deviceGroups;
+
+    private final List<CommandSet> commandSets;
+
     private TacacsRules(List<Rule> rules) {
+        this(rules, List.of(), List.of());
+    }
+
+    private TacacsRules(List<Rule> rules, List<DeviceGroup> deviceGroups, List<CommandSet> commandSets) {
         this.rules = List.copyOf(rules);
+        this.deviceGroups = List.copyOf(deviceGroups);
+        this.commandSets = List.copyOf(commandSets);
+    }
+
+    /** The rules as written, in order. */
+    public List<RuleView> rules() {
+        return rules.stream()
+                .map(r -> new RuleView(
+                        r.line(),
+                        r.usersText(),
+                        r.devicesText(),
+                        r.deny(),
+                        r.commands().name(),
+                        r.arguments()))
+                .toList();
+    }
+
+    public List<DeviceGroup> deviceGroups() {
+        return deviceGroups;
+    }
+
+    public List<CommandSetView> commandSets() {
+        return commandSets.stream()
+                .map(c -> new CommandSetView(
+                        c.name(),
+                        c.line(),
+                        c.entries().stream()
+                                .map(e -> new EntryView(
+                                        e.line(), e.permit(), e.pattern().pattern()))
+                                .toList()))
+                .toList();
+    }
+
+    /**
+     * Whether anybody may start a shell on {@code device} (a NAS entry name): some rule that is not a deny names it, by
+     * a device group, its name or a pattern, or names every device. One nobody may use is in no group by mistake, as
+     * a rule that names it would otherwise say.
+     */
+    public boolean anyonePermittedOn(String device) {
+        for (Rule r : rules) {
+            if (!r.deny()) {
+                for (Pattern d : r.devices()) {
+                    if (d.matcher(device).matches()) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     public int size() {
@@ -130,6 +211,7 @@ public final class TacacsRules {
      */
     public static TacacsRules parse(String text, String source, Predicate<String> knownDevice) {
         Map<String, List<Pattern>> deviceGroups = new LinkedHashMap<>();
+        List<DeviceGroup> groupsAsWritten = new ArrayList<>();
         Map<String, CommandSet> sets = new LinkedHashMap<>();
         List<Object[]> pending = new ArrayList<>(); // rules, parsed once every group and set is known
         String[] lines = text.split("\r?\n", -1);
@@ -162,12 +244,14 @@ public final class TacacsRules {
                     if (deviceGroups.putIfAbsent(words[1], List.copyOf(patterns)) != null) {
                         throw problem(source, n, "device group " + words[1] + " defined twice");
                     }
+                    groupsAsWritten.add(new DeviceGroup(
+                            words[1], n, List.of(java.util.Arrays.copyOfRange(words, 2, words.length))));
                 }
                 case "commands" -> {
                     if (words.length != 2 || words[1].equals("all") || words[1].equals("none")) {
                         throw problem(source, n, "commands <name>, then indented permit or deny lines");
                     }
-                    open = new CommandSet(words[1], new ArrayList<>());
+                    open = new CommandSet(words[1], new ArrayList<>(), n);
                     if (sets.putIfAbsent(words[1], open) != null) {
                         throw problem(source, n, "command set " + words[1] + " defined twice");
                     }
@@ -179,7 +263,10 @@ public final class TacacsRules {
         for (Object[] p : pending) {
             rules.add(rule(source, (Integer) p[0], (String[]) p[1], deviceGroups, sets, knownDevice));
         }
-        return new TacacsRules(rules);
+        List<CommandSet> setsAsWritten = sets.values().stream()
+                .map(c -> new CommandSet(c.name(), List.copyOf(c.entries()), c.line()))
+                .toList();
+        return new TacacsRules(rules, groupsAsWritten, setsAsWritten);
     }
 
     private static Rule rule(
@@ -207,6 +294,7 @@ public final class TacacsRules {
             }
         }
         List<Pattern> devices = EVERY_DEVICE;
+        String devicesText = "*";
         boolean deny = false;
         CommandSet commands = NONE_SET;
         List<String> arguments = new ArrayList<>();
@@ -223,7 +311,10 @@ public final class TacacsRules {
             String key = word.substring(0, eq);
             String value = word.substring(eq + 1);
             switch (key) {
-                case "devices" -> devices = devices(source, n, value, deviceGroups, knownDevice);
+                case "devices" -> {
+                    devices = devices(source, n, value, deviceGroups, knownDevice);
+                    devicesText = value;
+                }
                 case "commands" -> {
                     commands = switch (value) {
                         case "all" -> ALL;
@@ -243,7 +334,17 @@ public final class TacacsRules {
         if (deny && (commands != NONE_SET || !arguments.isEmpty())) {
             throw problem(source, n, "a deny rule grants nothing: leave out commands, priv-lvl, timeout, idletime");
         }
-        return new Rule(n, List.copyOf(users), List.copyOf(groups), everyone, devices, deny, commands, arguments);
+        return new Rule(
+                n,
+                List.copyOf(users),
+                List.copyOf(groups),
+                everyone,
+                devices,
+                deny,
+                commands,
+                List.copyOf(arguments),
+                words[0],
+                devicesText);
     }
 
     private static List<Pattern> devices(
@@ -286,7 +387,7 @@ public final class TacacsRules {
         }
         String pattern = line.substring(space + 1).trim();
         try {
-            return new Entry(verb.equals("permit"), Pattern.compile(pattern));
+            return new Entry(verb.equals("permit"), Pattern.compile(pattern), n);
         } catch (PatternSyntaxException e) {
             throw problem(source, n, "pattern " + pattern + ": " + e.getDescription());
         }
@@ -356,14 +457,18 @@ public final class TacacsRules {
                         rule.line(),
                         (e.permit() ? "permitted" : "denied") + " by "
                                 + rule.commands().name() + " of line " + rule.line(),
-                        List.of());
+                        List.of(),
+                        rule.commands().name(),
+                        e.pattern().pattern());
             }
         }
         return new Decision(
                 false,
                 rule.line(),
                 "no pattern of " + rule.commands().name() + " (line " + rule.line() + ") matches",
-                List.of());
+                List.of(),
+                rule.commands().name(),
+                null);
     }
 
     /** {@code cmd} and its arguments joined by spaces, a trailing {@code <cr>} (the end of the line) left out. */

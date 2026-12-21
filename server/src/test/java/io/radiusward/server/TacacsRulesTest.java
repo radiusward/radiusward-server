@@ -188,4 +188,69 @@ class TacacsRulesTest {
                 .isInstanceOf(ConfigException.class)
                 .hasMessageContaining("cannot read");
     }
+
+    @Test
+    void theRulesAreKeptAsWrittenForShowingWithWhatDecidedACommand() { // ADR 0080
+        String text = """
+                devices lab      local
+                devices aps      harbour-*
+
+                commands show-only
+                    deny    show (running-config|tech-support).*
+                    permit  show(\\s+.*)?
+                    deny    .*
+
+                contractor-1      deny
+                group:netops      devices=lab,aps  priv-lvl=15  commands=all
+                group:helpdesk    devices=aps      priv-lvl=1   commands=show-only  timeout=60
+                """;
+        TacacsRules rules = TacacsRules.parse(text, "t", d -> true);
+        assertThat(rules.deviceGroups())
+                .containsExactly(
+                        new TacacsRules.DeviceGroup("lab", 1, java.util.List.of("local")),
+                        new TacacsRules.DeviceGroup("aps", 2, java.util.List.of("harbour-*")));
+        assertThat(rules.commandSets()).hasSize(1);
+        TacacsRules.CommandSetView set = rules.commandSets().getFirst();
+        assertThat(set.name()).isEqualTo("show-only");
+        assertThat(set.line()).isEqualTo(4);
+        assertThat(set.entries())
+                .containsExactly(
+                        new TacacsRules.EntryView(5, false, "show (running-config|tech-support).*"),
+                        new TacacsRules.EntryView(6, true, "show(\\s+.*)?"),
+                        new TacacsRules.EntryView(7, false, ".*"));
+        assertThat(rules.rules())
+                .containsExactly(
+                        new TacacsRules.RuleView(9, "contractor-1", "*", true, "none", java.util.List.of()),
+                        new TacacsRules.RuleView(
+                                10, "group:netops", "lab,aps", false, "all", java.util.List.of("priv-lvl=15")),
+                        new TacacsRules.RuleView(
+                                11,
+                                "group:helpdesk",
+                                "aps",
+                                false,
+                                "show-only",
+                                java.util.List.of("priv-lvl=1", "timeout=60")));
+
+        TacacsRules.Decision secrets = rules.decide(
+                "dave",
+                java.util.List.of("Helpdesk"),
+                "harbour-ap",
+                "shell",
+                "show",
+                java.util.List.of("running-config"));
+        assertThat(secrets.permitted()).isFalse();
+        assertThat(secrets.commandSet()).isEqualTo("show-only");
+        assertThat(secrets.pattern()).as("the pattern that decided").isEqualTo("show (running-config|tech-support).*");
+        TacacsRules.Decision shell =
+                rules.decide("dave", java.util.List.of("helpdesk"), "harbour-ap", "shell", "", java.util.List.of());
+        assertThat(shell.pattern())
+                .as("a shell's start: no command, no pattern")
+                .isNull();
+
+        assertThat(rules.anyonePermittedOn("harbour-ap")).isTrue();
+        assertThat(rules.anyonePermittedOn("local")).isTrue();
+        assertThat(rules.anyonePermittedOn("fw-edge-1"))
+                .as("in no group: only the deny rule, which names every device, matches it")
+                .isFalse();
+    }
 }

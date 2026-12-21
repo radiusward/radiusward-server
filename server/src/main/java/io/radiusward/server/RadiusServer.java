@@ -973,6 +973,11 @@ public final class RadiusServer implements AutoCloseable {
         return rules.status();
     }
 
+    /** TACACS+ command authorization: its rules file and how groups are looked up; {@code null} without it. */
+    TacacsAuthorizations tacacsAuthorizations() {
+        return tacacsAgent == null ? null : tacacsAgent.authorizations();
+    }
+
     /** What each proxy of this server does (S13), as JSON by the first virtual server that uses it. */
     java.util.SortedMap<String, String> proxyReports() {
         return ProxyReport.of(authAgent, virtualServers.all());

@@ -82,5 +82,6 @@
 | [0078](0078-proxy-settings-reloaded.md) | Proxy settings reloaded: changed proxies built before the commit, replaced at once, the old ones polled until their requests in flight are done; unchanged ones kept with their connections; the CoA relay's listener still restart-only | Accepted |
 | [0079](0079-operating-proxies-and-pools.md) | Operating proxies and pools: drain and resume a home server (kept in the configuration database), release a held lease, refuse unknown realms before the stores, a smaller pool range never hands out the addresses taken out | Accepted |
 | [0080](0080-what-each-server-loaded.md) | What each server loaded: its TACACS+ rules file (count, SHA-256, when, the last refused change and why) and its NAS entries (a checksum without secrets), reported to the configuration database and compared by `GET /loaded` | Accepted |
+| [0081](0081-tacacs-rules-read-and-checked.md) | TACACS+ rules read and checked through the API: `GET /tacacs/rules` as written with lines, the NAS entries nobody may log in to; `POST /tacacs/check` with the groups from the stores; the file stays their source | Accepted |
 
 Format: context, decision, consequences. A superseded ADR stays and links to its replacement.
