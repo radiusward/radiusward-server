@@ -319,6 +319,28 @@ public final class RadiusServer implements AutoCloseable {
         return virtualServerHandlers == null ? handler : virtualServerHandlers.forVirtualServer(index);
     }
 
+    /** Drains the home servers named and resumes the others (ADR 0079); without proxying, nothing. */
+    void drained(java.util.Set<String> homes) {
+        if (authAgent != null) {
+            authAgent.drained(homes);
+        }
+    }
+
+    /** Every home server of every proxy now, by name: what may be drained. */
+    java.util.Set<String> homeServers() {
+        java.util.Set<String> out = new java.util.TreeSet<>();
+        if (authAgent != null) {
+            for (Proxy p : authAgent.proxies()) {
+                for (HomeState h : p.homes()) {
+                    if (!h.config.name().startsWith("discovered:")) {
+                        out.add(h.config.name());
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     /** {@code default}'s access handler; {@code null} without authentication. For tests. */
     AccessHandler handler() {
         return handler;

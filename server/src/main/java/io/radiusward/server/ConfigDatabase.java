@@ -234,6 +234,7 @@ final class ConfigDatabase implements AutoCloseable {
                     try {
                         check(reload);
                         refreshDevices();
+                        refreshDrained();
                         if (ports != null && source instanceof ConfigStore store) {
                             writePorts(store, serverId, ports.get());
                             writeActivity(store, serverId);
@@ -743,6 +744,36 @@ final class ConfigDatabase implements AutoCloseable {
                 LOG.warn("configuration database: devices not read, the last ones kept: {}", e.getMessage());
             }
             devicesError = e.getMessage();
+        }
+    }
+
+    private volatile java.util.function.Consumer<java.util.Set<String>> drainedTo;
+    private String drainedError;
+
+    /** Where the drained home servers go after each read (ADR 0079): the running server's proxies. */
+    void drained(java.util.function.Consumer<java.util.Set<String>> to) {
+        this.drainedTo = to;
+    }
+
+    /**
+     * The drained home servers read again and given to the running server (ADR 0079): at every poll, and after a write
+     * through the API so it applies on this server at once. A database that cannot be read keeps the last ones.
+     */
+    void refreshDrained() {
+        java.util.function.Consumer<java.util.Set<String>> to = drainedTo;
+        if (to == null || !(source instanceof ConfigStore store)) {
+            return;
+        }
+        try {
+            to.accept(store.drainedHomes());
+            drainedError = null;
+        } catch (SQLException e) {
+            if (!Objects.equals(drainedError, e.getMessage())) {
+                LOG.warn(
+                        "configuration database: drained home servers not read, the last ones kept: {}",
+                        e.getMessage());
+            }
+            drainedError = e.getMessage();
         }
     }
 

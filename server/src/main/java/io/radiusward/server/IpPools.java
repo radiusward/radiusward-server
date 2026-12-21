@@ -235,6 +235,69 @@ final class IpPools {
     private static final String NO_SESSION_JOIN = " LEFT JOIN LATERAL (SELECT NULL::text AS session_key, NULL::text"
             + " AS user_name, NULL::inet AS nas_ip, NULL::timestamptz AS started_at) s ON true";
 
+    /** What releasing a lease did (ADR 0079). */
+    enum Released {
+        /** It was held (no Accounting-Start yet) and is free now. */
+        RELEASED,
+        /** An open session uses it: Disconnect ends the session, whose Stop frees it. */
+        IN_USE,
+        /** Neither held nor in use: free already. */
+        NOT_HELD,
+        /** The pool has no such address. */
+        NO_SUCH_ADDRESS
+    }
+
+    /**
+     * Frees a held lease of pool {@code pool} at once (ADR 0079): one given with an Access-Accept whose session has not
+     * started, which would otherwise stay taken until its lease runs out. One that an open session uses is never freed
+     * here: giving it out again would put two devices on one address.
+     */
+    static Released release(Config config, String pool, String address) throws SQLException {
+        String read = "SELECT p.expires_at > now(), s.session_key IS NOT NULL FROM ip_pool p"
+                + (config.bool("auth.pool.sessions", true) ? SESSION_JOIN : NO_SESSION_JOIN)
+                + " WHERE p.pool = ? AND p.address = CAST(? AS inet) FOR UPDATE OF p";
+        try (Connection c = DriverManager.getConnection(config.string("auth.pool.sql.url"), properties(config))) {
+            c.setAutoCommit(false);
+            try {
+                boolean held;
+                try (PreparedStatement s = c.prepareStatement(read)) {
+                    s.setQueryTimeout(5);
+                    s.setString(1, pool);
+                    s.setString(2, address);
+                    try (ResultSet r = s.executeQuery()) {
+                        if (!r.next()) {
+                            c.rollback();
+                            return Released.NO_SUCH_ADDRESS;
+                        }
+                        if (r.getBoolean(2)) {
+                            c.rollback();
+                            return Released.IN_USE;
+                        }
+                        held = r.getBoolean(1);
+                    }
+                }
+                if (!held) {
+                    c.rollback();
+                    return Released.NOT_HELD;
+                }
+                try (PreparedStatement u = c.prepareStatement("UPDATE ip_pool SET expires_at = '-infinity'"
+                        + " WHERE pool = ? AND address = CAST(? AS inet)")) {
+                    u.setString(1, pool);
+                    u.setString(2, address);
+                    u.executeUpdate();
+                }
+                c.commit();
+                return Released.RELEASED;
+            } catch (SQLException e) {
+                c.rollback();
+                if ("22P02".equals(e.getSQLState())) { // not an address at all
+                    return Released.NO_SUCH_ADDRESS;
+                }
+                throw e;
+            }
+        }
+    }
+
     /** Pool {@code pool}'s entries in use now, at most {@code limit}, those of {@code q} (address, user, device). */
     static List<Lease> leases(Config config, String pool, String q, int limit) throws SQLException {
         String sql = "SELECT abbrev(p.address), p.user_name, p.device, p.expires_at, s.user_name, host(s.nas_ip),"
@@ -388,7 +451,11 @@ final class IpPools {
                 + (address & 0xFF);
     }
 
-    /** Creates {@code ip_pool} if missing and adds the pools' addresses (existing rows and leases stay). */
+    /**
+     * Creates {@code ip_pool} if missing, adds the pools' addresses (existing rows and leases stay) and removes the
+     * rows a pool no longer has (ADR 0079): a smaller range never hands out the addresses taken out again. An address in
+     * use outside the range stays with its session, as the NAS has it; with its row gone, nobody gets it after.
+     */
     static void fill(String url, Properties properties, Iterable<Pool> pools) throws SQLException {
         try (Connection c = DriverManager.getConnection(url, properties)) {
             try (Statement s = c.createStatement()) {
@@ -412,6 +479,23 @@ final class IpPools {
                     }
                 }
                 insert.executeBatch();
+            }
+            try (PreparedStatement remove = c.prepareStatement("DELETE FROM ip_pool WHERE pool = ?"
+                    + " AND NOT (address = ANY (CAST(CAST(? AS text[]) AS inet[])))")) {
+                for (Pool pool : pools) {
+                    List<String> now = new ArrayList<>(pool.prefixes());
+                    for (long[] r : pool.ranges()) {
+                        for (long a = r[0]; a <= r[1]; a++) {
+                            now.add(text(a));
+                        }
+                    }
+                    remove.setString(1, pool.name());
+                    remove.setArray(2, c.createArrayOf("text", now.toArray()));
+                    int gone = remove.executeUpdate();
+                    if (gone > 0) {
+                        LOG.info("IP pool {}: {} addresses no longer in its range removed", pool.name(), gone);
+                    }
+                }
             }
             c.commit();
         }

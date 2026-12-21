@@ -766,6 +766,40 @@ final class ConfigJdbc implements ConfigStore {
     }
 
     @Override
+    public synchronized java.util.Set<String> drainedHomes() throws SQLException {
+        try (PreparedStatement st = connection().prepareStatement("SELECT home FROM home_server_drain");
+                ResultSet rs = st.executeQuery()) {
+            java.util.Set<String> out = new java.util.TreeSet<>();
+            while (rs.next()) {
+                out.add(rs.getString(1));
+            }
+            return out;
+        }
+    }
+
+    @Override
+    public synchronized boolean drain(String home, String by) throws SQLException {
+        return transaction(c -> {
+            try (PreparedStatement st = c.prepareStatement(
+                    "INSERT INTO home_server_drain (home, drained_by) VALUES (?, ?) ON CONFLICT DO NOTHING")) {
+                st.setString(1, home);
+                st.setString(2, by);
+                return st.executeUpdate() > 0;
+            }
+        });
+    }
+
+    @Override
+    public synchronized boolean resume(String home) throws SQLException {
+        return transaction(c -> {
+            try (PreparedStatement st = c.prepareStatement("DELETE FROM home_server_drain WHERE home = ?")) {
+                st.setString(1, home);
+                return st.executeUpdate() > 0;
+            }
+        });
+    }
+
+    @Override
     public synchronized List<NasDevices.Registration> registrations() throws SQLException {
         try (PreparedStatement st = connection()
                 .prepareStatement("SELECT nas, mac, name, state, changed_at, changed_by FROM nas_device"

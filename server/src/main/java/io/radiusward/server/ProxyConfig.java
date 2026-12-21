@@ -47,6 +47,9 @@ import java.util.TreeMap;
  *     and relayed to the NAS ({@code proxy.coa.port}, 3799; ADR 0043); no listener without such a home server
  * @param inner whether a tunnel (PEAP, TTLS, TEAP) for an inner user of a proxied realm ends here and only the inner
  *     credential goes to the realm's home servers ({@code proxy.inner}, ADR 0044)
+ * @param refuseUnknownRealms a User-Name of a realm no entry names and not among {@code localRealms} is rejected at
+ *     once, before the identity stores are asked ({@code proxy.unknown.realms = reject}, ADR 0079)
+ * @param localRealms the realms decided here ({@code proxy.local.realms}), case-folded bytes
  */
 public record ProxyConfig(
         boolean enabled,
@@ -61,7 +64,9 @@ public record ProxyConfig(
         Discovery discovery,
         boolean requireMessageAuthenticator,
         int coaPort,
-        boolean inner) {
+        boolean inner,
+        boolean refuseUnknownRealms,
+        List<byte[]> localRealms) {
 
     public static final ProxyConfig DISABLED = new ProxyConfig(
             false,
@@ -76,7 +81,9 @@ public record ProxyConfig(
             Discovery.OFF,
             true,
             3799,
-            false);
+            false,
+            false,
+            List.of());
 
     /**
      * @param name the realm in lower case, {@code *} for every realm no other entry names
@@ -213,7 +220,73 @@ public record ProxyConfig(
                 anyDiscovery ? discovery(config) : Discovery.OFF,
                 config.bool("proxy.require.message-authenticator", true),
                 config.port("proxy.coa.port", 3799),
-                config.bool("proxy.inner", false));
+                config.bool("proxy.inner", false),
+                refuseUnknown(config, realms),
+                localRealms(config));
+    }
+
+    /** {@code proxy.unknown.realms}: {@code local} (the default) or {@code reject}; refused beside a {@code *} realm. */
+    private static boolean refuseUnknown(Config config, List<Realm> realms) {
+        boolean reject = config.choice("proxy.unknown.realms", "local", "local", "reject")
+                .equals("reject");
+        if (reject && realms.stream().anyMatch(r -> r.name().equals("*"))) {
+            throw new io.radiusward.common.config.ConfigException("proxy.unknown.realms: reject, but realm *"
+                    + " takes every realm no other entry names: there is none left to reject");
+        }
+        return reject;
+    }
+
+    private static List<byte[]> localRealms(Config config) {
+        List<byte[]> out = new java.util.ArrayList<>();
+        for (String r : config.list("proxy.local.realms", List.of())) {
+            String name = r.trim().toLowerCase(java.util.Locale.ROOT);
+            if (name.isEmpty() || name.contains("@") || name.contains("\\") || name.equals("*")) {
+                throw new io.radiusward.common.config.ConfigException("proxy.local.realms: " + r + " is no realm name");
+            }
+            out.add(name.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        return List.copyOf(out);
+    }
+
+    /**
+     * Whether a User-Name with no proxied realm is rejected here (ADR 0079): it names a realm ({@code user@realm} or
+     * {@code REALM}&#92;{@code user}) that is not among {@link #localRealms}, and unknown realms are refused. A name
+     * without a realm is never. Call only when {@link #realmOf} found none. Without allocation.
+     */
+    boolean refuses(org.agrona.DirectBuffer name, int offset, int length) {
+        if (!refuseUnknownRealms) {
+            return false;
+        }
+        int at = -1;
+        int backslash = -1;
+        for (int i = 0; i < length; i++) {
+            byte b = name.getByte(offset + i);
+            if (b == '@') {
+                at = i;
+            } else if (b == '\\' && backslash < 0) {
+                backslash = i;
+            }
+        }
+        int start;
+        int end;
+        if (at >= 0) {
+            start = at + 1;
+            end = length;
+        } else if (backslash > 0) {
+            start = 0;
+            end = backslash;
+        } else {
+            return false;
+        }
+        if (end <= start) {
+            return false; // "alice@": no realm
+        }
+        for (int i = 0; i < localRealms.size(); i++) {
+            if (equalsIgnoreCase(name, offset + start, end - start, localRealms.get(i))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** The pools ({@code pool.<id>.*}), each of home servers among {@code homes}. */

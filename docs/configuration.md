@@ -477,14 +477,17 @@ certificate's subject.
 
 ### Proxying and IP pools over the API
 
-What the proxies do and how full the IP pools are, read-only (realms, home servers and pools stay in the configuration),
-on the management port with `config.api.token`; a virtual server's own token sees what its virtual server uses.
+What the proxies do and how full the IP pools are (realms, home servers and pools stay in the configuration), and the
+day-to-day operations on them ([ADR 0079](adr/0079-operating-proxies-and-pools.md)), on the management port with
+`config.api.token`; a virtual server's own token sees what its virtual server uses and changes nothing (`403`).
 
 | Request | Answer |
 |---|---|
 | `GET /proxy` | `servers`: each RADIUS server's `proxies` — this one's now, the others' as they last wrote them to the configuration database (when one changes, at least every minute; `stale` after 3 minutes without, `updatedAt`). A proxy: `virtualServers` (those using it), `timeoutMillis`, `retries`, `deadAfterMillis`, `statusIntervalMillis`, `inner`; `realms` (`name`, `pool` or `discover`, `strip`, `preProxyRemove`, `preProxyAdd`, `postProxyRemove`); `pools` (`name`, `type`: `failover` or `load-balance`, `servers`); `homes` (`name`, `host`, `port`, `transport`, `discovered`, `coa`, `alive`, `roundTripMillis` smoothed over requests and Status-Server answers, `lastAnswer`, `counts` since the server started: `requests`, `accepted`, `rejected`, `challenged`, `resent`, `timeouts`, `invalid`); `discovered` (each realm looked up in DNS: `targets` as `host:port`, none when the lookup failed, and `keptSeconds` left in the cache) |
 | `GET /pools` | `pools`: each pool of every virtual server's authentication (default's or its own), once per pool database: `name`, `virtualServers`, `ranges` or `prefix` and `length`, `attribute` it sends, `size`, `leaseSeconds`, `whenEmpty` (`reject`, `accept`), `sessions` (`auth.pool.sessions`), and `inUse` — held by a lease or by an open session in `accounting_session` — or `problem` when the pools' database cannot be read |
 | `GET /pools/{name}/leases?q=…&virtual-server=…` | `leases` in use, at most 100, in address order, those whose address, user or device contains `q` (case-insensitive): `address`, `user` (the open session's, else the lease's), `device`, `nas` and `since` for an open session, `heldUntil` for a lease waiting for its Accounting-Start; `404` for no such pool, `503` when its database cannot be read |
+| `POST /proxy/homes/{name}/drain`, `POST /proxy/homes/{name}/resume` | a home server out of its pools for maintenance, or back: chosen for no new request, its status checks going on (`drained` in each home server of `GET /proxy`); kept in the configuration database (`home_server_drain`), applied here at once, on the other RADIUS servers within `config.sql.poll` and after their restarts. `404` for a home server no proxy has, `409` without a configuration database |
+| `POST /pools/{name}/leases/{address}/release` (optionally `?virtual-server=…`) | frees a held lease at once (one given with an Access-Accept whose session has not started); `409` when an open session uses the address (Disconnect ends it, its Stop frees it) or it is free already, `404` for an address the pool does not have |
 
 ## NAS entries from a database (server)
 
@@ -773,6 +776,8 @@ Users of some realms are authenticated by other RADIUS servers ([ADR 0037](adr/0
 | `proxy.discovery.dns.server` | the system's | `host:port` of the DNS server to ask |
 | `proxy.discovery.secret` | `radsec` | the secret over TLS |
 | `proxy.timeout` / `proxy.retries` | `3s` / `2` | wait for an answer, then send again (0 to 10 times); afterwards the NAS gets none and asks again |
+| `proxy.unknown.realms` | `local` | `reject`: a User-Name of a realm (`user@realm`, `REALM\user`) no realm entry names and not in `proxy.local.realms` is rejected at once, without asking the identity stores ([ADR 0079](adr/0079-operating-proxies-and-pools.md)); a name without a realm goes to the stores as before. Not with a `*` realm. The reason in the authentication log: `realm not known here` |
+| `proxy.local.realms` | none | with `proxy.unknown.realms = reject`: the realms decided here (`example.org, corp.example`), case-insensitive |
 | `proxy.dead.after` | `30s` | a home server without any answer for this long while requests wait is skipped |
 | `proxy.status.interval` | `10s` | Status-Server probes to every home server; an answer brings a dead one back |
 | `proxy.pending` | `1024` | proxied requests in flight |
@@ -841,7 +846,7 @@ RADIUS servers with `server.auth.enabled=true` ([ADR 0021](adr/0021-identity-sto
 | `auth.counter.sql.url` / `.user` / `.password` | — / empty / empty | JDBC connection of the counters; unreachable = no answer |
 | `auth.pools` | none | IPv4 address pools by name; `Pool-Name := <pool>` in a user's or group's check items gives a `Framed-IP-Address` ([ADR 0050](adr/0050-ip-pools.md)) |
 | `auth.pool.<name>.prefix` / `.length` / `.attribute` | — / `64` / `Delegated-IPv6-Prefix` | an IPv6 pool instead of `range`: the prefixes of `length` within `prefix` (65 536 at most), returned in `Delegated-IPv6-Prefix`, `Framed-IPv6-Prefix` or `Framed-IPv6-Address` (length 128) ([ADR 0059](adr/0059-ipv6-pools.md)); `Pool-Name` may name several pools, comma-separated |
-| `auth.pool.<name>.range` | — | ranges (`10.0.0.10-10.0.0.250`), CIDRs (network and broadcast left out) or addresses, comma-separated; 65 536 addresses at most |
+| `auth.pool.<name>.range` | — | ranges (`10.0.0.10-10.0.0.250`), CIDRs (network and broadcast left out) or addresses, comma-separated; 65 536 addresses at most. A smaller range removes the addresses taken out of the pool's table at the next reload: they are never handed out again; one in use stays with its session (ADR 0079) |
 | `auth.pool.<name>.lease` | `5m` | how long an address stays taken without an open exported session (until the Accounting-Start reaches PostgreSQL) |
 | `auth.pool.<name>.exhausted` | `reject` | an empty pool: `reject`, or `accept` without an address |
 | `auth.pool.sessions` | `true` | an address of an open session in `accounting_session` is taken; `false`: the lease alone (no PostgreSQL sink) |

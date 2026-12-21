@@ -116,6 +116,11 @@ class ProxyReloadDatabaseIT {
                         com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
                 http.createContext("/virtual-servers", new VirtualServersApi(tokens, radius));
                 http.createContext("/nas-clients", new NasClientsApi(tokens, radius));
+                ProxyApi proxyApi = new ProxyApi(tokens, radius);
+                http.createContext("/proxy", proxyApi);
+                http.createContext("/pools", proxyApi);
+                db.drained(radius::drained);
+                db.refreshDrained();
                 http.start();
                 try (HttpClient client = HttpClient.newHttpClient()) {
                     scenario.run(client, "http://127.0.0.1:" + http.getAddress().getPort(), radius, db);
@@ -220,6 +225,92 @@ class ProxyReloadDatabaseIT {
                 assertThat(b.requests).hasSize(1);
                 assertThat(a.requests).hasSize(1);
             });
+        }
+    }
+
+    @Test
+    void aDrainedHomeServerGetsNoRequestsKeepsItsStatusChecksAndComesBackWhenResumed() throws Exception { // ADR 0079
+        try (FakeHomeServer a = new FakeHomeServer("secret-a");
+                FakeHomeServer b = new FakeHomeServer("secret-b")) {
+            run(
+                    Map.ofEntries(
+                            Map.entry("proxy.enabled", "true"),
+                            Map.entry("proxy.timeout", "300ms"),
+                            Map.entry("proxy.status.interval", "200ms"),
+                            Map.entry("home.ha.address", "127.0.0.1:" + a.port()),
+                            Map.entry("home.ha.secret", "secret-a"),
+                            Map.entry("home.hb.address", "127.0.0.1:" + b.port()),
+                            Map.entry("home.hb.secret", "secret-b"),
+                            Map.entry("pool.partner.servers", "ha, hb"),
+                            Map.entry("realm.partner.name", "partner.example"),
+                            Map.entry("realm.partner.pool", "partner"),
+                            Map.entry("nas.local.address", "127.0.0.1"),
+                            Map.entry("nas.local.secret", "local-secret-16ch")),
+                    (client, root, radius, db) -> {
+                        int port = radius.authPort();
+                        assertThat(login(port, "local-secret-16ch", "alice@partner.example"))
+                                .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+                        assertThat(a.requests).as("failover: the first").hasSize(1);
+
+                        var drained = send(client, "POST", root + "/proxy/homes/ha/drain", null, null);
+                        assertThat(drained.statusCode()).as(drained.body()).isEqualTo(200);
+                        assertThat(drained.body()).contains("\"drained\":true");
+                        assertThat(login(port, "local-secret-16ch", "alice@partner.example"))
+                                .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+                        assertThat(b.requests)
+                                .as("applied here at once: the next one")
+                                .hasSize(1);
+                        assertThat(a.requests).hasSize(1);
+                        int probes = a.statusServers.get();
+                        Await.until(Duration.ofSeconds(5), "ha still checked", () -> a.statusServers.get() > probes);
+                        assertThat(send(client, "GET", root + "/proxy", null, null)
+                                        .body())
+                                .containsPattern("\"name\":\"ha\"[^}]*\"alive\":true,\"drained\":true");
+                        try (Connection c = postgres.connect();
+                                var rs = c.createStatement()
+                                        .executeQuery("SELECT drained_by FROM radiusward_config.home_server_drain")) {
+                            assertThat(rs.next())
+                                    .as("kept: a restart keeps it drained")
+                                    .isTrue();
+                            assertThat(rs.getString(1)).isEqualTo("config.api.token");
+                        }
+
+                        var resumed = send(client, "POST", root + "/proxy/homes/ha/resume", null, null);
+                        assertThat(resumed.statusCode()).isEqualTo(200);
+                        assertThat(login(port, "local-secret-16ch", "alice@partner.example"))
+                                .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+                        assertThat(a.requests).as("back in its pool").hasSize(2);
+
+                        try (Connection c = postgres.connect()) { // drained by another server
+                            c.createStatement()
+                                    .executeUpdate("INSERT INTO radiusward_config.home_server_drain (home, drained_by)"
+                                            + " VALUES ('ha', 'server 2')");
+                        }
+                        Await.until(Duration.ofSeconds(10), "taken at the next poll", () -> {
+                            int before = b.requests.size();
+                            login(port, "local-secret-16ch", "alice@partner.example");
+                            return b.requests.size() > before; // until then logins still reach ha
+                        });
+                        int atHa = a.requests.size();
+                        assertThat(login(port, "local-secret-16ch", "alice@partner.example"))
+                                .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+                        assertThat(a.requests)
+                                .as("drained by the other server's row")
+                                .hasSize(atHa);
+                        try (Connection c = postgres.connect()) {
+                            c.createStatement()
+                                    .executeUpdate("INSERT INTO radiusward_config.home_server_drain (home)"
+                                            + " VALUES ('hb')");
+                        }
+                        db.refreshDrained();
+                        assertThat(login(port, "local-secret-16ch", "alice@partner.example"))
+                                .as("every home server of the pool drained: no answer, the NAS asks again")
+                                .isEqualTo(-1);
+
+                        assertThat(send(client, "POST", root + "/proxy/homes/nope/drain", null, null)
+                                        .statusCode())
+                                .isEqualTo(404);
+                    });
         }
     }
 }

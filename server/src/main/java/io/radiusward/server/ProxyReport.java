@@ -102,7 +102,8 @@ final class ProxyReport {
                     .field("transport", home.transport().name().toLowerCase(java.util.Locale.ROOT))
                     .field("discovered", name.startsWith("discovered:"))
                     .field("coa", home.coa())
-                    .field("alive", h.alive);
+                    .field("alive", h.alive)
+                    .field("drained", h.drained);
             long rtt = h.roundTripNanos;
             if (rtt > 0) {
                 json.field("roundTripMillis", Math.max(1, rtt / 1_000_000));
