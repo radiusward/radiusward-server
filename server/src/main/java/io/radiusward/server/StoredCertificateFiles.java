@@ -127,7 +127,7 @@ final class StoredCertificateFiles {
     synchronized Config resolve(Config config) {
         Map<String, String> resolved = new TreeMap<>();
         for (String prefix : prefixes(config)) {
-            for (String family : FAMILIES) {
+            for (String family : families(config, prefix)) {
                 String certificate = prefix + family + "certificate";
                 String name = named(config, certificate);
                 if (name != null) {
@@ -157,7 +157,7 @@ final class StoredCertificateFiles {
     static List<String> namedBy(Config config, String name) {
         List<String> out = new ArrayList<>();
         for (String prefix : prefixes(config)) {
-            for (String family : FAMILIES) {
+            for (String family : families(config, prefix)) {
                 for (String last : List.of("certificate", "ca")) {
                     if (name.equals(named(config, prefix + family + last))) {
                         out.add(prefix + family + last);
@@ -174,7 +174,7 @@ final class StoredCertificateFiles {
      */
     static void noneLeft(Config config) {
         for (String prefix : prefixes(config)) {
-            for (String family : FAMILIES) {
+            for (String family : families(config, prefix)) {
                 for (String last : List.of("certificate", "ca")) {
                     String name = named(config, prefix + family + last);
                     if (name != null) {
@@ -187,6 +187,19 @@ final class StoredCertificateFiles {
     }
 
     /** {@code default}'s keys and every virtual server's. */
+    /**
+     * The TLS settings below {@code prefix} that may name a stored certificate: EAP, RadSec and DTLS, TACACS+ over TLS,
+     * and each home server's client certificate and CA ({@code home.<id>.tls.}, ADR 0078: a virtual server's realms
+     * and home servers kept in the configuration database).
+     */
+    private static List<String> families(Config config, String prefix) {
+        List<String> out = new ArrayList<>(FAMILIES);
+        for (String home : config.names(prefix + "home")) {
+            out.add("home." + home + ".tls.");
+        }
+        return out;
+    }
+
     private static List<String> prefixes(Config config) {
         List<String> out = new ArrayList<>();
         out.add("");

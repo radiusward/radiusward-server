@@ -106,6 +106,65 @@ final class ServerReload {
      * Builds and closes again each virtual server's own identity stores of {@code raw}, as a reload would build them:
      * one that does not open is refused, named by its virtual server's key.
      */
+    /**
+     * Refuses {@code raw} when a pool of {@code default}'s or of a virtual server's own authentication settings does
+     * not parse (a range that is no range, a lease that is no duration): the write API's check (V6c) then refuses the
+     * change instead of storing what no reload would apply (ADR 0079). Parsing only: no database.
+     */
+    void poolsValid(Config raw, VirtualServers next) {
+        IpPools.definitions(raw);
+        for (VirtualServers.VirtualServer v : next.all()) {
+            if (v.index() == 0 || !VirtualServerAuth.own(raw, v.name())) {
+                continue;
+            }
+            try {
+                IpPools.definitions(VirtualServerAuth.of(raw, v.name()));
+            } catch (ConfigException e) {
+                String m = e.getMessage();
+                throw new ConfigException(m.startsWith("auth.") ? "virtual-server." + v.name() + "." + m : m, e);
+            }
+        }
+    }
+
+    /**
+     * Refuses {@code raw} when proxy settings of {@code default} or of a virtual server would not build (a realm naming
+     * a server group that does not exist, a rewrite the dictionary does not know, a home server name used twice), or
+     * change what only a restart changes (the CoA relay's listener, proxying without authentication): the write API's
+     * check (V6c) then refuses the change instead of storing what no reload would apply (ADR 0078). Nothing is opened.
+     */
+    void proxiesValid(Config raw, VirtualServers next) {
+        ProxyConfig defaults = ProxyConfig.from(raw);
+        ProxyConfig[] own = VirtualServerProxy.from(raw, next);
+        if (authAgent == null) {
+            if (defaults.enabled() || java.util.Arrays.stream(own).anyMatch(c -> c != null && c.enabled())) {
+                throw new ConfigException("proxy.enabled: needs server.auth.enabled, which changes with a restart");
+            }
+            return;
+        }
+        boolean relay = coaRelay != null;
+        if (defaults.coaRelay() != relay || (relay && defaults.coaPort() != coaRelay.configuredPort())) {
+            throw new ConfigException("proxy.coa.port: the CoA relay's listener (proxy.coa.port, and whether a home"
+                    + " server relays CoA at all) changes with a restart");
+        }
+        compileRewrites(defaults, "");
+        for (VirtualServers.VirtualServer v : next.all()) {
+            if (v.index() < own.length && own[v.index()] != null) {
+                compileRewrites(own[v.index()], "virtual-server." + v.name() + ".");
+            }
+        }
+    }
+
+    private void compileRewrites(ProxyConfig config, String prefix) {
+        for (ProxyConfig.Realm realm : config.realms()) {
+            if (realm.rewrite().any()) {
+                if (dictionary == null) {
+                    throw new ConfigException(prefix + "realm." + realm.name() + ": rewriting needs the dictionary");
+                }
+                realm.rewrite().compile(dictionary, prefix + "realm " + realm.name() + ": ");
+            }
+        }
+    }
+
     void ownStoresOpen(Config raw, VirtualServers next) {
         if (!(handler instanceof StoreAccessHandler defaults)) {
             return; // no authentication here

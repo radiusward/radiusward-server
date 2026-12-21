@@ -383,7 +383,8 @@ rotation while the previous secret is still accepted (end the overlap first), on
 database checks it with the change, so of two servers rotating at once one is refused. The API answers on a thread of its
 own, so a slow database never holds up `/health` or `/ready`; a database failure is said without its host or user,
 which go to the log. Port state is `stale` by the database's clock; rows of a server gone for a day are removed.
-What a reload would refuse (a realm naming a pool that does not exist, the CoA relay's listener) is refused before it is stored, and
+What a reload would refuse (a realm naming a server group that does not exist, a rewrite the dictionary does not know, an IP pool
+whose range or lease does not parse, the CoA relay's listener) is refused before it is stored, and
 so is a virtual server's own identity store that does not open (a users file that cannot be read, a store whose
 settings are wrong): each is built and closed again as a reload would, so the write answers why instead of being
 stored and not applied. A write that is
@@ -442,8 +443,9 @@ Server certificates (a chain and its private key) and CAs can be kept in the con
 certificate's key sealed under `config.secrets.key-file` (needed to store one) and never returned. A certificate's name
 is letters, digits, `.`, `-` and `_`, up to 63 characters.
 
-A TLS setting names one as `db:<name>`: `certificate` and `ca` below `auth.eap.tls.`, `radsec.` (RadSec and DTLS) and
-`tacacs.tls.`, in the file or in a virtual server's settings (`virtual-server.lounge.radsec.certificate = db:lounge`,
+A TLS setting names one as `db:<name>`: `certificate` and `ca` below `auth.eap.tls.`, `radsec.` (RadSec and DTLS),
+`tacacs.tls.` and a home server's `home.<id>.tls.` (our client certificate and the CAs it trusts), in the file or in a
+virtual server's settings (`virtual-server.lounge.radsec.certificate = db:lounge`,
 `radsec.ca = db:airport-devices`). A server certificate's key comes with it: no `key` setting beside it. A name that is
 not stored, of the other kind (a CA where a server certificate is needed), or whose key does not open with
 `config.secrets.key-file` refuses the settings that name it; without a configuration database `db:` refuses the start.
