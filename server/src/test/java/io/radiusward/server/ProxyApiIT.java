@@ -99,6 +99,9 @@ class ProxyApiIT {
                         + " '10.20.64.11', '10.0.0.2', now() - interval '1 hour', NULL, " + local + ")");
                 st.execute("INSERT INTO accounting_session VALUES ('s-0', 'gone', 'aa-bb-cc-00-00-03',"
                         + " '10.20.64.12', '10.0.0.2', now() - interval '2 hours', now() - interval '1 hour', NULL)");
+                // an open session of a NAS entry no longer configured here: its lease names no virtual server
+                st.execute("INSERT INTO accounting_session VALUES ('s-2', 'k.ivanova', 'aa-bb-cc-00-00-04',"
+                        + " '10.20.64.13', '10.0.0.9', now() - interval '3 hours', NULL, " + (local + 1) + ")");
             }
             ApiTokens tokens = ApiTokens.of("config.api.token", TOKEN, radius.virtualServers());
             com.sun.net.httpserver.HttpServer http =
@@ -115,7 +118,7 @@ class ProxyApiIT {
                         .contains(
                                 "{\"name\":\"vpn\",\"virtualServers\":[\"default\"],\"ranges\":[\"10.20.64.10-10.20.64.19\"],"
                                         + "\"attribute\":\"Framed-IP-Address\",\"size\":10,\"leaseSeconds\":300,"
-                                        + "\"whenEmpty\":\"reject\",\"sessions\":true,\"inUse\":2}")
+                                        + "\"whenEmpty\":\"reject\",\"sessions\":true,\"inUse\":3}")
                         .contains(
                                 "{\"name\":\"campus-v6\",\"virtualServers\":[\"default\"],\"ranges\":[],"
                                         + "\"prefix\":\"2001:db8:40::/60\",\"length\":64,\"attribute\":\"Delegated-IPv6-Prefix\","
@@ -128,6 +131,7 @@ class ProxyApiIT {
                                 + "\"heldUntil\":")
                         .contains("{\"address\":\"10.20.64.11\",\"user\":\"i.novak\",\"device\":\"aa-bb-cc-00-00-02\","
                                 + "\"nas\":\"10.0.0.2\",\"virtualServer\":\"default\",\"since\":")
+                        .contains("{\"address\":\"10.20.64.13\",\"user\":\"k.ivanova\",\"nas\":\"10.0.0.9\",\"since\":")
                         .doesNotContain("10.20.64.12");
                 String found = get(client, root + "/pools/vpn/leases?q=NOVAK").body();
                 assertThat(found).contains("i.novak").doesNotContain("d.silva");
