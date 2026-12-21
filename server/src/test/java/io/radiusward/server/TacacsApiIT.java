@@ -81,7 +81,12 @@ class TacacsApiIT {
                 Map.entry("nas.fw-edge-1.tacacs.key", "edge-key-0123456789"),
                 Map.entry("virtual-server.marina.accounting.port", "0"),
                 Map.entry("virtual-server.marina.auth.port", "0"),
-                Map.entry("virtual-server.marina.api.token", MARINA_TOKEN)));
+                Map.entry("virtual-server.marina.api.token", MARINA_TOKEN),
+                Map.entry("virtual-server.marina.tacacs.plain.port", "0"),
+                Map.entry("nas.marina-sw.address", "10.0.4.1"),
+                Map.entry("nas.marina-sw.secret", "marina-secret"),
+                Map.entry("nas.marina-sw.virtual-server", "marina"),
+                Map.entry("nas.marina-sw.tacacs.key", "marina-key-0123456789")));
         Config config = Config.of(settings);
         try (RadiusServer radius = RadiusServer.fromConfig(config, NasRegistry.from(config), AuthPlugins.NONE)) {
             ApiTokens tokens = ApiTokens.of("config.api.token", TOKEN, radius.virtualServers());
@@ -108,6 +113,9 @@ class TacacsApiIT {
                                 + "\"anyonePermitted\":false}")
                         .contains("{\"name\":\"harbour-ap\",\"transport\":\"tls\",\"virtualServer\":\"default\","
                                 + "\"anyonePermitted\":true}")
+                        .contains("{\"name\":\"marina-sw\",\"transport\":\"plain\",\"virtualServer\":\"marina\","
+                                + "\"anyonePermitted\":false}")
+                        .doesNotContain("marina-key")
                         .doesNotContain("edge-key")
                         .doesNotContain("tacacs-key");
 
@@ -182,6 +190,14 @@ class TacacsApiIT {
                 assertThat(send(client, TOKEN, "PUT", api + "/rules", "{}").statusCode())
                         .as("read-only: the file is their source")
                         .isEqualTo(405);
+                assertThat(send(client, TOKEN, "POST", api + "/rules/file", "{}")
+                                .statusCode())
+                        .isEqualTo(405);
+                assertThat(send(client, TOKEN, "GET", api + "/check", null).statusCode())
+                        .as("a check is a POST")
+                        .isEqualTo(405);
+                assertThat(send(client, TOKEN, "GET", api + "/nothing", null).statusCode())
+                        .isEqualTo(404);
             } finally {
                 http.stop(0);
             }

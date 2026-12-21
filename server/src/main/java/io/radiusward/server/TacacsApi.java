@@ -143,13 +143,12 @@ final class TacacsApi extends EveryVirtualServerApi {
     /** The virtual server of NAS entry {@code name}; {@code default} when it is not one here. */
     private String virtualServerOf(String name) {
         NasRegistry registry = server.registry();
-        for (NasClient c : registry.clients()) {
-            if (c.name().equals(name)) {
-                VirtualServers.VirtualServer v = server.virtualServers().byIndex(registry.virtualServerOf(c));
-                return v == null ? VirtualServers.DEFAULT : v.name();
-            }
-        }
-        return VirtualServers.DEFAULT;
+        return registry.clients().stream()
+                .filter(c -> c.name().equals(name))
+                .findFirst()
+                .map(c -> server.virtualServers().byIndex(registry.virtualServerOf(c)))
+                .map(VirtualServers.VirtualServer::name)
+                .orElse(VirtualServers.DEFAULT);
     }
 
     /** Whether NAS entry {@code device} is one of {@code members}: names, {@code *} as a wildcard. */
