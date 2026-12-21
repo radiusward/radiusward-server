@@ -88,4 +88,31 @@ class AuthLogTest {
         assertThat(AccessWorker.withoutTrailingColon("outside Login-Time ")).isEqualTo("outside Login-Time");
         assertThat(AccessWorker.withoutTrailingColon(": ")).isEmpty();
     }
+
+    @Test
+    void aTacacsLineSaysSoAndNamesItsCommandWhileRadiusLinesStayAsBefore() {
+        java.time.Instant t = java.time.Instant.parse("2026-12-21T10:00:00Z");
+        assertThat(AuthLog.json(new AuthLog.Entry(
+                        t,
+                        "default",
+                        "core",
+                        "alice",
+                        "10.8.0.14",
+                        false,
+                        "TACACS+ authorization of reload: denied by line 9",
+                        AuthLog.TACACS,
+                        "reload")))
+                .isEqualTo("{\"time\":\"2026-12-21T10:00:00Z\",\"nas\":\"core\",\"user\":\"alice\",\"station\":"
+                        + "\"10.8.0.14\",\"result\":\"reject\",\"reason\":\"TACACS+ authorization of reload: denied by"
+                        + " line 9\",\"protocol\":\"tacacs\",\"command\":\"reload\"}");
+        assertThat(AuthLog.json(new AuthLog.Entry(t, "core", "bob", null, true, null)))
+                .as("a RADIUS line as before: no protocol")
+                .isEqualTo(
+                        "{\"time\":\"2026-12-21T10:00:00Z\",\"nas\":\"core\",\"user\":\"bob\",\"station\":null,\"result\":"
+                                + "\"accept\"}");
+        assertThat(AuthLog.json(
+                        new AuthLog.Entry(t, "default", "core", "carol", null, true, null, AuthLog.TACACS, null)))
+                .as("a TACACS+ login: no command")
+                .endsWith("\"result\":\"accept\",\"protocol\":\"tacacs\"}");
+    }
 }

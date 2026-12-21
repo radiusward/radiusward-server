@@ -132,8 +132,18 @@ class UsageCountersIT {
                     Instant.parse("2027-01-15T08:00:01Z"), "edge", "bob", null, false, "outside Login-Time"));
             log.record(new AuthLog.Entry(
                     Instant.parse("2027-01-15T08:00:02Z"), "harbour", "lobby-aps", "anna", null, true, null));
-            Await.until(Duration.ofSeconds(5), "the entries written", () -> log.written() == 3);
-            assertThat(log.written()).isEqualTo(3);
+            log.record(new AuthLog.Entry(
+                    Instant.parse("2027-01-15T08:00:03Z"),
+                    "harbour",
+                    "core-sw",
+                    "dave",
+                    "10.8.0.14",
+                    false,
+                    "TACACS+ authorization of reload: denied by line 9",
+                    AuthLog.TACACS,
+                    "reload"));
+            Await.until(Duration.ofSeconds(5), "the entries written", () -> log.written() == 4);
+            assertThat(log.written()).isEqualTo(4);
         }
         try (Connection c = postgres.connect();
                 Statement s = c.createStatement();
@@ -145,8 +155,23 @@ class UsageCountersIT {
             }
             assertThat(rows)
                     .as("the column added to the older table, its row default's (ADR 0074, V4)")
-                    .containsExactly("earlier default", "alice default", "bob default", "anna harbour");
-            s.execute("DELETE FROM auth_log WHERE username IN ('earlier', 'anna')");
+                    .containsExactly("earlier default", "alice default", "bob default", "anna harbour", "dave harbour");
+            try (java.sql.ResultSet p = s.executeQuery(
+                    "SELECT username, protocol, coalesce(command, '-') FROM auth_log ORDER BY authdate")) {
+                java.util.List<String> kinds = new java.util.ArrayList<>();
+                while (p.next()) {
+                    kinds.add(p.getString(1) + " " + p.getString(2) + " " + p.getString(3));
+                }
+                assertThat(kinds)
+                        .as("protocol and command added too: older rows and RADIUS logins radius, a TACACS+ command")
+                        .containsExactly(
+                                "earlier radius -",
+                                "alice radius -",
+                                "bob radius -",
+                                "anna radius -",
+                                "dave tacacs reload");
+            }
+            s.execute("DELETE FROM auth_log WHERE username IN ('earlier', 'anna', 'dave')");
         }
         try (Connection c = postgres.connect();
                 Statement s = c.createStatement();
