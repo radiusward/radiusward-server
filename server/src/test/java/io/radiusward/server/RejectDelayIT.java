@@ -59,7 +59,11 @@ class RejectDelayIT {
 
     @Test
     void rejectsWaitAndEverythingIsLogged() throws Exception {
-        Path users = Files.writeString(dir.resolve("users"), "nemo    Cleartext-Password := \"arctangent\"\n");
+        Path users = Files.writeString(
+                dir.resolve("users"),
+                "nemo    Cleartext-Password := \"arctangent\"\n"
+                        + "        Session-Timeout = 3600,\n"
+                        + "        Filter-Id = \"staff\"\n");
         Config config = Config.of(Map.of(
                 "auth.stores",
                 "local",
@@ -130,10 +134,22 @@ class RejectDelayIT {
             return written.size() >= 3 ? written : null;
         });
         assertThat(lines).hasSize(3);
-        assertThat(lines.get(0)).contains("\"user\":\"nemo\"", "\"result\":\"accept\"");
+        assertThat(lines.get(0))
+                .as("what decided and what the device got")
+                .contains(
+                        "\"user\":\"nemo\"",
+                        "\"result\":\"accept\"",
+                        "\"store\":\"local\"",
+                        "\"replySummary\":\"Session-Timeout 3600 s · Filter-Id staff\"");
         assertThat(lines.get(1)).contains("\"user\":\"nemo\"", "\"result\":\"accept\"");
         assertThat(lines.get(2))
-                .contains("\"result\":\"reject\"", "\"reason\":\"wrong password\"", "\"method\":\"PAP\"");
+                .contains(
+                        "\"result\":\"reject\"",
+                        "\"reason\":\"wrong password\"",
+                        "\"method\":\"PAP\"",
+                        "\"store\":\"local\"")
+                .as("a reject gave the device nothing")
+                .doesNotContain("\"replySummary\"");
         assertThat(radiusServer.metrics()).contains("result=\"rejects_delayed\"} 1");
 
         assertThatThrownBy(() -> RadiusServer.rejectDelay(Config.of(Map.of("auth.reject.delay", "6s"))))

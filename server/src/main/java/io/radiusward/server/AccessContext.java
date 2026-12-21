@@ -67,6 +67,17 @@ public final class AccessContext {
         this.method = method;
     }
 
+    /** The user the stores found for this request, and its store and groups: what decided (ADR 0058, amended). */
+    private UserDirectory.Found found;
+
+    UserDirectory.Found found() {
+        return found;
+    }
+
+    void found(UserDirectory.Found found) {
+        this.found = found;
+    }
+
     /** The authentication log of the worker deciding this request; {@code null}: none. Not reset per request. */
     private AuthLog authLog;
 
@@ -91,6 +102,7 @@ public final class AccessContext {
         trace = null;
         reason = null;
         method = null;
+        found = null;
         dry = false;
         request.wrap(buffer, offset, length);
         this.nas = nas;
