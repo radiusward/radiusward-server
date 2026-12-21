@@ -179,7 +179,8 @@ nas.harbour-aps.virtual-server = harbour-guests
   plug-in directory stay the process's, and its own pools use `default`'s pools database (`auth.pool.sql.*`,
   `auth.pool.sessions`) unless it sets its own. Pool names are unique across virtual servers, and two pools in one
   database never share an address or prefix: `ip_pool` is keyed by pool and address, so they would give it out twice.
-  Such a change is refused before it is stored.
+  Such a change is refused before it is stored; a row of the configuration database that clashes (stored by an
+  earlier version) is not applied, at start or at a reload, and says so.
 
   ```properties
   virtual-server.harbour-guests.auth.stores                = lobby

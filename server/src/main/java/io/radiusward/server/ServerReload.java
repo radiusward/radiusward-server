@@ -240,7 +240,9 @@ final class ServerReload {
      * built before a step that fails is closed again before the failure is thrown.
      */
     Plan prepare(Config raw, VirtualServers current, RestartOnly restartOnly) {
-        Plan plan = new Plan(raw, current, check(raw, current, restartOnly));
+        VirtualServers next = check(raw, current, restartOnly);
+        poolsValid(raw, next); // pools that clash are refused by a reload too, not only before a write (ADR 0079)
+        Plan plan = new Plan(raw, current, next);
         try {
             plan.build();
             return plan;

@@ -190,6 +190,19 @@ class IpPoolsTest {
     }
 
     @Test
+    void theStartsCheckRefusesThemTooSoAStoredRowIsSetAside() {
+        Map<String, String> clash = new java.util.HashMap<>(with(Map.of(
+                "virtual-server.pier.auth.pools", "lab", "virtual-server.pier.auth.pool.lab.range", "10.20.64.0/24")));
+        clash.put("server.auth.enabled", "true");
+        clash.put("nas.core.address", "10.0.0.1");
+        clash.put("nas.core.secret", "core-secret-0123456789");
+        assertThatThrownBy(() -> ServerMain.check(Config.of(clash)))
+                .hasMessageContaining("two pools would give it out");
+        clash.put("virtual-server.pier.auth.pool.lab.range", "10.40.0.0/24");
+        ServerMain.check(Config.of(clash));
+    }
+
+    @Test
     void sharedFindsTheFirstAddressBothGiveOut() {
         IpPools.Pool a = IpPools.definitions(
                         Config.of(Map.of("auth.pools", "a", "auth.pool.a.range", "10.0.0.10-10.0.0.20")))

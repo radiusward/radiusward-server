@@ -536,7 +536,7 @@ public final class RadiusServer implements AutoCloseable {
      */
     public synchronized void checkReload(io.radiusward.common.config.Config raw) {
         VirtualServers next = reloads.check(raw, virtualServers, restartOnly);
-        ServerReload.poolsValid(raw, next); // a pool that does not parse: refused, not stored (ADR 0079)
+        ServerReload.poolsValid(raw, next); // a pool that does not parse or clashes: refused, not stored (ADR 0079)
         reloads.proxiesValid(raw, next); // proxy settings that would not build: the same (ADR 0078)
         reloads.ownStoresOpen(raw, next);
     }
