@@ -62,7 +62,13 @@ final class ProxyReport {
                 .field("retries", c.retries())
                 .field("deadAfterMillis", c.deadAfter().toMillis())
                 .field("statusIntervalMillis", c.statusInterval().toMillis())
-                .field("inner", c.inner());
+                .field("inner", c.inner())
+                .field("unknownRealms", c.refuseUnknownRealms() ? "reject" : "local");
+        json.array("localRealms");
+        for (byte[] local : c.localRealms()) {
+            json.value(new String(local, java.nio.charset.StandardCharsets.UTF_8));
+        }
+        json.end();
         json.array("realms");
         for (ProxyConfig.Realm r : c.realms()) {
             json.object()

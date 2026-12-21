@@ -592,6 +592,13 @@ class ProxyReloadIT {
                 .isEqualTo(RadiusCode.ACCESS_ACCEPT);
 
         reload(with("proxy.unknown.realms", "reject", "proxy.local.realms", "example.org"));
+        Await.until(
+                Duration.ofSeconds(5),
+                "the new proxy taken",
+                () -> radius.authAgent().proxy().config().refuseUnknownRealms());
+        assertThat(ProxyReport.json(radius.authAgent().proxy(), java.util.List.of("default")))
+                .as("the report says so, for the console")
+                .contains("\"unknownRealms\":\"reject\",\"localRealms\":[\"example.org\"]");
         assertThat(login(port, "bob@typo.com"))
                 .as("refused before any store is asked: the store would have said yes")
                 .isEqualTo(RadiusCode.ACCESS_REJECT);
