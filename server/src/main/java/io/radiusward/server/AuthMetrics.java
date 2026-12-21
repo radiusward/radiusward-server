@@ -22,8 +22,11 @@ final class AuthMetrics {
     static final int FAILED = 1;
     static final int TOO_MANY_ROUNDS = 2;
     static final int STORE_UNAVAILABLE = 3;
+    /** The device stopped answering before the method ended; the conversation expired (ADR 0058, amended). */
+    static final int ABANDONED = 4;
+
     private static final List<String> EAP_OUTCOMES =
-            List.of("succeeded", "failed", "too_many_rounds", "store_unavailable");
+            List.of("succeeded", "failed", "too_many_rounds", "store_unavailable", "abandoned");
 
     private final ConcurrentHashMap<String, StoreLookups> lookups = new ConcurrentHashMap<>();
     /** EAP outcomes by method type: {@code type * EAP_OUTCOMES.size() + outcome}. */

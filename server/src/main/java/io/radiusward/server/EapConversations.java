@@ -23,6 +23,13 @@ final class EapConversations {
     static final class Conversation {
         final String nas;
         final String identity;
+        /** The device's Calling-Station-Id and the virtual server, for the log if it gives up (ADR 0058). */
+        String station;
+
+        String virtualServer = VirtualServers.DEFAULT;
+        /** When this server last answered it (milliseconds), for the log if it gives up. */
+        long lastRound;
+
         EapMethod method;
         int identifier;
         int rounds;
@@ -115,6 +122,33 @@ final class EapConversations {
 
     int size() {
         return size.get();
+    }
+
+    /**
+     * Takes every expired conversation out and hands it to {@code abandoned}: its device stopped answering before the
+     * method ended (ADR 0058, amended). Called at most once a second, off any one request's critical path.
+     */
+    void sweepExpired(long now, java.util.function.Consumer<Conversation> abandoned) {
+        for (Stripe s : stripes) {
+            java.util.List<Conversation> out = null;
+            synchronized (s) {
+                var it = s.map.values().iterator();
+                while (it.hasNext()) {
+                    Conversation c = it.next();
+                    if (c.expires - now <= 0) {
+                        it.remove();
+                        size.decrementAndGet();
+                        if (out == null) {
+                            out = new java.util.ArrayList<>();
+                        }
+                        out.add(c);
+                    }
+                }
+            }
+            if (out != null) {
+                out.forEach(abandoned); // outside the lock
+            }
+        }
     }
 
     private void sweep(Object2ObjectHashMap<Key, Conversation> stripe, long now) {

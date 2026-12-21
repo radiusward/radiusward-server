@@ -48,4 +48,20 @@ class EapConversationsTest {
                 .isNotNull();
         assertThat(table.size()).isEqualTo(1);
     }
+
+    @Test
+    void expiredConversationsAreSweptAndHandedOutLiveOnesStay() {
+        EapConversations table = new EapConversations(10);
+        EapConversations.Conversation old = conversation("nas", 100);
+        EapConversations.Conversation live = conversation("nas", 1_000);
+        table.put(old, 0);
+        byte[] state = table.put(live, 0);
+        java.util.List<EapConversations.Conversation> abandoned = new java.util.ArrayList<>();
+        table.sweepExpired(500, abandoned::add);
+        assertThat(abandoned).containsExactly(old);
+        assertThat(table.size()).isEqualTo(1);
+        assertThat(table.take(state, "nas", 500)).as("the live one stays").isSameAs(live);
+        table.sweepExpired(5_000, abandoned::add);
+        assertThat(abandoned).as("nothing more").hasSize(1);
+    }
 }
