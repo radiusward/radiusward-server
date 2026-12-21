@@ -152,8 +152,19 @@ final class NasDevices {
         static final String BLOCKED = "blocked";
     }
 
-    /** One entry's registered and blocked MACs, sorted, for a binary search on the hot path. */
-    private record Lists(long[] registered, long[] blocked) {}
+    /**
+     * One entry's registered and blocked MACs, sorted, for a binary search on the hot path. A class, not a record: it
+     * holds arrays and is never compared, so it has no equals of its own.
+     */
+    private static final class Lists {
+        final long[] registered;
+        final long[] blocked;
+
+        Lists(long[] registered, long[] blocked) {
+            this.registered = registered;
+            this.blocked = blocked;
+        }
+    }
 
     /** The registrations by entry name: replaced whole when the database's change, never changed after. */
     private volatile Map<String, Lists> lists = Map.of();
@@ -238,8 +249,8 @@ final class NasDevices {
         if (l == null) {
             return refuseUnknown;
         }
-        return java.util.Arrays.binarySearch(l.blocked(), mac) >= 0
-                || (refuseUnknown && java.util.Arrays.binarySearch(l.registered(), mac) < 0);
+        return java.util.Arrays.binarySearch(l.blocked, mac) >= 0
+                || (refuseUnknown && java.util.Arrays.binarySearch(l.registered, mac) < 0);
     }
 
     /** A request of listed device {@code mac} behind {@code nas} was refused: counted with it. */
