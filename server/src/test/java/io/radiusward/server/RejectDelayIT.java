@@ -132,7 +132,8 @@ class RejectDelayIT {
         assertThat(lines).hasSize(3);
         assertThat(lines.get(0)).contains("\"user\":\"nemo\"", "\"result\":\"accept\"");
         assertThat(lines.get(1)).contains("\"user\":\"nemo\"", "\"result\":\"accept\"");
-        assertThat(lines.get(2)).contains("\"result\":\"reject\"", "\"reason\":\"credentials or method rejected\"");
+        assertThat(lines.get(2))
+                .contains("\"result\":\"reject\"", "\"reason\":\"wrong password\"", "\"method\":\"PAP\"");
         assertThat(radiusServer.metrics()).contains("result=\"rejects_delayed\"} 1");
 
         assertThatThrownBy(() -> RadiusServer.rejectDelay(Config.of(Map.of("auth.reject.delay", "6s"))))

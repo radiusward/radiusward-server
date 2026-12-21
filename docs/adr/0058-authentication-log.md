@@ -32,3 +32,9 @@ TACACS+ logins and command authorizations are in the log too (ADR 0070). Each en
 columns of the table (added to an older one, its rows `radius`) and as fields of a TACACS+ line in the files; RADIUS
 lines are unchanged. An authorization is filed under the virtual server of its device, not `default`, so a list of
 denied commands needs no parsing of the reason.
+
+Each entry also says which RADIUS server answered (`server_id` in the table, its `server.id`), the method (`PAP`, `CHAP`,
+`MS-CHAPv2`, `PEAP`, `EAP-TLS`, …) and the request's NAS-Port-Type, by fixed names so nothing is allocated per request;
+the table gets an index on `authdate`, which every search by time uses. A wrong password, a request without a password
+or user name, and a failed EAP method now say so, instead of `credentials or method rejected`, which stays for a reject
+nothing named.

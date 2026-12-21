@@ -121,8 +121,10 @@ final class StoreAccessHandler implements AccessHandler, AutoCloseable {
                 && method != AccessRequests.METHOD_CHAP
                 && !MsChapAuthenticator.isMsChap(method)
                 && method != AccessRequests.METHOD_EAP) {
+            because(context, "no credential, or more than one, in the request", "");
             return REJECT; // none or several methods are never valid
         }
+        context.method(method == AccessRequests.METHOD_EAP ? "EAP" : methodName(method));
         String userName;
         if (method == AccessRequests.METHOD_EAP) {
             int begun = eap.begin(auth);
@@ -130,10 +132,14 @@ final class StoreAccessHandler implements AccessHandler, AutoCloseable {
                 return begun;
             }
             userName = auth.eap.conversation.identity;
+            if (auth.eap.conversation.method != null) {
+                context.method(eapName(auth.eap.conversation.method.type()));
+            }
         } else {
             userName = request.string(USER_NAME);
         }
         if (userName == null || userName.isEmpty()) {
+            because(context, "no user name", "");
             return REJECT;
         }
         UserDirectory.Authorization a =
@@ -144,8 +150,14 @@ final class StoreAccessHandler implements AccessHandler, AutoCloseable {
         UserDirectory.Found found = a.found();
         if (method == AccessRequests.METHOD_EAP) {
             a = eap.authenticate(auth, a);
+            if (auth.eap.conversation != null && auth.eap.conversation.method != null) {
+                context.method(eapName(auth.eap.conversation.method.type())); // as chosen in this round
+            }
             if (a == EapAuthenticator.ANSWERED) {
                 return ACCEPT; // the inner user's home server decided and authorized it (ADR 0044)
+            }
+            if (a.code() == REJECT) {
+                because(context, "EAP method failed", ""); // its own cause first, when it gave one
             }
             if (a.code() != ACCEPT) {
                 return a.code(); // CHALLENGE (another round trip), REJECT or DROP
@@ -153,6 +165,9 @@ final class StoreAccessHandler implements AccessHandler, AutoCloseable {
             found = a.found();
         } else {
             int checked = passwordChecks.check(auth, method, userName, a);
+            if (checked == REJECT) {
+                because(context, "wrong password", ""); // unless a check said more (TOTP, a verifier)
+            }
             if (checked != ACCEPT) {
                 return checked; // CHALLENGE (TOTP asks for the code), REJECT or DROP
             }
@@ -237,6 +252,22 @@ final class StoreAccessHandler implements AccessHandler, AutoCloseable {
     }
 
     // ---- credential verifiers (ADR 0025) -------------------------------------------------------
+
+    /** An EAP type's name for the log, by its IANA number: a constant. */
+    static String eapName(int type) {
+        return switch (type) {
+            case 4 -> "EAP-MD5";
+            case 13 -> "EAP-TLS";
+            case 18 -> "EAP-SIM";
+            case 21 -> "EAP-TTLS";
+            case 23 -> "EAP-AKA";
+            case 25 -> "PEAP";
+            case 50 -> "EAP-AKA'";
+            case 52 -> "EAP-pwd";
+            case 55 -> "TEAP";
+            default -> "EAP";
+        };
+    }
 
     static String methodName(int method) {
         return switch (method) {

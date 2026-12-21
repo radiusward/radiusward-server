@@ -115,4 +115,38 @@ class AuthLogTest {
                 .as("a TACACS+ login: no command")
                 .endsWith("\"result\":\"accept\",\"protocol\":\"tacacs\"}");
     }
+
+    @Test
+    void theMethodAndPortTypeAreWrittenWhenKnown() {
+        java.time.Instant t = java.time.Instant.parse("2026-12-21T10:00:00Z");
+        assertThat(AuthLog.json(new AuthLog.Entry(
+                        t,
+                        "default",
+                        "ap-1",
+                        "j.meyer",
+                        "3C-22",
+                        false,
+                        "wrong password",
+                        AuthLog.RADIUS,
+                        null,
+                        "PEAP",
+                        "Wireless-802.11")))
+                .endsWith("\"reason\":\"wrong password\",\"method\":\"PEAP\",\"nasPortType\":\"Wireless-802.11\"}");
+    }
+
+    @Test
+    void aRequestsNasPortTypeIsNamed() {
+        assertThat(AccessWorker.nasPortType(TracerTest.packet(HandlerFixture.AccessRequestBuilder.pap(
+                        "u", "p", HandlerFixture.AccessRequestBuilder.attribute(61, new byte[] {0, 0, 0, 19})))))
+                .isEqualTo("Wireless-802.11");
+        assertThat(AccessWorker.nasPortType(TracerTest.packet(HandlerFixture.AccessRequestBuilder.pap(
+                        "u", "p", HandlerFixture.AccessRequestBuilder.attribute(61, new byte[] {0, 0, 0, 15})))))
+                .isEqualTo("Ethernet");
+        assertThat(AccessWorker.nasPortType(TracerTest.packet(HandlerFixture.AccessRequestBuilder.pap(
+                        "u", "p", HandlerFixture.AccessRequestBuilder.attribute(61, new byte[] {0, 0, 0, 99})))))
+                .isEqualTo("other");
+        assertThat(AccessWorker.nasPortType(TracerTest.packet(HandlerFixture.AccessRequestBuilder.pap("u", "p"))))
+                .as("none sent")
+                .isNull();
+    }
 }

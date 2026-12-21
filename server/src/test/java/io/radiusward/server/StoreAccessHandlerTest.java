@@ -34,8 +34,17 @@ class StoreAccessHandlerTest extends HandlerFixture {
         assertThat(reply.findAttribute(27)).as("Session-Timeout").isPositive();
         assertThat(reply.findAttribute(18)).as("Reply-Message").isPositive();
         assertThat(reply.findAttribute(26)).as("Cisco-AVPair (vendor-specific)").isPositive();
+        assertThat(context.method())
+                .as("the method, for the authentication log")
+                .isEqualTo("PAP");
         assertThat(pap(h, "alice", "wrong")).isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason())
+                .as("said, not 'credentials or method rejected'")
+                .isEqualTo("wrong password");
         assertThat(pap(h, "nobody", "x")).isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason())
+                .as("not a wrong password: nobody to check it for")
+                .startsWith("user not in any store");
     }
 
     @Test

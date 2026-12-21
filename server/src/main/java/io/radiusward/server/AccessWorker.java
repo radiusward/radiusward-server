@@ -106,7 +106,9 @@ final class AccessWorker extends SlotWorker {
                                     : "credentials or method rejected")
                             : null,
                     TacacsLink.tacacs(slots.route[slot]) ? AuthLog.TACACS : AuthLog.RADIUS, // its login, decided here
-                    null));
+                    null,
+                    context.method(),
+                    nasPortType(context.request())));
         }
         VirtualServerStats perVirtualServer = virtualServerStats;
         if (perVirtualServer != null) {
@@ -167,5 +169,34 @@ final class AccessWorker extends SlotWorker {
     @Override
     public String roleName() {
         return "access-worker-" + index;
+    }
+
+    /** RFC 2865 §5.41 NAS-Port-Type. */
+    private static final int NAS_PORT_TYPE = 61;
+
+    /** A request's NAS-Port-Type, named for the log: a constant for the common ones; {@code null} without one. */
+    static String nasPortType(io.radiusward.radius.codec.RadiusPacket request) {
+        int at = request.findAttribute(NAS_PORT_TYPE);
+        if (at < 0 || request.valueLength(at) != 4) {
+            return null;
+        }
+        int value = request.buffer().getInt(request.valueOffset(at), java.nio.ByteOrder.BIG_ENDIAN);
+        return switch (value) {
+            case 0 -> "Async";
+            case 1 -> "Sync";
+            case 2 -> "ISDN-Sync";
+            case 5 -> "Virtual";
+            case 15 -> "Ethernet";
+            case 16 -> "xDSL";
+            case 17 -> "Cable";
+            case 18 -> "Wireless-Other";
+            case 19 -> "Wireless-802.11";
+            case 30 -> "PPPoA";
+            case 31 -> "PPPoEoA";
+            case 32 -> "PPPoEoE";
+            case 33 -> "PPPoEoVLAN";
+            case 34 -> "PPPoEoQinQ";
+            default -> "other"; // the IANA registry's others are rare on today's networks
+        };
     }
 }
