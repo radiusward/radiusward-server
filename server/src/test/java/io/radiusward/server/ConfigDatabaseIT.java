@@ -298,6 +298,63 @@ class ConfigDatabaseIT {
                             .as("authentication settings of its own, without a restart (V5f): " + ownAuth.body())
                             .isEqualTo(200);
                     version = ownAuth.headers().firstValue("ETag").orElseThrow().replace("\"", "");
+                    var badPool = send(
+                            client,
+                            "PUT",
+                            base + "/harbour",
+                            "{\"settings\": {\"accounting.port\": 0, \"auth.port\": 0, \"catch-all.address\":"
+                                    + " \"127.0.0.1/32\", \"auth.reject.delay\": \"0s\", \"auth.stores\": \"own\","
+                                    + " \"auth.store.own.type\": \"file\", \"auth.store.own.path\": \"" + users
+                                    + "\", \"auth.pools\": \"vpn\", \"auth.pool.vpn.range\": \"10.0.9.300\"}}",
+                            version);
+                    assertThat(badPool.statusCode())
+                            .as("a pool no reload would apply is refused, not stored (ADR 0079): " + badPool.body())
+                            .isEqualTo(422);
+                    assertThat(badPool.body()).contains("auth.pool.vpn.range").contains("10.0.9.300");
+                    var badLease = send(
+                            client,
+                            "PUT",
+                            base + "/harbour",
+                            "{\"settings\": {\"accounting.port\": 0, \"auth.port\": 0, \"catch-all.address\":"
+                                    + " \"127.0.0.1/32\", \"auth.reject.delay\": \"0s\", \"auth.stores\": \"own\","
+                                    + " \"auth.store.own.type\": \"file\", \"auth.store.own.path\": \"" + users
+                                    + "\", \"auth.pools\": \"vpn\", \"auth.pool.vpn.range\": \"10.0.9.10-10.0.9.20\","
+                                    + " \"auth.pool.vpn.lease\": \"abc\"}}",
+                            version);
+                    assertThat(badLease.statusCode()).as(badLease.body()).isEqualTo(422);
+                    assertThat(badLease.body()).contains("auth.pool.vpn.lease");
+                    var badRealm = send(
+                            client,
+                            "PUT",
+                            base + "/harbour",
+                            "{\"settings\": {\"accounting.port\": 0, \"auth.port\": 0, \"catch-all.address\":"
+                                    + " \"127.0.0.1/32\", \"auth.reject.delay\": \"0s\", \"auth.stores\": \"own\","
+                                    + " \"auth.store.own.type\": \"file\", \"auth.store.own.path\": \"" + users
+                                    + "\", \"proxy.enabled\": \"true\", \"realm.p.name\": \"partner.example\","
+                                    + " \"realm.p.pool\": \"nowhere\"}}",
+                            version);
+                    assertThat(badRealm.statusCode())
+                            .as("a realm naming a server group that does not exist: refused, not stored: "
+                                    + badRealm.body())
+                            .isEqualTo(422);
+                    assertThat(badRealm.body()).contains("nowhere");
+                    var badRewrite = send(
+                            client,
+                            "PUT",
+                            base + "/harbour",
+                            "{\"settings\": {\"accounting.port\": 0, \"auth.port\": 0, \"catch-all.address\":"
+                                    + " \"127.0.0.1/32\", \"auth.reject.delay\": \"0s\", \"auth.stores\": \"own\","
+                                    + " \"auth.store.own.type\": \"file\", \"auth.store.own.path\": \"" + users
+                                    + "\", \"proxy.enabled\": \"true\", \"realm.p.name\": \"partner.example\","
+                                    + " \"realm.p.pool\": \"g\", \"realm.p.post-proxy.remove\": \"No-Such-Attribute\","
+                                    + " \"pool.g.servers\": \"harbour-h\", \"home.harbour-h.address\": \"127.0.0.1:18120\"},"
+                                    + " \"secrets\": {\"home.harbour-h.secret\": \"home-secret-0123456789\"}}",
+                            version);
+                    assertThat(badRewrite.statusCode())
+                            .as("a rewrite naming no attribute of the dictionary: refused, not stored (ADR 0078): "
+                                    + badRewrite.body())
+                            .isEqualTo(422);
+                    assertThat(badRewrite.body()).contains("No-Such-Attribute");
                     String change = "{\"settings\": {\"accounting.port\": 0, \"auth.port\": 0,"
                             + " \"catch-all.address\": \"127.0.0.1/32\", \"listen.host\": \"127.0.0.1\"}}";
                     assertThat(send(client, "PUT", base + "/harbour", change, null)

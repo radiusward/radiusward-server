@@ -131,6 +131,31 @@ final class IpPools {
         return properties;
     }
 
+    /** An address or prefix both pools give out, as text; {@code null} when they share none. */
+    static String shared(Pool a, Pool b) {
+        for (long[] x : a.ranges()) {
+            for (long[] y : b.ranges()) {
+                long from = Math.max(x[0], y[0]);
+                if (from <= Math.min(x[1], y[1])) {
+                    return ipv4(from);
+                }
+            }
+        }
+        if (!a.prefixes().isEmpty() && !b.prefixes().isEmpty()) {
+            java.util.Set<String> theirs = new java.util.HashSet<>(b.prefixes());
+            for (String p : a.prefixes()) {
+                if (theirs.contains(p)) {
+                    return p;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String ipv4(long a) {
+        return ((a >>> 24) & 0xff) + "." + ((a >>> 16) & 0xff) + "." + ((a >>> 8) & 0xff) + "." + (a & 0xff);
+    }
+
     /** The pools of {@code auth.pools} as configured, by name; empty without. Touches no database. */
     static Map<String, Pool> definitions(Config config) {
         List<String> names = config.list("auth.pools", List.of());

@@ -173,6 +173,8 @@ public final class ServerMain {
                 config, serverConfig.listenHost(), serverConfig.listenPort(), auth.enabled() ? auth.port() : -1);
         NasRegistry.from(config);
         VirtualServerProxy.from(config, servers);
+        // pools that clash: a row of the database is set aside at start, refused before a write (ADR 0079)
+        ServerReload.poolsValid(config, servers);
     }
 
     /** Not ready, still answering, for {@code drain} before the RADIUS server closes (ADR 0062); nothing when zero. */

@@ -106,6 +106,100 @@ final class ServerReload {
      * Builds and closes again each virtual server's own identity stores of {@code raw}, as a reload would build them:
      * one that does not open is refused, named by its virtual server's key.
      */
+    /**
+     * Refuses {@code raw} when a pool of {@code default}'s or of a virtual server's own authentication settings does
+     * not parse (a range that is no range, a lease that is no duration), has no database, or clashes with a pool of
+     * another's in the same database: the same name, or an address or prefix both would give out ({@code ip_pool} is
+     * keyed by pool and address, so two pools could hand out one address twice). The write API's check (V6c) then
+     * refuses the change instead of storing what no reload would apply (ADR 0079). Touches no database.
+     */
+    static void poolsValid(Config raw, VirtualServers next) {
+        record Defined(String owner, String key, String database, IpPools.Pool pool) {}
+        List<Defined> all = new ArrayList<>();
+        for (VirtualServers.VirtualServer v : next.all()) {
+            boolean own = v.index() > 0 && VirtualServerAuth.own(raw, v.name());
+            if (v.index() > 0 && !own) {
+                continue; // default's pools
+            }
+            Config view = own ? VirtualServerAuth.of(raw, v.name()) : raw;
+            String scope = own ? "virtual-server." + v.name() + "." : "";
+            try {
+                Map<String, IpPools.Pool> pools = IpPools.definitions(view);
+                if (!pools.isEmpty()) {
+                    view.string("auth.pool.sql.url"); // required: refused here, not at the reload
+                }
+                pools.values()
+                        .forEach(p -> all.add(new Defined(
+                                v.name(),
+                                scope + "auth.pool." + p.name() + ".",
+                                view.string("auth.pool.sql.url", ""),
+                                p)));
+            } catch (ConfigException e) {
+                String m = e.getMessage();
+                throw new ConfigException(m.startsWith("auth.") ? scope + m : m, e);
+            }
+        }
+        for (int i = 0; i < all.size(); i++) {
+            for (int j = 0; j < i; j++) {
+                Defined a = all.get(i);
+                Defined b = all.get(j);
+                if (!a.database().equals(b.database())) {
+                    continue;
+                }
+                if (a.pool().name().equals(b.pool().name())) {
+                    throw new ConfigException(
+                            a.key() + "range: pool " + a.pool().name() + " is " + b.owner()
+                                    + "'s already; pool names are unique across virtual servers");
+                }
+                String shared = IpPools.shared(a.pool(), b.pool());
+                if (shared != null) {
+                    throw new ConfigException(a.key() + (a.pool().prefixes().isEmpty() ? "range" : "prefix") + ": "
+                            + shared + " is in pool " + b.pool().name() + " of " + b.owner()
+                            + " too; two pools would give it out twice");
+                }
+            }
+        }
+    }
+
+    /**
+     * Refuses {@code raw} when proxy settings of {@code default} or of a virtual server would not build (a realm naming
+     * a server group that does not exist, a rewrite the dictionary does not know, a home server name used twice), or
+     * change what only a restart changes (the CoA relay's listener, proxying without authentication): the write API's
+     * check (V6c) then refuses the change instead of storing what no reload would apply (ADR 0078). Nothing is opened.
+     */
+    void proxiesValid(Config raw, VirtualServers next) {
+        ProxyConfig defaults = ProxyConfig.from(raw);
+        ProxyConfig[] own = VirtualServerProxy.from(raw, next);
+        if (authAgent == null) {
+            if (defaults.enabled() || java.util.Arrays.stream(own).anyMatch(c -> c != null && c.enabled())) {
+                throw new ConfigException("proxy.enabled: needs server.auth.enabled, which changes with a restart");
+            }
+            return;
+        }
+        boolean relay = coaRelay != null;
+        if (defaults.coaRelay() != relay || (relay && defaults.coaPort() != coaRelay.configuredPort())) {
+            throw new ConfigException("proxy.coa.port: the CoA relay's listener (proxy.coa.port, and whether a home"
+                    + " server relays CoA at all) changes with a restart");
+        }
+        compileRewrites(defaults, "");
+        for (VirtualServers.VirtualServer v : next.all()) {
+            if (v.index() < own.length && own[v.index()] != null) {
+                compileRewrites(own[v.index()], "virtual-server." + v.name() + ".");
+            }
+        }
+    }
+
+    private void compileRewrites(ProxyConfig config, String prefix) {
+        for (ProxyConfig.Realm realm : config.realms()) {
+            if (realm.rewrite().any()) {
+                if (dictionary == null) {
+                    throw new ConfigException(prefix + "realm." + realm.name() + ": rewriting needs the dictionary");
+                }
+                realm.rewrite().compile(dictionary, prefix + "realm " + realm.name() + ": ");
+            }
+        }
+    }
+
     void ownStoresOpen(Config raw, VirtualServers next) {
         if (!(handler instanceof StoreAccessHandler defaults)) {
             return; // no authentication here
@@ -146,7 +240,9 @@ final class ServerReload {
      * built before a step that fails is closed again before the failure is thrown.
      */
     Plan prepare(Config raw, VirtualServers current, RestartOnly restartOnly) {
-        Plan plan = new Plan(raw, current, check(raw, current, restartOnly));
+        VirtualServers next = check(raw, current, restartOnly);
+        poolsValid(raw, next); // pools that clash are refused by a reload too, not only before a write (ADR 0079)
+        Plan plan = new Plan(raw, current, next);
         try {
             plan.build();
             return plan;

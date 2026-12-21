@@ -73,6 +73,32 @@ class StoredCertificateFilesTest {
     }
 
     @Test
+    void aHomeServersClientCertificateAndCaMayBeStoredOnesToo() { // ADR 0078: realms kept in the database
+        Config resolved = files.resolve(Config.of(Map.of(
+                "virtual-server.pier.home.rad1.tls.certificate", "db:lounge",
+                "virtual-server.pier.home.rad1.tls.ca", "db:devices",
+                "virtual-server.pier.home.rad1.address", "rad1.partner.example",
+                "home.core.tls.ca", "db:devices",
+                "home.core.address", "core.example")));
+        assertThat(resolved.string("virtual-server.pier.home.rad1.tls.certificate"))
+                .isEqualTo(files.chain("lounge").toString());
+        assertThat(resolved.string("virtual-server.pier.home.rad1.tls.key"))
+                .as("its key comes with it")
+                .isEqualTo(files.key("lounge").toString());
+        assertThat(resolved.string("virtual-server.pier.home.rad1.tls.ca"))
+                .isEqualTo(files.chain("devices").toString());
+        assertThat(resolved.string("home.core.tls.ca"))
+                .as("default's home servers too")
+                .isEqualTo(files.chain("devices").toString());
+        assertThat(StoredCertificateFiles.namedBy(
+                        Config.of(Map.of(
+                                "virtual-server.pier.home.rad1.tls.ca", "db:devices",
+                                "virtual-server.pier.home.rad1.address", "x")),
+                        "devices"))
+                .containsExactly("virtual-server.pier.home.rad1.tls.ca");
+    }
+
+    @Test
     void whatCannotBeResolvedRefusesTheSettingThatNamesIt() {
         assertThatThrownBy(() -> files.resolve(Config.of(Map.of("radsec.certificate", "db:pier"))))
                 .isInstanceOf(ConfigException.class)

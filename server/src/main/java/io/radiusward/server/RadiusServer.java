@@ -535,7 +535,10 @@ public final class RadiusServer implements AutoCloseable {
      * it first (V6c), so such a change is refused instead of stored and not applied.
      */
     public synchronized void checkReload(io.radiusward.common.config.Config raw) {
-        reloads.ownStoresOpen(raw, reloads.check(raw, virtualServers, restartOnly));
+        VirtualServers next = reloads.check(raw, virtualServers, restartOnly);
+        ServerReload.poolsValid(raw, next); // a pool that does not parse or clashes: refused, not stored (ADR 0079)
+        reloads.proxiesValid(raw, next); // proxy settings that would not build: the same (ADR 0078)
+        reloads.ownStoresOpen(raw, next);
     }
 
     /**

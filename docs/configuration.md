@@ -176,7 +176,11 @@ nas.harbour-aps.virtual-server = harbour-guests
   pools, CUI, the time zone, the reject delay). A virtual server with any of them decides with those only; one with
   none uses `default`'s `auth.*`. Never a mix: a key it does not set is not taken from `default`.
   `virtual-server.<name>.auth.port` is its port, not such a setting. The authentication log (`auth.log.*`) and the
-  plug-in directory stay the process's.
+  plug-in directory stay the process's, and its own pools use `default`'s pools database (`auth.pool.sql.*`,
+  `auth.pool.sessions`) unless it sets its own. Pool names are unique across virtual servers, and two pools in one
+  database never share an address or prefix: `ip_pool` is keyed by pool and address, so they would give it out twice.
+  Such a change is refused before it is stored; a row of the configuration database that clashes (stored by an
+  earlier version) is not applied, at start or at a reload, and says so.
 
   ```properties
   virtual-server.harbour-guests.auth.stores                = lobby
@@ -383,7 +387,8 @@ rotation while the previous secret is still accepted (end the overlap first), on
 database checks it with the change, so of two servers rotating at once one is refused. The API answers on a thread of its
 own, so a slow database never holds up `/health` or `/ready`; a database failure is said without its host or user,
 which go to the log. Port state is `stale` by the database's clock; rows of a server gone for a day are removed.
-What a reload would refuse (a realm naming a pool that does not exist, the CoA relay's listener) is refused before it is stored, and
+What a reload would refuse (a realm naming a server group that does not exist, a rewrite the dictionary does not know, an IP pool
+whose range or lease does not parse, the CoA relay's listener) is refused before it is stored, and
 so is a virtual server's own identity store that does not open (a users file that cannot be read, a store whose
 settings are wrong): each is built and closed again as a reload would, so the write answers why instead of being
 stored and not applied. A write that is
@@ -442,8 +447,9 @@ Server certificates (a chain and its private key) and CAs can be kept in the con
 certificate's key sealed under `config.secrets.key-file` (needed to store one) and never returned. A certificate's name
 is letters, digits, `.`, `-` and `_`, up to 63 characters.
 
-A TLS setting names one as `db:<name>`: `certificate` and `ca` below `auth.eap.tls.`, `radsec.` (RadSec and DTLS) and
-`tacacs.tls.`, in the file or in a virtual server's settings (`virtual-server.lounge.radsec.certificate = db:lounge`,
+A TLS setting names one as `db:<name>`: `certificate` and `ca` below `auth.eap.tls.`, `radsec.` (RadSec and DTLS),
+`tacacs.tls.` and a home server's `home.<id>.tls.` (our client certificate and the CAs it trusts), in the file or in a
+virtual server's settings (`virtual-server.lounge.radsec.certificate = db:lounge`,
 `radsec.ca = db:airport-devices`). A server certificate's key comes with it: no `key` setting beside it. A name that is
 not stored, of the other kind (a CA where a server certificate is needed), or whose key does not open with
 `config.secrets.key-file` refuses the settings that name it; without a configuration database `db:` refuses the start.
@@ -850,7 +856,7 @@ RADIUS servers with `server.auth.enabled=true` ([ADR 0021](adr/0021-identity-sto
 | `auth.pool.<name>.lease` | `5m` | how long an address stays taken without an open exported session (until the Accounting-Start reaches PostgreSQL) |
 | `auth.pool.<name>.exhausted` | `reject` | an empty pool: `reject`, or `accept` without an address |
 | `auth.pool.sessions` | `true` | an address of an open session in `accounting_session` is taken; `false`: the lease alone (no PostgreSQL sink) |
-| `auth.pool.sql.url` / `.user` / `.password` | — / empty / empty | JDBC connection of the pools; the RADIUS server creates and fills `ip_pool`; unreachable = no answer |
+| `auth.pool.sql.url` / `.user` / `.password` | — / empty / empty | JDBC connection of the pools; the RADIUS server creates and fills `ip_pool`; unreachable = no answer. A virtual server's own pools use `default`'s unless it sets its own |
 | `auth.rules` | none | a rules file applied to Access-Accepts: `if <conditions> { reply … / remove … / reject / stop }` ([ADR 0051](adr/0051-rules.md)); a file that does not parse stops the RADIUS server |
 | `auth.rules.reload.interval` | `5s` | how often the rules file is checked for changes; a broken change keeps the previous rules; `0s` = never |
 | `auth.totp.mode` | `challenge` | users with `TOTP-Secret := <base32>` need a code ([ADR 0053](adr/0053-totp.md)): `challenge` (Access-Challenge after the right password; the code comes with the State) or `append` (the code follows the password); over TACACS+ the interactive login is asked for the code ([tacacs.md](tacacs.md#one-time-codes)) |
