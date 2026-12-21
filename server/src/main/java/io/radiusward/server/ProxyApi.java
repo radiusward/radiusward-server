@@ -340,6 +340,7 @@ final class ProxyApi implements HttpHandler {
             put(json, "user", l.sessionUser() != null ? l.sessionUser() : l.user());
             put(json, "device", l.device());
             put(json, "nas", l.nas());
+            put(json, "virtualServer", virtualServerOfNas(l.nasId())); // where its user's sessions are disconnected
             if (l.started() != null) {
                 json.field("since", l.started().toString());
             } else if (l.expires() != null) {
@@ -350,6 +351,22 @@ final class ProxyApi implements HttpHandler {
         json.end();
         exchange.getResponseHeaders().set("Cache-Control", "no-store");
         HttpJson.respond(exchange, 200, json.finish());
+    }
+
+    /** The virtual server of the NAS entry with id {@code nasId}; {@code null} without one, or none such here. */
+    private String virtualServerOfNas(Integer nasId) {
+        if (nasId == null) {
+            return null; // ids are hashes: negative ones are ids too
+        }
+        NasRegistry registry = server.registry();
+        VirtualServers servers = server.virtualServers();
+        for (NasClient c : registry.clients()) {
+            if (c.id() == nasId) {
+                VirtualServers.VirtualServer v = servers.byIndex(registry.virtualServerOf(c));
+                return v == null ? null : v.name();
+            }
+        }
+        return null;
     }
 
     private static void put(JsonWriter json, String name, String value) {

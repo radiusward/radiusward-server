@@ -248,17 +248,19 @@ final class IpPools {
             Instant expires,
             String sessionUser,
             String nas,
-            Instant started) {}
+            Instant started,
+            Integer nasId) {} // the session's NAS entry (accounting_session.nas_id, any int); null without a session
 
     /** An entry in use: its lease holds, or (with {@code auth.pool.sessions}) an open session has it. */
     private static final String IN_USE_NOW = "(p.expires_at > now() OR s.session_key IS NOT NULL)";
 
-    private static final String SESSION_JOIN = " LEFT JOIN LATERAL (SELECT session_key, user_name, nas_ip, started_at"
-            + " FROM accounting_session s WHERE s.stopped_at IS NULL AND (s.framed_ip = p.address OR (p.device IS NOT"
-            + " NULL AND s.calling_station_id = p.device)) ORDER BY s.started_at DESC LIMIT 1) s ON true";
+    private static final String SESSION_JOIN =
+            " LEFT JOIN LATERAL (SELECT session_key, user_name, nas_ip, started_at, nas_id"
+                    + " FROM accounting_session s WHERE s.stopped_at IS NULL AND (s.framed_ip = p.address OR (p.device IS NOT"
+                    + " NULL AND s.calling_station_id = p.device)) ORDER BY s.started_at DESC LIMIT 1) s ON true";
 
     private static final String NO_SESSION_JOIN = " LEFT JOIN LATERAL (SELECT NULL::text AS session_key, NULL::text"
-            + " AS user_name, NULL::inet AS nas_ip, NULL::timestamptz AS started_at) s ON true";
+            + " AS user_name, NULL::inet AS nas_ip, NULL::timestamptz AS started_at, NULL::integer AS nas_id) s ON true";
 
     /** What releasing a lease did (ADR 0079). */
     enum Released {
@@ -326,7 +328,7 @@ final class IpPools {
     /** Pool {@code pool}'s entries in use now, at most {@code limit}, those of {@code q} (address, user, device). */
     static List<Lease> leases(Config config, String pool, String q, int limit) throws SQLException {
         String sql = "SELECT abbrev(p.address), p.user_name, p.device, p.expires_at, s.user_name, host(s.nas_ip),"
-                + " s.started_at FROM ip_pool p"
+                + " s.started_at, s.nas_id FROM ip_pool p"
                 + (config.bool("auth.pool.sessions", true) ? SESSION_JOIN : NO_SESSION_JOIN)
                 + " WHERE p.pool = ? AND " + IN_USE_NOW
                 + " AND (? = '' OR abbrev(p.address) LIKE ? OR p.user_name ILIKE ? OR p.device ILIKE ?"
@@ -351,7 +353,8 @@ final class IpPools {
                             instant(r.getTimestamp(4)),
                             r.getString(5),
                             r.getString(6),
-                            instant(r.getTimestamp(7))));
+                            instant(r.getTimestamp(7)),
+                            r.getObject(8) == null ? null : r.getInt(8)));
                 }
             }
             return out;
