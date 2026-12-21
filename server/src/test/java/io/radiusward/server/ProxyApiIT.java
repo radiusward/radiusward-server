@@ -140,13 +140,57 @@ class ProxyApiIT {
                                 .POST(java.net.http.HttpRequest.BodyPublishers.noBody())
                                 .build(),
                         HttpResponse.BodyHandlers.ofString());
-                assertThat(post.statusCode()).as("read-only").isEqualTo(405);
+                assertThat(post.statusCode()).as("no operation there").isEqualTo(404);
+
+                // ADR 0079: a held lease freed at once; one with an open session never
+                assertThat(post(client, root + "/pools/vpn/leases/10.20.64.11/release")
+                                .statusCode())
+                        .as("i.novak's session is open: Disconnect ends it, its Stop frees the address")
+                        .isEqualTo(409);
+                var released = post(client, root + "/pools/vpn/leases/10.20.64.10/release");
+                assertThat(released.statusCode()).as(released.body()).isEqualTo(200);
+                assertThat(released.body()).contains("\"released\":true");
+                assertThat(get(client, root + "/pools/vpn/leases").body())
+                        .as("free: no longer listed")
+                        .doesNotContain("10.20.64.10")
+                        .contains("10.20.64.11");
+                try (Connection c = postgres.connect();
+                        java.sql.Statement st = c.createStatement();
+                        var rs = st.executeQuery("SELECT device FROM ip_pool WHERE address = '10.20.64.10'")) {
+                    rs.next();
+                    assertThat(rs.getString(1))
+                            .as("the device keeps it first, if it asks again")
+                            .isEqualTo("aa-bb-cc-00-00-01");
+                }
+                assertThat(post(client, root + "/pools/vpn/leases/10.20.64.10/release")
+                                .statusCode())
+                        .as("free already")
+                        .isEqualTo(409);
+                assertThat(post(client, root + "/pools/vpn/leases/10.99.0.1/release")
+                                .statusCode())
+                        .as("not of the pool")
+                        .isEqualTo(404);
+                assertThat(post(client, root + "/pools/vpn/leases/not-an-address/release")
+                                .statusCode())
+                        .isEqualTo(404);
+                assertThat(post(client, root + "/pools/nope/leases/10.20.64.10/release")
+                                .statusCode())
+                        .isEqualTo(404);
                 assertThat(get(client, root + "/pools", "wrong-token-of-16-x").statusCode())
                         .isEqualTo(401);
             } finally {
                 http.stop(0);
             }
         }
+    }
+
+    private static HttpResponse<String> post(HttpClient client, String url) throws Exception {
+        return client.send(
+                java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
+                        .header("Authorization", "Bearer " + TOKEN)
+                        .POST(java.net.http.HttpRequest.BodyPublishers.noBody())
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
     }
 
     private static HttpResponse<String> get(HttpClient client, String url) throws Exception {

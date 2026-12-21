@@ -26,6 +26,7 @@ final class AccessSlots {
     final InetSocketAddress[] source;
     final long[] route; // RadsecLink.UDP, or the RadSec connection to answer on
     final int[] virtualServer; // the virtual server the request arrived on (ADR 0074)
+    final boolean[] unknownRealm; // a realm no entry names, refused here (proxy.unknown.realms = reject, ADR 0079)
     final NasClient[] nas;
     final long[] cacheKey;
     final ByteBuffer[] replies; // direct, for DatagramChannel.send
@@ -45,6 +46,7 @@ final class AccessSlots {
         this.source = new InetSocketAddress[capacity];
         this.route = new long[capacity];
         this.virtualServer = new int[capacity];
+        this.unknownRealm = new boolean[capacity];
         this.nas = new NasClient[capacity];
         this.cacheKey = new long[capacity];
         this.replies = new ByteBuffer[capacity];

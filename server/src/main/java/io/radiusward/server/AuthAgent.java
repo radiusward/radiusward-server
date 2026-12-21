@@ -71,6 +71,32 @@ final class AuthAgent implements Agent, Proxy.Replies {
     /** Each proxy once, to open, poll and close; read by the reports' threads too. */
     private volatile Proxy[] distinctProxies = new Proxy[0];
 
+    /** The home servers drained for maintenance, by name (ADR 0079): applied to every proxy, a reload's new ones too. */
+    private volatile java.util.Set<String> drained = java.util.Set.of();
+
+    /** Drains the home servers named, resumes the others; any thread. */
+    void drained(java.util.Set<String> names) {
+        drained = java.util.Set.copyOf(names);
+        for (Proxy p : distinctProxies) {
+            applyDrained(p);
+        }
+        ProxySwap waiting = pendingSwap;
+        if (waiting != null) {
+            for (Proxy p : waiting.byIndex) {
+                if (p != null) {
+                    applyDrained(p);
+                }
+            }
+        }
+    }
+
+    private void applyDrained(Proxy p) {
+        java.util.Set<String> names = drained;
+        for (HomeState h : p.homes()) {
+            h.drained = names.contains(h.config.name());
+        }
+    }
+
     /** Proxies replaced by a reload (ADR 0078), handed over to the agent's thread; {@code null}: none waiting. */
     private volatile ProxySwap pendingSwap;
 
@@ -244,6 +270,14 @@ final class AuthAgent implements Agent, Proxy.Replies {
      * Each new proxy must be opened ({@link #open(Proxy)}) before.
      */
     void replaceProxies(Proxy defaults, Proxy[] byIndex) {
+        if (defaults != null) {
+            applyDrained(defaults);
+        }
+        for (Proxy p : byIndex) {
+            if (p != null) {
+                applyDrained(p); // a drained home server stays drained in a reload's new proxy
+            }
+        }
         pendingSwap = new ProxySwap(defaults, byIndex.clone());
     }
 
@@ -491,10 +525,14 @@ final class AuthAgent implements Agent, Proxy.Replies {
         }
 
         Proxy realms = proxy(virtualServer); // its own realms, default's, or none (ADR 0074, V2b)
+        boolean unknownRealm = false;
         if (realms != null) {
             int at = packet.findAttribute(USER_NAME); // a proxied realm goes to its home servers (ADR 0037)
             ProxyConfig.Realm realm =
                     at < 0 ? null : realms.config().realmOf(received, packet.valueOffset(at), packet.valueLength(at));
+            unknownRealm = realm == null
+                    && at >= 0
+                    && realms.config().refuses(received, packet.valueOffset(at), packet.valueLength(at));
             if (realm != null) {
                 int taken = realms.offer(packet, realm, nas, from, route, key, now);
                 if (taken == Proxy.TAKEN) {
@@ -516,6 +554,7 @@ final class AuthAgent implements Agent, Proxy.Replies {
         slots.source[slot] = from;
         slots.route[slot] = route;
         slots.virtualServer[slot] = virtualServer; // the worker's stores, keys and log (ADR 0074)
+        slots.unknownRealm[slot] = unknownRealm;
         slots.nas[slot] = nas;
         slots.cacheKey[slot] = key;
         if (!slots.work.offer(slots.ids[slot])) {

@@ -16,6 +16,9 @@ final class HomeState {
     final EnumCounters<Proxy.Counter> counts = new EnumCounters<>(Proxy.Counter.class);
     int nextId;
     volatile boolean alive = true;
+    /** Taken out of its pools for maintenance (ADR 0079): no new request; its status checks go on. */
+    volatile boolean drained;
+
     long waitingSince; // first request sent since the last answer; 0 while answered
     long nextStatus;
     int statusId = -1;

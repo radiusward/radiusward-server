@@ -62,7 +62,13 @@ final class ProxyReport {
                 .field("retries", c.retries())
                 .field("deadAfterMillis", c.deadAfter().toMillis())
                 .field("statusIntervalMillis", c.statusInterval().toMillis())
-                .field("inner", c.inner());
+                .field("inner", c.inner())
+                .field("unknownRealms", c.refuseUnknownRealms() ? "reject" : "local");
+        json.array("localRealms");
+        for (byte[] local : c.localRealms()) {
+            json.value(new String(local, java.nio.charset.StandardCharsets.UTF_8));
+        }
+        json.end();
         json.array("realms");
         for (ProxyConfig.Realm r : c.realms()) {
             json.object()
@@ -102,7 +108,8 @@ final class ProxyReport {
                     .field("transport", home.transport().name().toLowerCase(java.util.Locale.ROOT))
                     .field("discovered", name.startsWith("discovered:"))
                     .field("coa", home.coa())
-                    .field("alive", h.alive);
+                    .field("alive", h.alive)
+                    .field("drained", h.drained);
             long rtt = h.roundTripNanos;
             if (rtt > 0) {
                 json.field("roundTripMillis", Math.max(1, rtt / 1_000_000));

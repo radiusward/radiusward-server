@@ -109,6 +109,21 @@ interface ConfigStore extends ConfigSource {
      */
     default void devices(int serverId, List<NasDevices.Row> changed) throws SQLException {}
 
+    /** The home servers drained for maintenance (ADR 0079), by name. */
+    default java.util.Set<String> drainedHomes() throws SQLException {
+        return java.util.Set.of();
+    }
+
+    /** Home server {@code home} drained by {@code by}; whether it was not already. */
+    default boolean drain(String home, String by) throws SQLException {
+        throw new SQLException("this store keeps no drained home servers");
+    }
+
+    /** Home server {@code home} back in its pools; whether it was drained. */
+    default boolean resume(String home) throws SQLException {
+        throw new SQLException("this store keeps no drained home servers");
+    }
+
     /** The registered and blocked devices of every entry (ADR 0077, D2), by entry and MAC. */
     default List<NasDevices.Registration> registrations() throws SQLException {
         return List.of();

@@ -577,4 +577,62 @@ class ProxyReloadIT {
                 "every replaced proxy closed",
                 () -> radius.authAgent().retiring() == 0);
     }
+
+    @Test
+    void anUnknownRealmIsRejectedWithoutAskingTheStoresAndALocalOneIsNot() throws Exception { // ADR 0079
+        Path users = Files.writeString(dir.resolve("users-realms"), """
+                bob@typo.com          Cleartext-Password := "pw"
+                alice@example.org     Cleartext-Password := "pw"
+                carol                 Cleartext-Password := "pw"
+                """);
+        start(Map.of("auth.store.local.path", users.toString()));
+        int port = radius.authPort();
+        assertThat(login(port, "bob@typo.com"))
+                .as("by default a realm no entry names is decided here: the store knows bob")
+                .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+
+        reload(with("proxy.unknown.realms", "reject", "proxy.local.realms", "example.org"));
+        Await.until(
+                Duration.ofSeconds(5),
+                "the new proxy taken",
+                () -> radius.authAgent().proxy().config().refuseUnknownRealms());
+        assertThat(ProxyReport.json(radius.authAgent().proxy(), java.util.List.of("default")))
+                .as("the report says so, for the console")
+                .contains("\"unknownRealms\":\"reject\",\"localRealms\":[\"example.org\"]");
+        assertThat(login(port, "bob@typo.com"))
+                .as("refused before any store is asked: the store would have said yes")
+                .isEqualTo(RadiusCode.ACCESS_REJECT);
+        assertThat(login(port, "alice@example.org")).as("a local realm").isEqualTo(RadiusCode.ACCESS_ACCEPT);
+        assertThat(login(port, "carol")).as("no realm").isEqualTo(RadiusCode.ACCESS_ACCEPT);
+        assertThat(login(port, "alice@partner.example"))
+                .as("a proxied realm still goes to its home servers")
+                .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+        assertThat(a.requests).hasSize(1);
+
+        reload(with("proxy.unknown.realms", "local"));
+        assertThat(login(port, "bob@typo.com")).as("allowed again by a reload").isEqualTo(RadiusCode.ACCESS_ACCEPT);
+    }
+
+    @Test
+    void aDrainedHomeServerStaysDrainedInTheProxyAReloadBuilds() throws Exception { // ADR 0079 with ADR 0078
+        start(Map.of("pool.partner.servers", "a, b"));
+        int port = radius.authPort();
+        assertThat(login(port, "alice@partner.example")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+        assertThat(a.requests).hasSize(1);
+        radius.drained(java.util.Set.of("a"));
+        assertThat(login(port, "alice@partner.example")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+        assertThat(b.requests).as("a drained").hasSize(1);
+        Proxy before = radius.authAgent().proxy();
+        reload(with("proxy.retries", "2")); // default's proxy replaced
+        Await.until(
+                Duration.ofSeconds(5),
+                "the new proxy taken",
+                () -> radius.authAgent().proxy() != before);
+        assertThat(login(port, "alice@partner.example")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+        assertThat(a.requests).as("still drained in the new proxy").hasSize(1);
+        assertThat(b.requests).hasSize(2);
+        radius.drained(java.util.Set.of());
+        assertThat(login(port, "alice@partner.example")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+        assertThat(a.requests).as("resumed").hasSize(2);
+    }
 }

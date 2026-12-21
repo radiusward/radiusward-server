@@ -110,6 +110,8 @@ public final class ServerMain {
                 rows.reloadCheck(radiusServer::checkReload); // a write a reload would refuse is refused (V6c)
                 rows.tls(radiusServer::tlsInUse); // what each TLS context loaded (ADR 0076, C3)
                 rows.proxy(radiusServer::proxyReports); // what each proxy does (S13)
+                rows.drained(radiusServer::drained); // home servers drained for maintenance (ADR 0079)
+                rows.refreshDrained(); // at once: a restart keeps them drained, not only from the first poll
                 if (radiusServer.virtualServerStats() != null) { // ADR 0075: every server's counts, kept over restarts
                     rows.activity(
                             radiusServer.virtualServerStats().nas(),

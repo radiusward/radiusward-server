@@ -116,16 +116,31 @@ final class HomeServers {
         return discovered.index;
     }
 
-    /** Failover: the first one alive. Load-balance: by device (Calling-Station-Id, else User-Name) among those alive. */
+    /**
+     * Failover: the first one alive. Load-balance: by device (Calling-Station-Id, else User-Name) among those alive. A
+     * drained one (ADR 0079) is never chosen; when every one is drained there is none: {@code null}, and the NAS asks
+     * again.
+     */
     HomeState choose(String poolName, int[] pool, RadiusPacket request) {
         int alive = 0;
+        int first = -1;
         for (int i : pool) {
-            if (all.get(i).alive) {
+            HomeState h = all.get(i);
+            if (h.drained) {
+                continue;
+            }
+            if (first < 0) {
+                first = i;
+            }
+            if (h.alive) {
                 alive++;
             }
         }
+        if (first < 0) {
+            return null; // every one drained
+        }
         if (alive == 0) {
-            return all.get(pool[0]); // all dead: try the first; a request is as good a probe as a Status-Server
+            return all.get(first); // all dead: try the first; a request is as good a probe as a Status-Server
         }
         int pick = 0;
         if (poolName != null && Boolean.TRUE.equals(loadBalanced.get(poolName)) && alive > 1) {
@@ -142,11 +157,12 @@ final class HomeServers {
             pick = Math.floorMod(h, alive);
         }
         for (int i : pool) {
-            if (all.get(i).alive && pick-- == 0) {
-                return all.get(i);
+            HomeState h = all.get(i);
+            if (h.alive && !h.drained && pick-- == 0) {
+                return h;
             }
         }
-        return all.get(pool[0]);
+        return all.get(first);
     }
 
     /** {@code h} answered: it is alive (again). */

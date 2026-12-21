@@ -49,6 +49,69 @@ class IpPoolsIT {
         return postgres.connect();
     }
 
+    /**
+     * A range made smaller (ADR 0079): the addresses taken out are never handed out again, by any RADIUS server; one in use
+     * stays with its session (the NAS has it), and a larger range applies at once.
+     */
+    @Test
+    void aSmallerRangeNeverHandsOutTheAddressesTakenOut() throws Exception {
+        postgres = Postgres.start();
+        try (Connection c = connect();
+                Statement s = c.createStatement()) {
+            s.execute("CREATE TABLE accounting_session (calling_station_id text, framed_ip inet,"
+                    + " stopped_at timestamptz)");
+        }
+        Map<String, String> wide = new java.util.HashMap<>(Map.of(
+                "auth.pools",
+                "vpn",
+                "auth.pool.vpn.range",
+                "10.0.0.1-10.0.0.4",
+                "auth.pool.vpn.lease",
+                "1s",
+                "auth.pool.sql.url",
+                postgres.url(),
+                "auth.pool.sql.user",
+                postgres.user(),
+                "auth.pool.sql.password",
+                postgres.password()));
+        IpPools before = IpPools.from(Config.of(wide));
+        IpPools.Pool vpn = before.pool("vpn");
+        String inUse = before.allocate(vpn, "alice", "aa-aa");
+        try (Connection c = connect();
+                Statement s = c.createStatement()) {
+            s.execute("INSERT INTO accounting_session VALUES ('aa-aa', '" + inUse + "', NULL)"); // alice online
+        }
+
+        Map<String, String> narrow = new java.util.HashMap<>(wide);
+        narrow.put("auth.pool.vpn.range", "10.0.0.3-10.0.0.4");
+        IpPools after = IpPools.from(Config.of(narrow)); // a reload with the smaller range
+        IpPools.Pool smaller = after.pool("vpn");
+        Set<String> given = new HashSet<>();
+        for (int i = 0; i < 6; i++) {
+            String a =
+                    Await.value(Duration.ofSeconds(10), "a lease ran out", () -> allocated(after, smaller, "u", null));
+            given.add(a);
+        }
+        assertThat(given).as("only what the range holds now").isSubsetOf(Set.of("10.0.0.3", "10.0.0.4"));
+        try (Connection c = connect();
+                Statement s = c.createStatement();
+                var rs = s.executeQuery("SELECT abbrev(address) FROM ip_pool WHERE pool = 'vpn' ORDER BY address")) {
+            List<String> rows = new java.util.ArrayList<>();
+            while (rs.next()) {
+                rows.add(rs.getString(1));
+            }
+            assertThat(rows).containsExactly("10.0.0.3", "10.0.0.4");
+        }
+
+        IpPools.from(Config.of(wide)); // back to the larger range
+        try (Connection c = connect();
+                Statement s = c.createStatement();
+                var rs = s.executeQuery("SELECT count(*) FROM ip_pool WHERE pool = 'vpn'")) {
+            rs.next();
+            assertThat(rs.getInt(1)).as("a larger range at once").isEqualTo(4);
+        }
+    }
+
     @Test
     void allocateKeepReleaseAndExhaust() throws Exception {
         postgres = Postgres.start();

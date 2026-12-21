@@ -225,11 +225,12 @@ class ProxyIT {
                 .contains("{\"name\":\"partner.example\",\"discover\":false,\"strip\":false,\"pool\":\"partner\"")
                 .contains("{\"name\":\"partner\",\"type\":\"failover\",\"servers\":[\"a\",\"b\"]}")
                 .containsPattern("\\{\"name\":\"a\",\"host\":\"127.0.0.1\",\"port\":\\d+,\"transport\":\"udp\","
-                        + "\"discovered\":false,\"coa\":false,\"alive\":true,\"roundTripMillis\":\\d+,"
+                        + "\"discovered\":false,\"coa\":false,\"alive\":true,\"drained\":false,\"roundTripMillis\":\\d+,"
                         + "\"lastAnswer\":\"20[^\"]+\",\"counts\":\\{[^}]*\"accepted\":2,")
                 .as("b took no request, but answered the Status-Server probes: its round trip from them")
-                .containsPattern("\\{\"name\":\"b\",[^{]*\"alive\":true,\"roundTripMillis\":\\d+,[^{]*\"counts\":"
-                        + "\\{\"requests\":0,");
+                .containsPattern(
+                        "\\{\"name\":\"b\",[^{]*\"alive\":true,\"drained\":false,\"roundTripMillis\":\\d+,[^{]*\"counts\":"
+                                + "\\{\"requests\":0,");
     }
 
     private static void assertForTheNasWithoutState(byte[] reply, byte[] request) {

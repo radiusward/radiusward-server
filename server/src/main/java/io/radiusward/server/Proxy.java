@@ -219,7 +219,7 @@ final class Proxy implements ProxyRetirement.Retirable {
             return DROPPED; // a realm being looked up, or publishing no server: the NAS asks again
         }
         HomeState h = homes.choose(realm.discover() ? null : realm.pool(), pool, request);
-        if (freeCount == 0) {
+        if (h == null || freeCount == 0) { // every home server of the pool drained, or no room
             return DROPPED;
         }
         int slot = free[--freeCount];

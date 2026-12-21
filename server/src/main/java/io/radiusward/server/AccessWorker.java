@@ -81,7 +81,13 @@ final class AccessWorker extends SlotWorker {
             trace.virtualServer = who.name();
         }
         context.trace(trace);
-        int code = handler.handle(context);
+        int code;
+        if (slots.unknownRealm[slot]) { // ADR 0079: a realm this server neither proxies nor decides: no store is asked
+            context.reason(UNKNOWN_REALM);
+            code = AccessHandler.REJECT;
+        } else {
+            code = handler.handle(context);
+        }
         if (trace != null) {
             t.finish(trace, context.request(), nas, code, context.replyBuffer(), context.replyAttributesLength());
         }
@@ -130,6 +136,9 @@ final class AccessWorker extends SlotWorker {
                 0,
                 nas.secret());
     }
+
+    /** The reason of a reject for a realm no entry names (ADR 0079): one string, nothing allocated per request. */
+    static final String UNKNOWN_REALM = "realm not known here: ";
 
     private volatile Tracer tracer;
     private volatile AuthLog authLog;

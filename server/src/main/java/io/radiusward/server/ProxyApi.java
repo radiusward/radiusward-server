@@ -45,11 +45,19 @@ final class ProxyApi implements HttpHandler {
             HttpJson.error(exchange, 401, "missing or wrong bearer token");
             return;
         }
-        if (!exchange.getRequestMethod().equals("GET")) {
-            HttpJson.error(exchange, 405, "read-only: realms and pools come from the configuration");
+        String path = exchange.getRequestURI().getPath();
+        if (exchange.getRequestMethod().equals("POST")) {
+            try {
+                writes(exchange, scope, path);
+            } catch (ConfigWrites.Refused e) {
+                JsonApi.refused(exchange, e);
+            }
             return;
         }
-        String path = exchange.getRequestURI().getPath();
+        if (!exchange.getRequestMethod().equals("GET")) {
+            HttpJson.error(exchange, 405, "realms and pools come from the configuration");
+            return;
+        }
         try {
             if (path.equals("/proxy") || path.equals("/proxy/")) {
                 proxy(exchange, scope);
@@ -201,6 +209,109 @@ final class ProxyApi implements HttpHandler {
         json.end();
         exchange.getResponseHeaders().set("Cache-Control", "no-store");
         HttpJson.respond(exchange, 200, json.finish());
+    }
+
+    private static final java.util.regex.Pattern DRAIN =
+            java.util.regex.Pattern.compile("/proxy/homes/([^/]+)/(drain|resume)");
+
+    /**
+     * {@code POST /proxy/homes/{name}/drain} and {@code /resume} (ADR 0079): a home server out of its pools for maintenance,
+     * or back; kept in the configuration database, applied here at once and on the others at their next poll.
+     */
+    private void drain(HttpExchange exchange, String home, boolean drain) throws IOException, ConfigWrites.Refused {
+        ConfigDatabase db = server.configDatabase();
+        if (db == null || db.store() == null) {
+            HttpJson.error(exchange, 409, "no configuration database (config.sql.url): nowhere to keep it");
+            return;
+        }
+        if (!server.homeServers().contains(home)) {
+            HttpJson.error(exchange, 404, "no such home server");
+            return;
+        }
+        boolean changed;
+        try {
+            changed = drain
+                    ? db.store().drain(home, "config.api.token")
+                    : db.store().resume(home);
+        } catch (SQLException e) {
+            throw new ConfigWrites.Refused(503, "the configuration database cannot be written: " + e.getMessage());
+        }
+        db.refreshDrained();
+        if (changed) {
+            LOG.info("home server {} {} by config.api.token", home, drain ? "drained" : "resumed");
+        }
+        HttpJson.respond(
+                exchange,
+                200,
+                new JsonWriter().field("home", home).field("drained", drain).finish());
+    }
+
+    private static final java.util.regex.Pattern RELEASE =
+            java.util.regex.Pattern.compile("/pools/([^/]+)/leases/([^/]+)/release");
+
+    private static final org.apache.logging.log4j.Logger LOG =
+            org.apache.logging.log4j.LogManager.getLogger(ProxyApi.class);
+
+    /** The operations (ADR 0079): {@code POST /pools/{name}/leases/{address}/release}. */
+    private void writes(HttpExchange exchange, ApiTokens.Scope scope, String path)
+            throws IOException, ConfigWrites.Refused {
+        if (!scope.unrestricted()) {
+            HttpJson.error(exchange, 403, "a virtual server's own token reads only");
+            return;
+        }
+        java.util.regex.Matcher drain = DRAIN.matcher(path);
+        if (drain.matches()) {
+            drain(exchange, drain.group(1), drain.group(2).equals("drain"));
+            return;
+        }
+        java.util.regex.Matcher release = RELEASE.matcher(path);
+        if (release.matches()) {
+            release(exchange, scope, release.group(1), release.group(2));
+            return;
+        }
+        HttpJson.error(exchange, 404, "not found");
+    }
+
+    /** Frees a held lease at once; one with an open session is refused: Disconnect ends it, its Stop frees it. */
+    private void release(HttpExchange exchange, ApiTokens.Scope scope, String name, String address)
+            throws IOException, ConfigWrites.Refused {
+        String vs = query(exchange, "virtual-server");
+        PoolUse use = poolUses(scope).stream()
+                .filter(u -> u.name().equals(name)
+                        && (vs == null || u.virtualServers().contains(vs)))
+                .findFirst()
+                .orElse(null);
+        if (use == null) {
+            HttpJson.error(exchange, 404, "no such pool");
+            return;
+        }
+        IpPools.Released r;
+        try {
+            r = IpPools.release(use.config(), name, address);
+        } catch (SQLException e) {
+            throw new ConfigWrites.Refused(503, "the pools' database cannot be written: " + e.getMessage());
+        }
+        switch (r) {
+            case RELEASED -> {
+                LOG.info("IP pool {}: held lease of {} released by config.api.token", name, address);
+                HttpJson.respond(
+                        exchange,
+                        200,
+                        new JsonWriter()
+                                .field("pool", name)
+                                .field("address", address)
+                                .field("released", true)
+                                .finish());
+            }
+            case IN_USE ->
+                HttpJson.error(
+                        exchange,
+                        409,
+                        address + " is in use by an open session: Disconnect ends"
+                                + " the session, and its Stop frees the address");
+            case NOT_HELD -> HttpJson.error(exchange, 409, address + " is not held: it is free already");
+            case NO_SUCH_ADDRESS -> HttpJson.error(exchange, 404, "pool " + name + " has no address " + address);
+        }
     }
 
     /** {@code GET /pools/{name}/leases?q=&virtual-server=}: its entries in use, at most 100, matching {@code q}. */

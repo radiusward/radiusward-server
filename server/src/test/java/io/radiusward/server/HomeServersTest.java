@@ -87,6 +87,37 @@ class HomeServersTest {
     }
 
     @Test
+    void aDrainedHomeServerIsNeverChosenAndWhenAllAreThereIsNone() { // ADR 0079
+        HomeServers failover = homes("failover");
+        int[] pool = failover.pool("p");
+        HomeState a = failover.get(pool[0]);
+        HomeState b = failover.get(pool[1]);
+        a.drained = true;
+        assertThat(failover.choose("p", pool, request(null)))
+                .as("drained, though alive")
+                .isSameAs(b);
+        b.alive = false;
+        assertThat(failover.choose("p", pool, request(null)))
+                .as("the others dead: the first one not drained, as a probe")
+                .isSameAs(b);
+        b.drained = true;
+        assertThat(failover.choose("p", pool, request(null)))
+                .as("every one drained: none")
+                .isNull();
+        a.drained = false;
+        assertThat(failover.choose("p", pool, request(null))).as("resumed").isSameAs(a);
+
+        HomeServers balanced = homes("load-balance");
+        int[] lb = balanced.pool("p");
+        balanced.get(lb[1]).drained = true;
+        for (int i = 0; i < 10; i++) {
+            assertThat(balanced.choose("p", lb, request("aa-bb-" + i)))
+                    .as("every device on the one not drained")
+                    .isSameAs(balanced.get(lb[0]));
+        }
+    }
+
+    @Test
     void unansweredHomeServersDieAndAllAreProbed() {
         HomeServers homes = homes("failover");
         HomeState a = homes.get(homes.pool("p")[0]);

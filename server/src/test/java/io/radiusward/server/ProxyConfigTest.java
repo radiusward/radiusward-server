@@ -66,6 +66,49 @@ class ProxyConfigTest {
                 .isNull();
     }
 
+    static boolean refuses(ProxyConfig c, String user) {
+        byte[] b = user.getBytes(StandardCharsets.UTF_8);
+        return c.refuses(new UnsafeBuffer(b), 0, b.length);
+    }
+
+    @Test
+    void unknownRealmsAreRefusedOnlyWhenAskedAndTheLocalOnesNever() { // ADR 0079
+        Map<String, String> local = base();
+        local.remove("realm.rest.name");
+        local.remove("realm.rest.pool");
+        ProxyConfig allowed = ProxyConfig.from(Config.of(local));
+        assertThat(refuses(allowed, "bob@typo.com"))
+                .as("by default: decided here")
+                .isFalse();
+
+        local.put("proxy.unknown.realms", "reject");
+        local.put("proxy.local.realms", "Example.org, corp.example");
+        ProxyConfig c = ProxyConfig.from(Config.of(local));
+        assertThat(refuses(c, "bob@typo.com")).isTrue();
+        assertThat(refuses(c, "TYPO\\bob")).as("REALM\\user too").isTrue();
+        assertThat(refuses(c, "alice@EXAMPLE.ORG"))
+                .as("a local realm, case-folded")
+                .isFalse();
+        assertThat(refuses(c, "CORP.EXAMPLE\\alice")).isFalse();
+        assertThat(refuses(c, "alice")).as("no realm").isFalse();
+        assertThat(refuses(c, "alice@")).as("an empty realm").isFalse();
+        assertThat(refuses(c, "a@b@typo.com")).as("the realm after the last @").isTrue();
+        assertThat(refuses(c, "a@example.org.evil"))
+                .as("a local realm only when it is the whole realm")
+                .isTrue();
+
+        Map<String, String> withAny = base();
+        withAny.put("proxy.unknown.realms", "reject");
+        assertThatThrownBy(() -> ProxyConfig.from(Config.of(withAny)))
+                .hasMessageContaining("proxy.unknown.realms: reject, but realm *");
+        local.put("proxy.unknown.realms", "drop");
+        assertThatThrownBy(() -> ProxyConfig.from(Config.of(local))).hasMessageContaining("proxy.unknown.realms");
+        local.put("proxy.unknown.realms", "reject");
+        local.put("proxy.local.realms", "user@example.org");
+        assertThatThrownBy(() -> ProxyConfig.from(Config.of(local)))
+                .hasMessageContaining("proxy.local.realms: user@example.org is no realm name");
+    }
+
     @Test
     void mistakes() {
         for (String[] wrong : new String[][] {
