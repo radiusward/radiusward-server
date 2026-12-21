@@ -303,6 +303,22 @@ final class UdpAgent implements Agent {
                 return;
             }
         }
+        if (virtualServerStats != null && nas.identifiesByMac()) { // verified: its device is listed (ADR 0077)
+            NasDevices devices = virtualServerStats.nas().devices();
+            long mac = DeviceIdentity.mac(packet);
+            devices.request(
+                    nas,
+                    mac,
+                    from == null ? null : from.getAddress(),
+                    true,
+                    verifier.usedPrevious(),
+                    System.currentTimeMillis());
+            if (devices.refuses(nas, mac, registry.refusesUnknownDevices(nas))) { // blocked, or not registered
+                devices.refused(nas, mac);
+                stats.increment(Counter.DEVICE_REFUSED);
+                return; // as an unknown address: no answer (RFC 2865)
+            }
+        }
         boolean respondWithMa = (verdict & RequestVerifier.RESPOND_WITH_MESSAGE_AUTHENTICATOR) != 0;
         long cacheKey = ResponseCache.requestKey(from, route, packet, received);
         if (answeredFromCache(cacheKey, from, route, secret, respondWithMa)) {

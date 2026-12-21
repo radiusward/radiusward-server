@@ -233,6 +233,7 @@ final class ConfigDatabase implements AutoCloseable {
                 () -> {
                     try {
                         check(reload);
+                        refreshDevices();
                         if (ports != null && source instanceof ConfigStore store) {
                             writePorts(store, serverId, ports.get());
                             writeActivity(store, serverId);
@@ -695,11 +696,15 @@ final class ConfigDatabase implements AutoCloseable {
         try {
             if (!activityRestored) {
                 activity.restore(store.activity(serverId), store.unknownSenders(serverId));
+                activity.devices().restore(store.deviceRows(serverId, null));
                 activityRestored = true;
             }
             List<NasActivityRows.Activity> changed = activity.changed(serverId);
             store.activity(serverId, changed, activity.unknownRows(serverId, virtualServerNames));
             activity.written(changed);
+            List<NasDevices.Row> devices = activity.devices().changed(serverId); // ADR 0077
+            store.devices(serverId, devices);
+            activity.devices().written(devices);
             activityWrittenNanos = System.nanoTime();
             activityError = null;
         } catch (SQLException e) {
@@ -713,6 +718,42 @@ final class ConfigDatabase implements AutoCloseable {
     /** Every server's NAS activity rows, for the API; empty without a store. */
     List<NasActivityRows.Activity> activityRows() throws SQLException {
         return source instanceof ConfigStore store ? store.activity(-1) : List.of();
+    }
+
+    private String devicesError;
+
+    /**
+     * The registered and blocked devices read again and given to the running server (ADR 0077, D2): at every poll,
+     * and after a write through the API so it applies on this server at once. A database that cannot be read keeps
+     * the last ones.
+     */
+    void refreshDevices() {
+        if (activity == null || !(source instanceof ConfigStore store)) {
+            return;
+        }
+        try {
+            if (activity.devices().registrations(store.registrations())) {
+                LOG.info(
+                        "configuration database: {} devices registered or blocked",
+                        activity.devices().registrations().size());
+            }
+            devicesError = null;
+        } catch (SQLException e) {
+            if (!Objects.equals(devicesError, e.getMessage())) {
+                LOG.warn("configuration database: devices not read, the last ones kept: {}", e.getMessage());
+            }
+            devicesError = e.getMessage();
+        }
+    }
+
+    /** The store, for the devices' writes through the API; {@code null} without one. */
+    ConfigStore store() {
+        return source instanceof ConfigStore store ? store : null;
+    }
+
+    /** Every server's devices behind entry {@code nas} (ADR 0077), for the API; empty without a store. */
+    List<NasDevices.Row> deviceRows(String nas) throws SQLException {
+        return source instanceof ConfigStore store ? store.deviceRows(-1, nas) : List.of();
     }
 
     /** Every server's unknown senders of the last day, for the API; empty without a store. */

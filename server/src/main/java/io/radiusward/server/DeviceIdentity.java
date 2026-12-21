@@ -102,6 +102,39 @@ final class DeviceIdentity {
         return 12;
     }
 
+    /** Called-Station-Id (30). */
+    static final int CALLED_STATION_ID = 30;
+
+    /**
+     * The MAC in a request's Called-Station-Id as a number (ADR 0077): the same 12 hex digits {@link #mac} accepts,
+     * {@code :SSID} dropped; -1 when the request has none, or its value is not a MAC. Allocation-free.
+     */
+    static long mac(io.radiusward.radius.codec.RadiusPacket packet) {
+        int at = packet.findAttribute(CALLED_STATION_ID);
+        return at < 0 ? -1 : macValue(packet.buffer(), packet.valueOffset(at), packet.valueLength(at));
+    }
+
+    /** {@link #mac(DirectBuffer, int, int, MutableDirectBuffer)} as a number: -1 if the value is not a MAC. */
+    static long macValue(DirectBuffer in, int offset, int length) {
+        long value = 0;
+        int digits = 0;
+        int i = 0;
+        for (; i < length && digits < 12; i++) {
+            byte b = in.getByte(offset + i);
+            int v = hex(b);
+            if (v >= 0) {
+                value = value << 4 | v;
+                digits++;
+            } else if (b != '-' && b != ':' && b != '.') {
+                return -1;
+            }
+        }
+        if (digits < 12 || (i < length && in.getByte(offset + i) != ':')) {
+            return -1;
+        }
+        return value;
+    }
+
     private static int hex(byte b) {
         if (b >= '0' && b <= '9') {
             return b - '0';

@@ -17,6 +17,8 @@ public final class AuthStats {
         /** the NAS entry requires Message-Authenticator (default), or the request carries EAP, and it was absent */
         MESSAGE_AUTHENTICATOR_MISSING,
         MESSAGE_AUTHENTICATOR_FAILED,
+        /** a verified request of a device that is blocked, or not registered where unknown devices are refused */
+        DEVICE_REFUSED,
         /** a retransmission answered with the cached reply */
         CACHE_HITS,
         /** a retransmission of a request still being decided: dropped */

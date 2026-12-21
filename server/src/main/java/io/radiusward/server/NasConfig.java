@@ -104,6 +104,25 @@ final class NasConfig {
     }
 
     /**
+     * The entries that refuse every device they have not registered ({@code nas.<name>.devices.unknown = refuse},
+     * ADR 0077): only entries that tell devices apart by the MAC in Called-Station-Id.
+     */
+    static java.util.Set<String> refusingUnknown(Config config, List<NasClient> clients) {
+        java.util.Set<String> out = new java.util.TreeSet<>();
+        for (NasClient c : clients) {
+            String key = "nas." + c.name() + ".devices.unknown";
+            if (config.choice(key, "allow", "allow", "refuse").equals("refuse")) {
+                if (!c.identifiesByMac()) {
+                    throw new ConfigException(key + ": refuse needs nas." + c.name() + ".identity to include"
+                            + " called-station-id, which tells its devices apart");
+                }
+                out.add(c.name());
+            }
+        }
+        return java.util.Set.copyOf(out);
+    }
+
+    /**
      * The virtual server of every entry by name ({@code nas.<name>.virtual-server}, {@code default} when absent): its
      * index in {@code names} ({@link VirtualServers#names}). An entry of another virtual server is reached over UDP on
      * that virtual server's ports only, so it needs an address and none of the other transports (ADR 0074, V1).

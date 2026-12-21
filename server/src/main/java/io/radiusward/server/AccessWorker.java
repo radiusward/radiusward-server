@@ -104,6 +104,9 @@ final class AccessWorker extends SlotWorker {
         if (perVirtualServer != null) {
             perVirtualServer.decided(virtualServer, code);
             perVirtualServer.nas().decided(nas, code); // per NAS entry, as the console shows
+            if (nas.identifiesByMac()) { // and per device behind it (ADR 0077)
+                perVirtualServer.nas().devices().decided(nas, DeviceIdentity.mac(context.request()), code);
+            }
         }
         switch (code) {
             case AccessHandler.ACCEPT -> stats.increment(AuthStats.Counter.ACCEPTED);

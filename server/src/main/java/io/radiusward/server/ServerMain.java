@@ -102,6 +102,9 @@ public final class ServerMain {
             java.util.function.Supplier<String> reload = rows == null
                     ? () -> radiusServer.reload(withoutDatabase(Config.load(files, System.getenv()))) // ADR 0054
                     : () -> rows.reloadFile(Config.load(files, System.getenv()), radiusServer::reload);
+            if (radiusServer.virtualServerStats() != null) { // ADR 0077: devices listed per entry, at most this many
+                radiusServer.virtualServerStats().nas().devices().max(NasDevices.maxOf(config));
+            }
             if (rows != null) {
                 radiusServer.configDatabase(rows);
                 rows.reloadCheck(radiusServer::checkReload); // a write a reload would refuse is refused (V6c)

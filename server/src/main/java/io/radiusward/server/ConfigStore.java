@@ -104,6 +104,32 @@ interface ConfigStore extends ConfigSource {
     }
 
     /**
+     * Server {@code serverId}'s devices behind NAS entries (ADR 0077): {@code changed} rows upserted, devices not seen
+     * for 30 days removed. A store without the table writes nothing.
+     */
+    default void devices(int serverId, List<NasDevices.Row> changed) throws SQLException {}
+
+    /** The registered and blocked devices of every entry (ADR 0077, D2), by entry and MAC. */
+    default List<NasDevices.Registration> registrations() throws SQLException {
+        return List.of();
+    }
+
+    /** {@code rows} registered or blocked, each replacing what its entry and MAC had: in one transaction. */
+    default void register(List<NasDevices.Registration> rows) throws SQLException {
+        throw new SQLException("this store keeps no devices");
+    }
+
+    /** Device {@code mac} of entry {@code nas} no longer registered nor blocked; whether it was. */
+    default boolean unregister(String nas, String mac) throws SQLException {
+        throw new SQLException("this store keeps no devices");
+    }
+
+    /** Every server's device rows; server {@code serverId}'s only when {@code serverId >= 0}; one entry's when named. */
+    default List<NasDevices.Row> deviceRows(int serverId, String nas) throws SQLException {
+        return List.of();
+    }
+
+    /**
      * A certificate of the configuration database (ADR 0076): its PEM (a server certificate's chain, or a CA's
      * certificates) and, for a server certificate, its key sealed to {@code certificate/<name>}.
      */

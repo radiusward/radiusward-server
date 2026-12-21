@@ -731,6 +731,126 @@ final class ConfigJdbc implements ConfigStore {
     }
 
     @Override
+    public synchronized void devices(int serverId, List<NasDevices.Row> changed) throws SQLException {
+        transaction(c -> {
+            try (PreparedStatement st = c.prepareStatement("INSERT INTO nas_device_activity (server_id, nas, mac,"
+                    + " first_seen, last_seen, last_from, access, accounting, accepted, rejected, refused, secret)"
+                    + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (server_id, nas, mac) DO UPDATE SET"
+                    + " first_seen = EXCLUDED.first_seen, last_seen = EXCLUDED.last_seen,"
+                    + " last_from = EXCLUDED.last_from, access = EXCLUDED.access, accounting = EXCLUDED.accounting,"
+                    + " accepted = EXCLUDED.accepted, rejected = EXCLUDED.rejected, refused = EXCLUDED.refused,"
+                    + " secret = EXCLUDED.secret")) {
+                for (NasDevices.Row r : changed) {
+                    st.setInt(1, serverId);
+                    st.setString(2, r.nas());
+                    st.setString(3, r.mac());
+                    st.setTimestamp(4, java.sql.Timestamp.from(r.firstSeen()));
+                    st.setTimestamp(5, java.sql.Timestamp.from(r.lastSeen()));
+                    st.setString(6, r.lastFrom());
+                    st.setLong(7, r.access());
+                    st.setLong(8, r.accounting());
+                    st.setLong(9, r.accepted());
+                    st.setLong(10, r.rejected());
+                    st.setLong(11, r.refused());
+                    st.setString(12, r.secret());
+                    st.addBatch();
+                }
+                st.executeBatch();
+            }
+            try (PreparedStatement d = c.prepareStatement(
+                    "DELETE FROM nas_device_activity WHERE last_seen < now() - interval '30 days'")) {
+                d.executeUpdate();
+            }
+            return null;
+        });
+    }
+
+    @Override
+    public synchronized List<NasDevices.Registration> registrations() throws SQLException {
+        try (PreparedStatement st = connection()
+                .prepareStatement("SELECT nas, mac, name, state, changed_at, changed_by FROM nas_device"
+                        + " ORDER BY nas, mac")) {
+            try (ResultSet rs = st.executeQuery()) {
+                List<NasDevices.Registration> out = new ArrayList<>();
+                while (rs.next()) {
+                    out.add(new NasDevices.Registration(
+                            rs.getString(1),
+                            rs.getString(2),
+                            rs.getString(3),
+                            rs.getString(4),
+                            rs.getTimestamp(5).toInstant(),
+                            rs.getString(6)));
+                }
+                return out;
+            }
+        }
+    }
+
+    @Override
+    public synchronized void register(List<NasDevices.Registration> rows) throws SQLException {
+        transaction(c -> {
+            try (PreparedStatement st = c.prepareStatement("INSERT INTO nas_device (nas, mac, name, state, changed_at,"
+                    + " changed_by) VALUES (?, ?, ?, ?, now(), ?) ON CONFLICT (nas, mac) DO UPDATE SET"
+                    + " name = EXCLUDED.name, state = EXCLUDED.state, changed_at = now(),"
+                    + " changed_by = EXCLUDED.changed_by")) {
+                for (NasDevices.Registration r : rows) {
+                    st.setString(1, r.nas());
+                    st.setString(2, r.mac());
+                    st.setString(3, r.name());
+                    st.setString(4, r.state());
+                    st.setString(5, r.changedBy());
+                    st.addBatch();
+                }
+                st.executeBatch();
+            }
+            return null;
+        });
+    }
+
+    @Override
+    public synchronized boolean unregister(String nas, String mac) throws SQLException {
+        return transaction(c -> {
+            try (PreparedStatement st = c.prepareStatement("DELETE FROM nas_device WHERE nas = ? AND mac = ?")) {
+                st.setString(1, nas);
+                st.setString(2, mac);
+                return st.executeUpdate() > 0;
+            }
+        });
+    }
+
+    @Override
+    public synchronized List<NasDevices.Row> deviceRows(int serverId, String nas) throws SQLException {
+        try (PreparedStatement st = connection()
+                .prepareStatement("SELECT server_id, nas, mac, first_seen, last_seen, last_from, access, accounting,"
+                        + " accepted, rejected, refused, secret FROM nas_device_activity WHERE (? < 0 OR server_id = ?)"
+                        + " AND (? IS NULL OR nas = ?) ORDER BY server_id, nas, mac")) {
+            st.setInt(1, serverId);
+            st.setInt(2, serverId);
+            st.setString(3, nas);
+            st.setString(4, nas);
+            try (ResultSet rs = st.executeQuery()) {
+                List<NasDevices.Row> out = new ArrayList<>();
+                while (rs.next()) {
+                    out.add(new NasDevices.Row(
+                            rs.getInt(1),
+                            rs.getString(2),
+                            rs.getString(3),
+                            rs.getTimestamp(4).toInstant(),
+                            rs.getTimestamp(5).toInstant(),
+                            rs.getString(6),
+                            rs.getLong(7),
+                            rs.getLong(8),
+                            rs.getLong(9),
+                            rs.getLong(10),
+                            rs.getLong(11),
+                            rs.getString(12)));
+                }
+                return out;
+            }
+        }
+    }
+
+    @Override
     public synchronized List<NasActivityRows.Activity> activity(int serverId) throws SQLException {
         try (PreparedStatement st = connection()
                 .prepareStatement("SELECT server_id, name, access, accounting, accepted,"

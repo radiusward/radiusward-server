@@ -109,6 +109,9 @@ public record NasClient(
                 new java.util.concurrent.atomic.AtomicLong();
         private final java.util.concurrent.atomic.AtomicLong withCurrent = new java.util.concurrent.atomic.AtomicLong();
 
+        /** When this server loaded the rotation: a device's last secret tells something only if it is later. */
+        private final long sinceMillis = System.currentTimeMillis();
+
         private PreviousSecret(long untilMillis, NasClient entry) {
             this.untilMillis = untilMillis;
             this.entry = entry;
@@ -116,6 +119,10 @@ public record NasClient(
 
         public long untilMillis() {
             return untilMillis;
+        }
+
+        public long sinceMillis() {
+            return sinceMillis;
         }
 
         /** Whether it is still accepted at {@code nowMillis}. */
@@ -342,6 +349,16 @@ public record NasClient(
     /** Whether devices behind this entry are told apart by attributes. */
     public boolean identifiesDevices() {
         return identity.length > 0;
+    }
+
+    /** Whether one of the attributes is the MAC in Called-Station-Id: its devices are listed (ADR 0077). */
+    public boolean identifiesByMac() {
+        for (Identity i : identity) {
+            if (i == Identity.CALLED_STATION_ID) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Hash of the identity setting; RADIUS servers must agree on it (the cluster counts mismatches). */
