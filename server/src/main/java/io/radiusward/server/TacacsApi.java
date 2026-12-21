@@ -5,7 +5,6 @@
 package io.radiusward.server;
 
 import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpHandler;
 import io.radiusward.auth.StoreUnavailableException;
 import io.radiusward.common.management.JsonWriter;
 import java.io.IOException;
@@ -28,34 +27,17 @@ import java.util.Map;
  *
  * A virtual server's token is refused: the rules file is every virtual server's.
  */
-final class TacacsApi implements HttpHandler {
+final class TacacsApi extends EveryVirtualServerApi {
 
-    private final ApiTokens tokens;
     private final RadiusServer server;
 
     TacacsApi(ApiTokens tokens, RadiusServer server) {
-        this.tokens = tokens;
+        super("tacacs-api", tokens, "the TACACS+ rules are every virtual server's"); // a check may wait on a directory
         this.server = server;
     }
 
-    /** On its own thread: a check may wait on a directory ({@link JsonApi#onOwnThread}). */
-    private final HttpHandler own = JsonApi.onOwnThread("tacacs-api", this::answer);
-
     @Override
-    public void handle(HttpExchange exchange) throws IOException {
-        own.handle(exchange);
-    }
-
-    private void answer(HttpExchange exchange) throws IOException {
-        ApiTokens.Scope scope = tokens.scope(exchange);
-        if (scope == null) {
-            HttpJson.error(exchange, 401, "missing or wrong bearer token");
-            return;
-        }
-        if (!scope.unrestricted()) {
-            HttpJson.error(exchange, 403, "the TACACS+ rules are every virtual server's: config.api.token");
-            return;
-        }
+    void answer(HttpExchange exchange) throws IOException {
         TacacsAuthorizations authorizations = server.tacacsAuthorizations();
         if (authorizations == null || authorizations.rules() == null) {
             HttpJson.error(exchange, 404, "no TACACS+ rules file here (tacacs.rules)");

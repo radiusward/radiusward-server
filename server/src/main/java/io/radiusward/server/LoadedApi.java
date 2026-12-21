@@ -5,7 +5,6 @@
 package io.radiusward.server;
 
 import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpHandler;
 import io.radiusward.common.management.JsonWriter;
 import java.io.IOException;
 import java.sql.SQLException;
@@ -32,37 +31,19 @@ import java.util.regex.Pattern;
  *  "same":{"tacacs":true,"nas":true}}
  * </pre>
  */
-final class LoadedApi implements HttpHandler {
+final class LoadedApi extends EveryVirtualServerApi {
 
     private static final Pattern SHA = Pattern.compile("\"sha256\":\"([0-9a-f]+)\"");
 
-    private final ApiTokens tokens;
     private final RadiusServer server;
 
     LoadedApi(ApiTokens tokens, RadiusServer server) {
-        this.tokens = tokens;
+        super("loaded-api", tokens, "the rules file and NAS entries are every virtual server's"); // reads the database
         this.server = server;
     }
 
-    /** On its own thread: it reads the configuration database ({@link JsonApi#onOwnThread}). */
-    private final HttpHandler own = JsonApi.onOwnThread("loaded-api", this::answer);
-
     @Override
-    public void handle(HttpExchange exchange) throws IOException {
-        own.handle(exchange);
-    }
-
-    private void answer(HttpExchange exchange) throws IOException {
-        ApiTokens.Scope scope = tokens.scope(exchange);
-        if (scope == null) {
-            HttpJson.error(exchange, 401, "missing or wrong bearer token");
-            return;
-        }
-        if (!scope.unrestricted()) {
-            HttpJson.error(
-                    exchange, 403, "the rules file and NAS entries are every virtual server's: config.api.token");
-            return;
-        }
+    void answer(HttpExchange exchange) throws IOException {
         if (!exchange.getRequestMethod().equals("GET")) {
             HttpJson.error(exchange, 405, "what the servers loaded comes from their configuration");
             return;
