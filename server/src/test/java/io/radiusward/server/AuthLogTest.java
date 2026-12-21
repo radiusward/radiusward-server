@@ -148,5 +148,19 @@ class AuthLogTest {
         assertThat(AccessWorker.nasPortType(TracerTest.packet(HandlerFixture.AccessRequestBuilder.pap("u", "p"))))
                 .as("none sent")
                 .isNull();
+        assertThat(AccessWorker.nasPortType(TracerTest.packet(HandlerFixture.AccessRequestBuilder.pap(
+                        "u", "p", HandlerFixture.AccessRequestBuilder.attribute(61, new byte[] {0, 19})))))
+                .as("not four bytes: not a NAS-Port-Type")
+                .isNull();
+        assertThat(AccessWorker.nasPortType(TracerTest.packet(HandlerFixture.AccessRequestBuilder.pap(
+                        "u", "p", HandlerFixture.AccessRequestBuilder.attribute(61, new byte[] {0, 0, 0, 32})))))
+                .isEqualTo("PPPoEoE");
+        assertThat(AccessWorker.nasPortType(TracerTest.packet(HandlerFixture.AccessRequestBuilder.pap(
+                        "u", "p", HandlerFixture.AccessRequestBuilder.attribute(61, new byte[] {(byte) 0xFF, 0, 0, 1
+                        })))))
+                .as("a negative value")
+                .isEqualTo("other");
+        assertThat(StoreAccessHandler.eapName(13)).isEqualTo("EAP-TLS");
+        assertThat(StoreAccessHandler.eapName(99)).as("a type it does not name").isEqualTo("EAP");
     }
 }

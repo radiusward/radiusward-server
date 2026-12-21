@@ -116,6 +116,13 @@ final class AuthLog implements AutoCloseable {
             + " CREATE INDEX IF NOT EXISTS %2$s_authdate ON %1$s (authdate)";
 
     private final int serverId;
+
+    /**
+     * The INSERT, built once from {@code auth.log.sql.table}, which {@link #from} accepts only as a plain identifier
+     * ({@code [schema.]name}): no value of an entry is ever part of the statement's text.
+     */
+    private final String insert;
+
     private final ArrayBlockingQueue<Entry> queue;
     private final Path dir;
     private final String url;
@@ -135,6 +142,9 @@ final class AuthLog implements AutoCloseable {
     /** @param serverId this RADIUS server's {@code server.id}, written with each entry: which server answered */
     AuthLog(int capacity, Path dir, String url, Properties properties, String table, int serverId) {
         this.serverId = serverId;
+        this.insert = "INSERT INTO " + table + " (authdate, nas, username, calling_station_id, reply, reason,"
+                + " virtual_server, protocol, command, server_id, method, nas_port_type)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         this.queue = new ArrayBlockingQueue<>(capacity);
         this.dir = dir;
         this.url = url;
@@ -246,9 +256,7 @@ final class AuthLog implements AutoCloseable {
                 }
                 tableReady = true;
             }
-            try (PreparedStatement s = c.prepareStatement("INSERT INTO " + table
-                    + " (authdate, nas, username, calling_station_id, reply, reason, virtual_server, protocol,"
-                    + " command, server_id, method, nas_port_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+            try (PreparedStatement s = c.prepareStatement(insert)) {
                 for (Entry e : batch) {
                     s.setTimestamp(1, Timestamp.from(e.time()));
                     s.setString(2, e.nas());
