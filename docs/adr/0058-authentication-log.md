@@ -24,3 +24,11 @@ decision (`radpostauth`, auth log files).
 - Rotation is by day; retention is the operator's (a cron job or a partition drop).
 - The log is per RADIUS server; entries of all RADIUS servers meet in the shared table.
 - Not reloadable: it starts with the RADIUS server.
+
+## Amended 2026-12-21
+
+TACACS+ logins and command authorizations are in the log too (ADR 0070). Each entry now says its `protocol`
+(`radius` or `tacacs`) and, for an authorization, its `command` (the command line, or `shell` for a shell's start), as
+columns of the table (added to an older one, its rows `radius`) and as fields of a TACACS+ line in the files; RADIUS
+lines are unchanged. An authorization is filed under the virtual server of its device, not `default`, so a list of
+denied commands needs no parsing of the reason.

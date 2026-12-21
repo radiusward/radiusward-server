@@ -154,6 +154,7 @@ class TacacsAuthorizationIT {
                         auth,
                         AuthPlugins.stores(IdentityStoreProvider.of("memory-directory", c -> directory()))))
                 .tacacs(TacacsConfig.from(config, "127.0.0.1"))
+                .virtualServers(VirtualServers.from(config, "127.0.0.1", 0, 0))
                 .start();
         radiusServer.authLog(config);
         agent = radiusServer.tacacsAgent();
@@ -219,7 +220,40 @@ class TacacsAuthorizationIT {
                         })
                         .reduce("", String::concat);
                 return all.contains("TACACS+ authorization of show running-config: permitted by show-only")
-                        && all.contains("TACACS+ authorization of configure terminal: denied by show-only");
+                        && all.contains("TACACS+ authorization of configure terminal: denied by show-only")
+                        && all.contains("\"protocol\":\"tacacs\",\"command\":\"configure terminal\"}");
+            } catch (java.io.IOException e) {
+                return false;
+            }
+        });
+    }
+
+    @Test
+    void anAuthorizationIsLoggedUnderItsDevicesVirtualServerWithItsCommand() throws Exception {
+        start(Map.of(
+                "virtual-server.lounge.tacacs.plain.port", "0",
+                "virtual-server.lounge.tacacs.tls.port", "0",
+                "nas.local.virtual-server", "lounge"));
+        int lounge = radiusServer.streamPort("lounge", "tacacs-plain");
+        assertThat(lounge).isPositive();
+        try (TacacsClient client = TacacsClient.plain("127.0.0.1", lounge, KEY)) {
+            assertThat(client.authorize("dave", "service=shell", "cmd=configure", "cmd-arg=terminal")
+                            .passed())
+                    .isFalse();
+        }
+        Path log = dir.resolve("auth-log");
+        Await.until(Duration.ofSeconds(10), "the decision under lounge", () -> {
+            try (Stream<Path> files = Files.list(log)) {
+                return files.map(p -> {
+                            try {
+                                return Files.readString(p);
+                            } catch (java.io.IOException e) {
+                                return "";
+                            }
+                        })
+                        .anyMatch(text -> text.contains(
+                                        "\"virtualServer\":\"lounge\",\"nas\":\"local\",\"user\":" + "\"dave\"")
+                                && text.contains("\"protocol\":\"tacacs\",\"command\":\"configure" + " terminal\""));
             } catch (java.io.IOException e) {
                 return false;
             }

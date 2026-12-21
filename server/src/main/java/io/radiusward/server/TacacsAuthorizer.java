@@ -70,19 +70,26 @@ final class TacacsAuthorizer extends SlotWorker {
     private final AuthorRequest request = new AuthorRequest();
     private final TacacsEncoder encoder = new TacacsEncoder();
 
-    /** @param devices the devices' NAS entry names by index */
+    /**
+     * @param devices the devices' NAS entry names by index
+     * @param virtualServers the devices' virtual servers by index, for the authentication log
+     */
     TacacsAuthorizer(
             int index,
             TacacsAuthorizations slots,
             TacacsRulesFile rules,
             Groups groups,
-            java.util.function.IntFunction<String> devices) {
+            java.util.function.IntFunction<String> devices,
+            java.util.function.IntFunction<String> virtualServers) {
         super(index, slots.work, slots.done, slots.replyLength);
         this.slots = slots;
         this.rules = rules;
         this.groups = groups;
         this.devices = devices;
+        this.virtualServers = virtualServers;
     }
+
+    private final java.util.function.IntFunction<String> virtualServers;
 
     /** A rule or a store failed in a way it should not: ERROR, so the device goes on to its next method. */
     @Override
@@ -132,11 +139,14 @@ final class TacacsAuthorizer extends SlotWorker {
             String what = cmd == null || cmd.isEmpty() ? "shell" : TacacsRules.commandLine(cmd, cmdArgs);
             log.record(new AuthLog.Entry(
                     java.time.Instant.now(),
+                    virtualServers.apply(slots.device[slot]), // the device's, not default's
                     device,
                     user,
                     text(b, request.remoteAddressOffset(), request.remoteAddressLength()),
                     d.permitted(),
-                    "TACACS+ authorization of " + what + ": " + d.reason()));
+                    "TACACS+ authorization of " + what + ": " + d.reason(),
+                    AuthLog.TACACS,
+                    what));
         }
         byte[][] grants = new byte[d.arguments().size()][];
         for (int i = 0; i < grants.length; i++) {

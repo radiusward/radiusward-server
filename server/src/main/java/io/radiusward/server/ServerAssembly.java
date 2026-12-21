@@ -383,13 +383,19 @@ final class ServerAssembly {
                         : TacacsAuthorizer.Groups.NONE;
                 java.util.function.IntFunction<String> devices =
                         i -> tacacsDevices.get().name(i); // as reloaded
+                VirtualServerDirectory names = directory;
+                java.util.function.IntFunction<String> deviceVirtualServers = i -> names == null
+                        ? VirtualServers.DEFAULT
+                        : names.table()
+                                .entry(tacacsDevices.get().virtualServerOf(i))
+                                .name();
                 for (int w = 0; w < tacacs.authorization().workers(); w++) {
                     // workers may wait on a directory: a parking idle strategy, never a busy spin
                     runnerList.add(new AgentRunner(
                             new org.agrona.concurrent.BackoffIdleStrategy(10, 20, 1_000, 1_000_000),
                             ServerAssembly::error,
                             null,
-                            new TacacsAuthorizer(w, authorizations, rules, groups, devices)));
+                            new TacacsAuthorizer(w, authorizations, rules, groups, devices, deviceVirtualServers)));
                 }
             }
             TacacsClusterLink tacacsCluster = new TacacsClusterLink(); // accounting through the cluster (ADR 0070)

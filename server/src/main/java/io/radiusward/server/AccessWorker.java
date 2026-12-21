@@ -104,7 +104,9 @@ final class AccessWorker extends SlotWorker {
                             ? (context.reason() != null
                                     ? withoutTrailingColon(context.reason())
                                     : "credentials or method rejected")
-                            : null));
+                            : null,
+                    TacacsLink.tacacs(slots.route[slot]) ? AuthLog.TACACS : AuthLog.RADIUS, // its login, decided here
+                    null));
         }
         VirtualServerStats perVirtualServer = virtualServerStats;
         if (perVirtualServer != null) {

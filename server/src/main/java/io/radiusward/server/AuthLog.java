@@ -51,7 +51,21 @@ final class AuthLog implements AutoCloseable {
             String user,
             String station,
             boolean accepted,
-            String reason) {
+            String reason,
+            String protocol,
+            String command) {
+
+        /** A RADIUS login of virtual server {@code virtualServer}. */
+        Entry(
+                Instant time,
+                String virtualServer,
+                String nas,
+                String user,
+                String station,
+                boolean accepted,
+                String reason) {
+            this(time, virtualServer, nas, user, station, accepted, reason, RADIUS, null);
+        }
 
         /** An entry of {@code default}, as before virtual servers. */
         Entry(Instant time, String nas, String user, String station, boolean accepted, String reason) {
@@ -59,14 +73,26 @@ final class AuthLog implements AutoCloseable {
         }
     }
 
+    /** {@code protocol}: a RADIUS login (Access-Request). */
+    static final String RADIUS = "radius";
+
+    /**
+     * {@code protocol}: TACACS+, a login (decided as an Access-Request; {@code command} null) or an authorization
+     * ({@code command} the command line, or {@code shell} for a shell's start).
+     */
+    static final String TACACS = "tacacs";
+
     /**
      * The table, and on one from before virtual servers the column (its rows were {@code default}'s), in one call. The
      * name is {@code auth.log.sql.table}, checked against a plain identifier pattern when the log is configured.
      */
     static final String CREATE_TABLE = "CREATE TABLE IF NOT EXISTS %1$s (id bigserial PRIMARY KEY,"
             + " authdate timestamptz NOT NULL, nas text NOT NULL, username text, calling_station_id text,"
-            + " reply text NOT NULL, reason text, virtual_server text NOT NULL DEFAULT 'default');"
-            + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS virtual_server text NOT NULL DEFAULT 'default'";
+            + " reply text NOT NULL, reason text, virtual_server text NOT NULL DEFAULT 'default',"
+            + " protocol text NOT NULL DEFAULT 'radius', command text);"
+            + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS virtual_server text NOT NULL DEFAULT 'default';"
+            + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS protocol text NOT NULL DEFAULT 'radius';"
+            + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS command text";
 
     private final ArrayBlockingQueue<Entry> queue;
     private final Path dir;
@@ -192,8 +218,8 @@ final class AuthLog implements AutoCloseable {
                 tableReady = true;
             }
             try (PreparedStatement s = c.prepareStatement("INSERT INTO " + table
-                    + " (authdate, nas, username, calling_station_id, reply, reason, virtual_server)"
-                    + " VALUES (?, ?, ?, ?, ?, ?, ?)")) {
+                    + " (authdate, nas, username, calling_station_id, reply, reason, virtual_server, protocol,"
+                    + " command) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
                 for (Entry e : batch) {
                     s.setTimestamp(1, Timestamp.from(e.time()));
                     s.setString(2, e.nas());
@@ -202,6 +228,8 @@ final class AuthLog implements AutoCloseable {
                     s.setString(5, e.accepted() ? "Access-Accept" : "Access-Reject");
                     s.setString(6, e.reason());
                     s.setString(7, e.virtualServer());
+                    s.setString(8, e.protocol());
+                    s.setString(9, e.command());
                     s.addBatch();
                 }
                 s.executeBatch();
@@ -224,6 +252,12 @@ final class AuthLog implements AutoCloseable {
                 .field("result", e.accepted() ? "accept" : "reject");
         if (e.reason() != null) {
             json.field("reason", e.reason());
+        }
+        if (!RADIUS.equals(e.protocol())) { // RADIUS lines as before
+            json.field("protocol", e.protocol());
+            if (e.command() != null) {
+                json.field("command", e.command());
+            }
         }
         return json.finish();
     }

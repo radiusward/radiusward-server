@@ -155,6 +155,11 @@ final class TacacsDevices {
         return index >= 0 && index < names.length ? names[index] : null;
     }
 
+    /** Device {@code index}'s virtual server, by index; 0 ({@code default}) for a removed index. */
+    int virtualServerOf(int index) {
+        return index >= 0 && index < virtualServerOf.length ? virtualServerOf[index] : 0;
+    }
+
     /** Device {@code index}'s settings; {@code null} for a removed index. */
     TacacsConfig.Device device(int index) {
         return index >= 0 && index < devices.length ? devices[index] : null;
