@@ -123,7 +123,8 @@ group:Helpdesk    devices=access       priv-lvl=1   commands=show-only  timeout=
 ```
 
 Groups come from the identity stores (SQL `radusergroup`, LDAP and Active Directory groups). The syntax in full:
-[configuration.md](configuration.md#tacacs-server). Before changing the file, ask which rule decides:
+[configuration.md](configuration.md#tacacs-server). Before changing the file, ask which rule decides — here with the admin tool, or through the management API
+(`POST /tacacs/check`, which looks the user's groups up in the stores; [ADR 0081](adr/0081-tacacs-rules-read-and-checked.md)):
 
 ```bash
 radiusward admin tacacs-check --rules /etc/radiusward/tacacs.rules --user dave --groups Helpdesk \

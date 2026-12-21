@@ -381,6 +381,7 @@ final class ServerAssembly {
                 TacacsAuthorizer.Groups groups = handler instanceof StoreAccessHandler stores
                         ? TacacsAuthorizer.of(stores)
                         : TacacsAuthorizer.Groups.NONE;
+                authorizations.groups(groups); // the dry run asks the stores as the workers do (ADR 0080)
                 java.util.function.IntFunction<String> devices =
                         i -> tacacsDevices.get().name(i); // as reloaded
                 for (int w = 0; w < tacacs.authorization().workers(); w++) {
