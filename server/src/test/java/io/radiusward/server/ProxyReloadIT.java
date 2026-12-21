@@ -301,6 +301,8 @@ class ProxyReloadIT {
     @Test
     void aRefusedReloadClosesTheProxiesItBuiltAndARewriteTheDictionaryLacksIsRefused() throws Exception {
         start(Map.of());
+        // the agent opens its proxies when its thread starts: a login through one makes sure it has
+        assertThat(login(radius.authPort(), "alice@partner.example")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
         Proxy running = radius.authAgent().proxy();
         int open = Proxy.openNow();
         assertThatThrownBy(() -> reload(with(
