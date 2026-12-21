@@ -56,7 +56,7 @@ class ProxyApiIT {
             st.execute("DROP TABLE IF EXISTS ip_pool");
             st.execute("DROP TABLE IF EXISTS accounting_session");
             st.execute("CREATE TABLE accounting_session (session_key text, user_name text, calling_station_id text,"
-                    + " framed_ip inet, nas_ip inet, started_at timestamptz, stopped_at timestamptz)");
+                    + " framed_ip inet, nas_ip inet, started_at timestamptz, stopped_at timestamptz, nas_id integer)");
         }
         Path users = Files.writeString(dir.resolve("users"), "nemo    Cleartext-Password := \"arctangent\"\n");
         Map<String, String> settings = new HashMap<>(Map.ofEntries(
@@ -90,10 +90,15 @@ class ProxyApiIT {
                         + " now() + interval '5 minutes' WHERE pool = 'vpn' AND address = '10.20.64.10'");
                 st.execute("UPDATE ip_pool SET device = 'aa-bb-cc-00-00-02', user_name = 'i.novak' WHERE pool ="
                         + " 'vpn' AND address = '10.20.64.11'");
+                int local = radius.registry().clients().stream()
+                        .filter(n -> n.name().equals("local"))
+                        .findFirst()
+                        .orElseThrow()
+                        .id();
                 st.execute("INSERT INTO accounting_session VALUES ('s-1', 'i.novak', 'aa-bb-cc-00-00-02',"
-                        + " '10.20.64.11', '10.0.0.2', now() - interval '1 hour', NULL)");
+                        + " '10.20.64.11', '10.0.0.2', now() - interval '1 hour', NULL, " + local + ")");
                 st.execute("INSERT INTO accounting_session VALUES ('s-0', 'gone', 'aa-bb-cc-00-00-03',"
-                        + " '10.20.64.12', '10.0.0.2', now() - interval '2 hours', now() - interval '1 hour')");
+                        + " '10.20.64.12', '10.0.0.2', now() - interval '2 hours', now() - interval '1 hour', NULL)");
             }
             ApiTokens tokens = ApiTokens.of("config.api.token", TOKEN, radius.virtualServers());
             com.sun.net.httpserver.HttpServer http =
@@ -122,7 +127,7 @@ class ProxyApiIT {
                         .contains("{\"address\":\"10.20.64.10\",\"user\":\"d.silva\",\"device\":\"aa-bb-cc-00-00-01\","
                                 + "\"heldUntil\":")
                         .contains("{\"address\":\"10.20.64.11\",\"user\":\"i.novak\",\"device\":\"aa-bb-cc-00-00-02\","
-                                + "\"nas\":\"10.0.0.2\",\"since\":")
+                                + "\"nas\":\"10.0.0.2\",\"virtualServer\":\"default\",\"since\":")
                         .doesNotContain("10.20.64.12");
                 String found = get(client, root + "/pools/vpn/leases?q=NOVAK").body();
                 assertThat(found).contains("i.novak").doesNotContain("d.silva");
