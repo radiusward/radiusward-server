@@ -20,6 +20,7 @@ import java.util.Map;
  * <pre>
  * GET  /tacacs/rules   the rules this server runs, as written: device groups (with the TACACS+ NAS entries each
  *                      takes in), command sets, rules in order; and the TACACS+ NAS entries nobody may log in to
+ * GET  /tacacs/rules/file  the rules file's text as in use (a change that was refused is not in it), text/plain
  * POST /tacacs/check   {"user":"dave","device":"access-sw-3","command":"configure terminal"} → which rule decides,
  *                      as the server would; the user's groups looked up in the stores, or given as "groups":
  *                      "Helpdesk, NetOps"
@@ -48,10 +49,14 @@ final class TacacsApi extends EveryVirtualServerApi {
         try {
             if (path.equals("/tacacs/rules") && method.equals("GET")) {
                 rules(exchange, authorizations.rules());
+            } else if (path.equals("/tacacs/rules/file") && method.equals("GET")) {
+                file(exchange, authorizations.rules());
             } else if (path.equals("/tacacs/check") && method.equals("POST")) {
                 check(exchange, authorizations);
-            } else if (path.equals("/tacacs/rules") || path.equals("/tacacs/check")) {
-                HttpJson.error(exchange, 405, "GET /tacacs/rules, POST /tacacs/check");
+            } else if (path.equals("/tacacs/rules")
+                    || path.equals("/tacacs/rules/file")
+                    || path.equals("/tacacs/check")) {
+                HttpJson.error(exchange, 405, "GET /tacacs/rules, GET /tacacs/rules/file, POST /tacacs/check");
             } else {
                 HttpJson.error(exchange, 404, "GET /tacacs/rules, POST /tacacs/check");
             }
@@ -114,11 +119,36 @@ final class TacacsApi extends EveryVirtualServerApi {
         devices.forEach((name, d) -> json.object()
                 .field("name", name)
                 .field("transport", d.tls() ? "tls" : "plain")
+                .field("virtualServer", virtualServerOf(name))
                 .field("anyonePermitted", rules.anyonePermittedOn(name))
                 .end());
         json.end();
         exchange.getResponseHeaders().set("Cache-Control", "no-store");
         HttpJson.respond(exchange, 200, json.finish());
+    }
+
+    private static void file(HttpExchange exchange, TacacsRulesFile file) throws IOException {
+        file.current();
+        byte[] text = file.text().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
+        exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"tacacs.rules\"");
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        exchange.getResponseHeaders().set("X-Rules-Sha256", file.status().sha256());
+        exchange.sendResponseHeaders(200, text.length);
+        try (java.io.OutputStream out = exchange.getResponseBody()) {
+            out.write(text);
+        }
+    }
+
+    /** The virtual server of NAS entry {@code name}; {@code default} when it is not one here. */
+    private String virtualServerOf(String name) {
+        NasRegistry registry = server.registry();
+        return registry.clients().stream()
+                .filter(c -> c.name().equals(name))
+                .findFirst()
+                .map(c -> server.virtualServers().byIndex(registry.virtualServerOf(c)))
+                .map(VirtualServers.VirtualServer::name)
+                .orElse(VirtualServers.DEFAULT);
     }
 
     /** Whether NAS entry {@code device} is one of {@code members}: names, {@code *} as a wildcard. */

@@ -17,7 +17,10 @@ source.
   TACACS+ NAS entries each takes in), command sets (their permit and deny patterns in order) and rules in order (users,
   devices, permit or deny, command set, privilege and limits), each with its line in the file; the file's path,
   SHA-256 and load time, and a refused change. It also lists every TACACS+ NAS entry and whether anybody may log in to
-  it: one only a deny rule (or no rule) matches is in no group by mistake.
+  it, with its virtual server: one only a deny rule (or no rule) matches is in no group by mistake.
+- **`GET /tacacs/rules/file`** returns the file's text as it runs, to download: a change that was refused is not in
+  it, and its SHA-256 comes in a header. The file names privileged users and core devices; the console offers it to
+  admins only and records each download in its audit log.
 - **`POST /tacacs/check`** with a user, a NAS entry and a command line (empty: starting a shell) answers which rule
   decides, as the server would: permitted or not, the line, the command set and the pattern that decided, and the
   privilege and time limit of a shell. The user's groups are looked up in the identity stores the device's requests

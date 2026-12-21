@@ -69,6 +69,7 @@ class TacacsApiIT {
                 Map.entry("tacacs.tls.key", pki.serverKey.toString()),
                 Map.entry("tacacs.tls.ca", pki.caPem.toString()),
                 Map.entry("tacacs.rules", rules.toString()),
+                Map.entry("tacacs.rules.reload.interval", "100ms"),
                 Map.entry("nas.local.address", "127.0.0.1"),
                 Map.entry("nas.local.secret", "local-secret"),
                 Map.entry("nas.local.tacacs.key", "tacacs-key-0123456789"),
@@ -80,7 +81,12 @@ class TacacsApiIT {
                 Map.entry("nas.fw-edge-1.tacacs.key", "edge-key-0123456789"),
                 Map.entry("virtual-server.marina.accounting.port", "0"),
                 Map.entry("virtual-server.marina.auth.port", "0"),
-                Map.entry("virtual-server.marina.api.token", MARINA_TOKEN)));
+                Map.entry("virtual-server.marina.api.token", MARINA_TOKEN),
+                Map.entry("virtual-server.marina.tacacs.plain.port", "0"),
+                Map.entry("nas.marina-sw.address", "10.0.4.1"),
+                Map.entry("nas.marina-sw.secret", "marina-secret"),
+                Map.entry("nas.marina-sw.virtual-server", "marina"),
+                Map.entry("nas.marina-sw.tacacs.key", "marina-key-0123456789")));
         Config config = Config.of(settings);
         try (RadiusServer radius = RadiusServer.fromConfig(config, NasRegistry.from(config), AuthPlugins.NONE)) {
             ApiTokens tokens = ApiTokens.of("config.api.token", TOKEN, radius.virtualServers());
@@ -103,10 +109,40 @@ class TacacsApiIT {
                         .contains("{\"line\":9,\"users\":\"contractor-1\",\"devices\":\"*\",\"result\":\"deny\"}")
                         .contains("{\"line\":11,\"users\":\"group:helpdesk\",\"devices\":\"aps\",\"result\":\"permit\","
                                 + "\"commands\":\"show-only\",\"priv-lvl\":1,\"timeout\":60}")
-                        .contains("{\"name\":\"fw-edge-1\",\"transport\":\"plain\",\"anyonePermitted\":false}")
-                        .contains("{\"name\":\"harbour-ap\",\"transport\":\"tls\",\"anyonePermitted\":true}")
+                        .contains("{\"name\":\"fw-edge-1\",\"transport\":\"plain\",\"virtualServer\":\"default\","
+                                + "\"anyonePermitted\":false}")
+                        .contains("{\"name\":\"harbour-ap\",\"transport\":\"tls\",\"virtualServer\":\"default\","
+                                + "\"anyonePermitted\":true}")
+                        .contains("{\"name\":\"marina-sw\",\"transport\":\"plain\",\"virtualServer\":\"marina\","
+                                + "\"anyonePermitted\":false}")
+                        .doesNotContain("marina-key")
                         .doesNotContain("edge-key")
                         .doesNotContain("tacacs-key");
+
+                var file = send(client, TOKEN, "GET", api + "/rules/file", null);
+                assertThat(file.statusCode()).isEqualTo(200);
+                assertThat(file.body()).as("the file as in use, to download").isEqualTo(RULES);
+                assertThat(file.headers().firstValue("Content-Type")).hasValue("text/plain; charset=utf-8");
+                assertThat(file.headers().firstValue("X-Rules-Sha256"))
+                        .hasValue(TacacsRulesFile.sha256(RULES.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                Files.writeString(rules, RULES + "bob color=red\n");
+                Files.setLastModifiedTime(
+                        rules, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 10_000));
+                io.radiusward.testing.Await.until(java.time.Duration.ofSeconds(10), "the change refused", () -> {
+                    try {
+                        return send(client, TOKEN, "GET", api + "/rules", null)
+                                .body()
+                                .contains("\"refused\"");
+                    } catch (Exception e) {
+                        return false;
+                    }
+                });
+                assertThat(send(client, TOKEN, "GET", api + "/rules/file", null).body())
+                        .as("a change that does not parse is refused, and not what runs")
+                        .isEqualTo(RULES);
+                assertThat(send(client, MARINA_TOKEN, "GET", api + "/rules/file", null)
+                                .statusCode())
+                        .isEqualTo(403);
 
                 var denied = send(
                         client,
@@ -154,6 +190,14 @@ class TacacsApiIT {
                 assertThat(send(client, TOKEN, "PUT", api + "/rules", "{}").statusCode())
                         .as("read-only: the file is their source")
                         .isEqualTo(405);
+                assertThat(send(client, TOKEN, "POST", api + "/rules/file", "{}")
+                                .statusCode())
+                        .isEqualTo(405);
+                assertThat(send(client, TOKEN, "GET", api + "/check", null).statusCode())
+                        .as("a check is a POST")
+                        .isEqualTo(405);
+                assertThat(send(client, TOKEN, "GET", api + "/nothing", null).statusCode())
+                        .isEqualTo(404);
             } finally {
                 http.stop(0);
             }

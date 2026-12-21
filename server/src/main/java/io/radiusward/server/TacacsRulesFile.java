@@ -31,8 +31,11 @@ final class TacacsRulesFile {
     private volatile long modified;
     private volatile long nextCheck;
 
-    /** The file as read and parsed: its rules and the SHA-256 of its bytes. */
-    private record Loaded(TacacsRules rules, String sha256) {}
+    /** The file as read and parsed: its rules, the SHA-256 of its bytes, and its text. */
+    private record Loaded(TacacsRules rules, String sha256, String text) {}
+
+    /** The text of the rules in use: what a download gives, not the file as it may be now. */
+    private volatile String text;
 
     /**
      * What this server runs, for the other servers and the console to compare: the file, its rule count and SHA-256,
@@ -57,6 +60,7 @@ final class TacacsRulesFile {
         this.modified = modified();
         Loaded first = load(knownDevice);
         this.rules = first.rules();
+        this.text = first.text();
         this.status = new Status(path.toString(), rules.size(), first.sha256(), clockMillis.getAsLong(), null, 0);
         this.nextCheck = clockMillis.getAsLong() + intervalMillis;
         LOG.info("TACACS+ rules: {} from {}", rules.size(), path);
@@ -75,9 +79,8 @@ final class TacacsRulesFile {
             throw new io.radiusward.common.config.ConfigException(
                     "tacacs.rules: cannot read " + path + ": " + e.getMessage());
         }
-        return new Loaded(
-                TacacsRules.parse(new String(bytes, java.nio.charset.StandardCharsets.UTF_8), path.toString(), known),
-                sha256(bytes));
+        String content = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+        return new Loaded(TacacsRules.parse(content, path.toString(), known), sha256(bytes), content);
     }
 
     static String sha256(byte[] bytes) {
@@ -90,8 +93,14 @@ final class TacacsRulesFile {
         }
     }
 
+    /** The text of the rules in use (ADR 0081): a change that was refused is not in it. */
+    String text() {
+        return text;
+    }
+
     private void loaded(Loaded l) {
         rules = l.rules();
+        text = l.text();
         status = new Status(path.toString(), l.rules().size(), l.sha256(), clockMillis.getAsLong(), null, 0);
     }
 
