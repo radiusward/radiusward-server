@@ -123,6 +123,9 @@ final class AuthLog implements AutoCloseable {
      */
     private final String insert;
 
+    /** The table's CREATE and column additions, built once like {@link #insert}. */
+    private final String create;
+
     private final ArrayBlockingQueue<Entry> queue;
     private final Path dir;
     private final String url;
@@ -142,6 +145,7 @@ final class AuthLog implements AutoCloseable {
     /** @param serverId this RADIUS server's {@code server.id}, written with each entry: which server answered */
     AuthLog(int capacity, Path dir, String url, Properties properties, String table, int serverId) {
         this.serverId = serverId;
+        this.create = CREATE_TABLE.formatted(table, table.replace('.', '_'));
         this.insert = "INSERT INTO " + table + " (authdate, nas, username, calling_station_id, reply, reason,"
                 + " virtual_server, protocol, command, server_id, method, nas_port_type)"
                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
@@ -252,7 +256,7 @@ final class AuthLog implements AutoCloseable {
         try (Connection c = DriverManager.getConnection(url, properties)) {
             if (!tableReady) {
                 try (Statement s = c.createStatement()) {
-                    s.execute(CREATE_TABLE.formatted(table, table.replace('.', '_')));
+                    s.execute(create);
                 }
                 tableReady = true;
             }
