@@ -174,6 +174,26 @@ final class AccessWorker extends SlotWorker {
     /** RFC 2865 §5.41 NAS-Port-Type. */
     private static final int NAS_PORT_TYPE = 61;
 
+    /** NAS-Port-Type names by value (RFC 2865 §5.41 and the IANA registry): the common ones, constants. */
+    private static final String[] PORT_TYPES = new String[35];
+
+    static {
+        PORT_TYPES[0] = "Async";
+        PORT_TYPES[1] = "Sync";
+        PORT_TYPES[2] = "ISDN-Sync";
+        PORT_TYPES[5] = "Virtual";
+        PORT_TYPES[15] = "Ethernet";
+        PORT_TYPES[16] = "xDSL";
+        PORT_TYPES[17] = "Cable";
+        PORT_TYPES[18] = "Wireless-Other";
+        PORT_TYPES[19] = "Wireless-802.11";
+        PORT_TYPES[30] = "PPPoA";
+        PORT_TYPES[31] = "PPPoEoA";
+        PORT_TYPES[32] = "PPPoEoE";
+        PORT_TYPES[33] = "PPPoEoVLAN";
+        PORT_TYPES[34] = "PPPoEoQinQ";
+    }
+
     /** A request's NAS-Port-Type, named for the log: a constant for the common ones; {@code null} without one. */
     static String nasPortType(io.radiusward.radius.codec.RadiusPacket request) {
         int at = request.findAttribute(NAS_PORT_TYPE);
@@ -181,22 +201,7 @@ final class AccessWorker extends SlotWorker {
             return null;
         }
         int value = request.buffer().getInt(request.valueOffset(at), java.nio.ByteOrder.BIG_ENDIAN);
-        return switch (value) {
-            case 0 -> "Async";
-            case 1 -> "Sync";
-            case 2 -> "ISDN-Sync";
-            case 5 -> "Virtual";
-            case 15 -> "Ethernet";
-            case 16 -> "xDSL";
-            case 17 -> "Cable";
-            case 18 -> "Wireless-Other";
-            case 19 -> "Wireless-802.11";
-            case 30 -> "PPPoA";
-            case 31 -> "PPPoEoA";
-            case 32 -> "PPPoEoE";
-            case 33 -> "PPPoEoVLAN";
-            case 34 -> "PPPoEoQinQ";
-            default -> "other"; // the IANA registry's others are rare on today's networks
-        };
+        String name = value >= 0 && value < PORT_TYPES.length ? PORT_TYPES[value] : null;
+        return name != null ? name : "other"; // the IANA registry's others are rare on today's networks
     }
 }
