@@ -63,7 +63,10 @@ final class CoaRelay implements AutoCloseable {
         NOT_ITS_USER
     }
 
-    private final ProxyConfig config;
+    /** Realms and home servers: replaced by a reload (ADR 0078); the listener stays as it started. */
+    private volatile ProxyConfig config;
+
+    private final int configuredPort;
     private final CoaService coa;
     private final String host;
     private final EnumCounters<Counter> counts = new EnumCounters<>(Counter.class);
@@ -77,6 +80,7 @@ final class CoaRelay implements AutoCloseable {
 
     CoaRelay(ProxyConfig config, CoaService coa, String host) {
         this.config = config;
+        this.configuredPort = config.coaPort();
         this.coa = coa;
         this.host = host;
     }
@@ -88,6 +92,21 @@ final class CoaRelay implements AutoCloseable {
         thread.setDaemon(true);
         thread.start();
         LOG.info("relaying CoA from home servers on {}", channel.getLocalAddress());
+    }
+
+    /** The realms and home servers a reload brought (ADR 0078): which home server may send CoA for whom. */
+    void config(ProxyConfig reloaded) {
+        this.config = reloaded;
+    }
+
+    /** The realms and home servers it relays for now; for tests. */
+    ProxyConfig config() {
+        return config;
+    }
+
+    /** {@code proxy.coa.port} as it started: the listener a reload does not move. */
+    int configuredPort() {
+        return configuredPort;
     }
 
     int port() {

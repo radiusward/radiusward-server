@@ -132,7 +132,8 @@ public final class RadiusServer implements AutoCloseable {
                 radsecAgent,
                 tacacsAgent,
                 dictionary,
-                workers.size());
+                workers.size(),
+                coaRelay);
         this.state = new ServerState(this, p);
     }
 
@@ -309,7 +310,23 @@ public final class RadiusServer implements AutoCloseable {
             server.rejectDelay(i, delays[i]);
         }
         server.restartOnly = RestartOnly.of(config); // what a reload may not change
+        server.reloads.proxiesStartedWith(config); // what a reload compares proxy settings with (ADR 0078)
         return server;
+    }
+
+    /** Virtual server {@code index}'s access handler; for tests. */
+    AccessHandler handlerOf(int index) {
+        return virtualServerHandlers == null ? handler : virtualServerHandlers.forVirtualServer(index);
+    }
+
+    /** {@code default}'s access handler; {@code null} without authentication. For tests. */
+    AccessHandler handler() {
+        return handler;
+    }
+
+    /** The authentication agent; {@code null} without authentication. For tests. */
+    AuthAgent authAgent() {
+        return authAgent;
     }
 
     /** The settings read at start only, which a reload may not change; {@code null} for a server built in a test. */

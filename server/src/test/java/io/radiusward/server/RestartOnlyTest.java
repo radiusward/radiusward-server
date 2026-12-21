@@ -60,19 +60,15 @@ class RestartOnlyTest {
     }
 
     @Test
-    void anExistingVirtualServersProxySettingsChangeWithARestart() {
-        assertThatThrownBy(() -> start.check(
-                        with("virtual-server.harbour.home.upstream.address", "192.0.2.2"), List.of("harbour")))
-                .hasMessageContaining("virtual-server.harbour.proxy: a virtual server's proxy settings");
-        assertThatThrownBy(() -> start.check(
-                        with(
-                                "virtual-server.harbour.realm.guests.home",
-                                null,
-                                "virtual-server.harbour.home.upstream.address",
-                                null),
-                        List.of("harbour")))
-                .as("taken away too")
-                .hasMessageContaining("change with a restart");
+    void proxySettingsAreNoLongerRestartOnly() { // ADR 0078: a reload replaces the proxies whose settings change
+        start.check(with("virtual-server.harbour.home.upstream.address", "192.0.2.2"), List.of("harbour"));
+        start.check(
+                with(
+                        "virtual-server.harbour.realm.guests.home",
+                        null,
+                        "virtual-server.harbour.home.upstream.address",
+                        null),
+                List.of("harbour"));
         start.check(
                 with(
                         "virtual-server.marina.accounting.port",

@@ -250,7 +250,8 @@ new virtual server's handler: one that **gets** settings of its own gets its own
 anything changes (a store that does not open fails the reload, nothing applied); one that **gives them up** goes back
 to `default`'s handler, and its own is retired like a removed virtual server's: requests already with the workers
 are decided with it, then it closes after the grace. A login in the middle of an EAP conversation at that moment
-starts again, as after a restart. Proxy settings of its own for a new virtual server stay restart-only. A write
+starts again, as after a restart. Proxy settings of its own for a new virtual server stay restart-only (until ADR 0078,
+2026-12-21, which reloads them). A write
 through the API builds the virtual servers' own stores and closes them again before it is stored, so one that does
 not open (a users file that cannot be read) is refused with why, not stored and left unapplied.
 
@@ -327,7 +328,7 @@ full token only and each test is logged with its user and decision, never the pa
   restart, so routes, arrays and cluster keys by index never point at another. A socket slot is never reused either.
   A new virtual server gets its own authentication handler from the reloaded settings (and, since V5f, an existing
   one that gets or gives up such settings); one with proxy settings of its own, and `default`'s ports, still start
-  with a restart. **V5b**: RadSec and plain TCP listeners per virtual
+  with a restart (proxy settings reloaded since ADR 0078). **V5b**: RadSec and plain TCP listeners per virtual
   server (`virtual-server.<name>.radsec.port`, `.tcp.auth.port`, `.tcp.accounting.port`) with `default`'s RadSec
   certificate and trusted CAs; a connection is bound only to an entry of its listener's virtual server, by address or
   by certificate alone, and a stream request is its NAS entry's virtual server's. Set at start, as RadSec and TCP NAS

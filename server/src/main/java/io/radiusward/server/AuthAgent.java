@@ -68,8 +68,25 @@ final class AuthAgent implements Agent, Proxy.Replies {
      * it has none, or {@code null} where it proxies nothing; {@code null} array: {@code default}'s for all.
      */
     private Proxy[] proxies;
-    /** Each proxy once, to open, poll and close. */
-    private Proxy[] distinctProxies = new Proxy[0];
+    /** Each proxy once, to open, poll and close; read by the reports' threads too. */
+    private volatile Proxy[] distinctProxies = new Proxy[0];
+
+    /** Proxies replaced by a reload (ADR 0078), handed over to the agent's thread; {@code null}: none waiting. */
+    private volatile ProxySwap pendingSwap;
+
+    /** Replaced proxies still answering their requests in flight. */
+    private final ProxyRetirement retiring = new ProxyRetirement();
+
+    /** {@code default}'s proxy and every virtual server's, as a reload built them; a class, as it holds an array. */
+    private static final class ProxySwap {
+        final Proxy defaults;
+        final Proxy[] byIndex;
+
+        ProxySwap(Proxy defaults, Proxy[] byIndex) {
+            this.defaults = defaults;
+            this.byIndex = byIndex;
+        }
+    }
 
     private final MessageHandler radsecHandler = this::onRadsec;
     private final MessageHandler tacacsHandler = this::onTacacs;
@@ -220,6 +237,51 @@ final class AuthAgent implements Agent, Proxy.Replies {
         return list.toArray(Proxy[]::new);
     }
 
+    /**
+     * Puts proxies built by a reload in use (ADR 0078): {@code defaults} is {@code default}'s ({@code null}: it proxies
+     * nothing), {@code byIndex} every virtual server's ({@code null} entries proxy nothing). Taken by the agent's thread
+     * at the top of its next round; the proxies no longer used keep answering their requests in flight, then close.
+     * Each new proxy must be opened ({@link #open(Proxy)}) before.
+     */
+    void replaceProxies(Proxy defaults, Proxy[] byIndex) {
+        pendingSwap = new ProxySwap(defaults, byIndex.clone());
+    }
+
+    /** Opens a proxy built by a reload: its socket on the server's listen address. Any thread. */
+    void open(Proxy p) throws IOException {
+        p.open(radiusServer.listenHost());
+    }
+
+    /** Proxies replaced and not yet closed; for tests. */
+    int retiring() {
+        return retiring.size();
+    }
+
+    private int swapProxies() {
+        ProxySwap swap = pendingSwap;
+        if (swap == null) {
+            return 0;
+        }
+        pendingSwap = null;
+        Proxy[] before = distinctProxies;
+        this.proxy = swap.defaults;
+        this.proxies = swap.byIndex;
+        this.distinctProxies = distinct();
+        for (Proxy old : before) {
+            if (java.util.Arrays.stream(distinctProxies).noneMatch(p -> p == old)) {
+                ProxyConfig c = old.config();
+                long grace = c.timeout().toNanos() * (c.retries() + 1L) + 1_000_000_000L;
+                retiring.add(old, now, grace);
+            }
+        }
+        return 1;
+    }
+
+    /** Polls the replaced proxies for their last answers; closes each once it has none waiting, or its time is up. */
+    private int pollRetiring() throws IOException {
+        return retiring.isEmpty() ? 0 : retiring.poll(now);
+    }
+
     /** The proxy of virtual server {@code index}, {@code null} when it proxies nothing. */
     Proxy proxy(int index) {
         Proxy[] by = proxies;
@@ -299,7 +361,8 @@ final class AuthAgent implements Agent, Proxy.Replies {
     @Override
     public int doWork() throws IOException {
         now = clock.nanoTime();
-        int work = sockets.receive(RECEIVE_BATCH);
+        int work = swapProxies(); // a reload's new proxies first, so no request goes to a replaced one (ADR 0078)
+        work += sockets.receive(RECEIVE_BATCH);
         if (radsec != null) {
             // a stream's request waits in the ring while every slot is taken: the RadSec agent then stops reading that
             // connection and TCP holds the NAS back, so nothing is dropped as busy (a datagram is: the NAS resends it)
@@ -314,9 +377,11 @@ final class AuthAgent implements Agent, Proxy.Replies {
                 work += tacacs.toAuth.read(tacacsHandler, room);
             }
         }
-        for (int i = 0; i < distinctProxies.length; i++) {
-            work += distinctProxies[i].poll(now);
+        Proxy[] polled = distinctProxies;
+        for (int i = 0; i < polled.length; i++) {
+            work += polled[i].poll(now);
         }
+        work += pollRetiring();
         for (Integer id = slots.done.poll(); id != null; id = slots.done.poll()) {
             done(id);
             work++;
@@ -543,6 +608,19 @@ final class AuthAgent implements Agent, Proxy.Replies {
     public void onClose() {
         for (Proxy p : distinctProxies) {
             p.close();
+        }
+        retiring.closeAll();
+        ProxySwap waiting = pendingSwap; // built by a reload the agent never took: closed with it
+        if (waiting != null) {
+            pendingSwap = null;
+            if (waiting.defaults != null) {
+                waiting.defaults.close();
+            }
+            for (Proxy p : waiting.byIndex) {
+                if (p != null) {
+                    p.close();
+                }
+            }
         }
         stats.bound(false);
         sockets.close();

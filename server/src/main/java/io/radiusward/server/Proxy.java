@@ -40,7 +40,7 @@ import org.apache.logging.log4j.Logger;
  * <p>A home server that has answered nothing for {@code proxy.dead.after} while requests were waiting is dead: pools
  * skip it until it answers one of the Status-Server probes every server gets every {@code proxy.status.interval}.
  */
-final class Proxy {
+final class Proxy implements ProxyRetirement.Retirable {
 
     private static final Logger LOG = LogManager.getLogger(Proxy.class);
 
@@ -178,8 +178,17 @@ final class Proxy {
         freeCount = capacity;
     }
 
+    /** Proxies with an open socket, of every server in this JVM; for tests that nothing is left open. */
+    private static final java.util.concurrent.atomic.AtomicInteger OPEN =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    static int openNow() {
+        return OPEN.get();
+    }
+
     void open(String host) throws IOException {
         channel = DatagramChannel.open();
+        OPEN.incrementAndGet(); // closed by close(), which takes it off again
         channel.bind(new InetSocketAddress(host, 0));
         channel.configureBlocking(false);
         selector = java.nio.channels.Selector.open();
@@ -356,7 +365,8 @@ final class Proxy {
     }
 
     /** Answers from home servers, timeouts, health; returns the work done. */
-    int poll(long now) throws IOException {
+    @Override
+    public int poll(long now) throws IOException {
         this.now = now;
         int work = 0;
         work += selector.selectNow(keyHandler); // without the selected-key set's iterator: no allocation
@@ -495,7 +505,8 @@ final class Proxy {
         free[freeCount++] = slot;
     }
 
-    int inFlight() {
+    @Override
+    public int inFlight() {
         return capacity - freeCount;
     }
 
@@ -512,7 +523,28 @@ final class Proxy {
         homes.writeMetrics(w, radiusServer);
     }
 
-    void close() {
+    private boolean closed;
+
+    /** Its realms found in DNS, {@code null} without discovery; for tests. */
+    DiscoveredRealms discovered() {
+        return discovered;
+    }
+
+    /** Whether it was closed; for tests. */
+    synchronized boolean closed() {
+        return closed;
+    }
+
+    /** Closes its socket, connections and lookups; once (a reload may hand it over and close it later). */
+    @Override
+    public synchronized void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        if (channel != null) {
+            OPEN.decrementAndGet();
+        }
         if (discovered != null) {
             discovered.close();
         }

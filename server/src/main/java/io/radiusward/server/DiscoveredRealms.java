@@ -135,6 +135,11 @@ final class DiscoveredRealms implements AutoCloseable {
         }
     }
 
+    /** Whether its lookups were shut down; for tests. */
+    boolean closed() {
+        return lookups.isShutdown();
+    }
+
     @Override
     public void close() {
         lookups.shutdownNow();

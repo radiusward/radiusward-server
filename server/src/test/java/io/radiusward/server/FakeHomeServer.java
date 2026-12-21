@@ -52,6 +52,11 @@ final class FakeHomeServer implements AutoCloseable {
     final List<Seen> requests = new CopyOnWriteArrayList<>();
     final AtomicInteger statusServers = new AtomicInteger();
     volatile Mode mode = Mode.ACCEPT;
+    /** How long it takes to answer an Access-Request: a request stays in flight that long. */
+    volatile long delayMillis;
+    /** Access-Requests arrived, counted before the delay. */
+    final AtomicInteger arrived = new AtomicInteger();
+
     private final Thread thread;
 
     FakeHomeServer(String secret) throws Exception {
@@ -90,6 +95,10 @@ final class FakeHomeServer implements AutoCloseable {
                         channel.send(ByteBuffer.wrap(answer(p, bytes, RadiusCode.ACCESS_ACCEPT, true)), from);
                     }
                     continue;
+                }
+                arrived.incrementAndGet();
+                if (delayMillis > 0) {
+                    Thread.sleep(delayMillis);
                 }
                 String password = null;
                 if (p.findAttribute(2) >= 0) {

@@ -788,17 +788,19 @@ class VirtualServersIT {
             assertThat(radius.notExposed(radius.virtualServers().named("lounge")))
                     .isEmpty();
 
-            // 6. a new virtual server with proxy settings of its own waits for a restart
+            // 6. a new virtual server with proxy settings of its own comes with a reload (ADR 0078)
             Map<String, String> proxied = new HashMap<>(settings);
             proxied.putAll(Map.of(
                     "virtual-server.pier2.accounting.port", "0",
                     "virtual-server.pier2.auth.port", "0",
                     "virtual-server.pier2.proxy.enabled", "false"));
-            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> radius.reload(Config.of(proxied))))
-                    .hasMessageContaining("starts with a restart");
-            assertThat(radius.virtualServers().named("pier2"))
-                    .as("nothing reloaded")
-                    .isNull();
+            radius.reload(Config.of(proxied));
+            VirtualServers.VirtualServer pier2 = radius.virtualServers().named("pier2");
+            assertThat(pier2).as("reloaded").isNotNull();
+            Await.until(
+                    Duration.ofSeconds(5),
+                    "pier2's proxy taken",
+                    () -> radius.authAgent().proxy(pier2.index()) == null);
         }
     }
 }
