@@ -53,7 +53,23 @@ final class AuthLog implements AutoCloseable {
             boolean accepted,
             String reason,
             String protocol,
-            String command) {
+            String command,
+            String method,
+            String nasPortType) {
+
+        /** An entry without its method and NAS-Port-Type. */
+        Entry(
+                Instant time,
+                String virtualServer,
+                String nas,
+                String user,
+                String station,
+                boolean accepted,
+                String reason,
+                String protocol,
+                String command) {
+            this(time, virtualServer, nas, user, station, accepted, reason, protocol, command, null, null);
+        }
 
         /** A RADIUS login of virtual server {@code virtualServer}. */
         Entry(
@@ -89,10 +105,26 @@ final class AuthLog implements AutoCloseable {
     static final String CREATE_TABLE = "CREATE TABLE IF NOT EXISTS %1$s (id bigserial PRIMARY KEY,"
             + " authdate timestamptz NOT NULL, nas text NOT NULL, username text, calling_station_id text,"
             + " reply text NOT NULL, reason text, virtual_server text NOT NULL DEFAULT 'default',"
-            + " protocol text NOT NULL DEFAULT 'radius', command text);"
+            + " protocol text NOT NULL DEFAULT 'radius', command text, server_id integer, method text,"
+            + " nas_port_type text);"
             + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS virtual_server text NOT NULL DEFAULT 'default';"
             + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS protocol text NOT NULL DEFAULT 'radius';"
-            + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS command text";
+            + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS command text;"
+            + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS server_id integer;"
+            + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS method text;"
+            + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS nas_port_type text;"
+            + " CREATE INDEX IF NOT EXISTS %2$s_authdate ON %1$s (authdate)";
+
+    private final int serverId;
+
+    /**
+     * The INSERT, built once from {@code auth.log.sql.table}, which {@link #from} accepts only as a plain identifier
+     * ({@code [schema.]name}): no value of an entry is ever part of the statement's text.
+     */
+    private final String insert;
+
+    /** The table's CREATE and column additions, built once like {@link #insert}. */
+    private final String create;
 
     private final ArrayBlockingQueue<Entry> queue;
     private final Path dir;
@@ -107,6 +139,16 @@ final class AuthLog implements AutoCloseable {
     private boolean tableReady;
 
     AuthLog(int capacity, Path dir, String url, Properties properties, String table) {
+        this(capacity, dir, url, properties, table, 0);
+    }
+
+    /** @param serverId this RADIUS server's {@code server.id}, written with each entry: which server answered */
+    AuthLog(int capacity, Path dir, String url, Properties properties, String table, int serverId) {
+        this.serverId = serverId;
+        this.create = CREATE_TABLE.formatted(table, table.replace('.', '_'));
+        this.insert = "INSERT INTO " + table + " (authdate, nas, username, calling_station_id, reply, reason,"
+                + " virtual_server, protocol, command, server_id, method, nas_port_type)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         this.queue = new ArrayBlockingQueue<>(capacity);
         this.dir = dir;
         this.url = url;
@@ -132,7 +174,8 @@ final class AuthLog implements AutoCloseable {
         Properties properties = new Properties();
         properties.setProperty("user", config.string("auth.log.sql.user", ""));
         properties.setProperty("password", config.string("auth.log.sql.password", ""));
-        return new AuthLog(capacity, dir, url.isEmpty() ? null : url, properties, table);
+        return new AuthLog(
+                capacity, dir, url.isEmpty() ? null : url, properties, table, config.integer("server.id", 1));
     }
 
     /** Offers an entry; {@code false} (and counted) if the queue is full. */
@@ -213,13 +256,11 @@ final class AuthLog implements AutoCloseable {
         try (Connection c = DriverManager.getConnection(url, properties)) {
             if (!tableReady) {
                 try (Statement s = c.createStatement()) {
-                    s.execute(CREATE_TABLE.formatted(table));
+                    s.execute(create);
                 }
                 tableReady = true;
             }
-            try (PreparedStatement s = c.prepareStatement("INSERT INTO " + table
-                    + " (authdate, nas, username, calling_station_id, reply, reason, virtual_server, protocol,"
-                    + " command) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+            try (PreparedStatement s = c.prepareStatement(insert)) {
                 for (Entry e : batch) {
                     s.setTimestamp(1, Timestamp.from(e.time()));
                     s.setString(2, e.nas());
@@ -230,6 +271,9 @@ final class AuthLog implements AutoCloseable {
                     s.setString(7, e.virtualServer());
                     s.setString(8, e.protocol());
                     s.setString(9, e.command());
+                    s.setInt(10, serverId);
+                    s.setString(11, e.method());
+                    s.setString(12, e.nasPortType());
                     s.addBatch();
                 }
                 s.executeBatch();
@@ -252,6 +296,12 @@ final class AuthLog implements AutoCloseable {
                 .field("result", e.accepted() ? "accept" : "reject");
         if (e.reason() != null) {
             json.field("reason", e.reason());
+        }
+        if (e.method() != null) {
+            json.field("method", e.method());
+        }
+        if (e.nasPortType() != null) {
+            json.field("nasPortType", e.nasPortType());
         }
         if (!RADIUS.equals(e.protocol())) { // RADIUS lines as before
             json.field("protocol", e.protocol());

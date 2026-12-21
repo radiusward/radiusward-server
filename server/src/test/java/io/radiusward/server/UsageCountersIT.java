@@ -142,8 +142,20 @@ class UsageCountersIT {
                     "TACACS+ authorization of reload: denied by line 9",
                     AuthLog.TACACS,
                     "reload"));
-            Await.until(Duration.ofSeconds(5), "the entries written", () -> log.written() == 4);
-            assertThat(log.written()).isEqualTo(4);
+            log.record(new AuthLog.Entry(
+                    Instant.parse("2027-01-15T08:00:04Z"),
+                    "default",
+                    "edge",
+                    "erin",
+                    null,
+                    false,
+                    "wrong password",
+                    AuthLog.RADIUS,
+                    null,
+                    "PAP",
+                    "Ethernet"));
+            Await.until(Duration.ofSeconds(5), "the entries written", () -> log.written() == 5);
+            assertThat(log.written()).isEqualTo(5);
         }
         try (Connection c = postgres.connect();
                 Statement s = c.createStatement();
@@ -155,7 +167,13 @@ class UsageCountersIT {
             }
             assertThat(rows)
                     .as("the column added to the older table, its row default's (ADR 0074, V4)")
-                    .containsExactly("earlier default", "alice default", "bob default", "anna harbour", "dave harbour");
+                    .containsExactly(
+                            "earlier default",
+                            "alice default",
+                            "bob default",
+                            "anna harbour",
+                            "dave harbour",
+                            "erin default");
             try (java.sql.ResultSet p = s.executeQuery(
                     "SELECT username, protocol, coalesce(command, '-') FROM auth_log ORDER BY authdate")) {
                 java.util.List<String> kinds = new java.util.ArrayList<>();
@@ -169,9 +187,27 @@ class UsageCountersIT {
                                 "alice radius -",
                                 "bob radius -",
                                 "anna radius -",
-                                "dave tacacs reload");
+                                "dave tacacs reload",
+                                "erin radius -");
             }
-            s.execute("DELETE FROM auth_log WHERE username IN ('earlier', 'anna', 'dave')");
+            try (java.sql.ResultSet d = s.executeQuery("SELECT coalesce(server_id::text, '-'), coalesce(method, '-'),"
+                    + " coalesce(nas_port_type, '-') FROM auth_log WHERE username IN ('earlier', 'erin')"
+                    + " ORDER BY authdate")) {
+                java.util.List<String> details = new java.util.ArrayList<>();
+                while (d.next()) {
+                    details.add(d.getString(1) + " " + d.getString(2) + " " + d.getString(3));
+                }
+                assertThat(details)
+                        .as(
+                                "which server answered (server.id, here 1), the method and the port type; an older row none")
+                        .containsExactly("- - -", "1 PAP Ethernet");
+            }
+            try (java.sql.ResultSet x = s.executeQuery(
+                    "SELECT count(*) FROM pg_indexes WHERE tablename = 'auth_log' AND indexname = 'auth_log_authdate'")) {
+                x.next();
+                assertThat(x.getInt(1)).as("searched by time: indexed").isEqualTo(1);
+            }
+            s.execute("DELETE FROM auth_log WHERE username IN ('earlier', 'anna', 'dave', 'erin')");
         }
         try (Connection c = postgres.connect();
                 Statement s = c.createStatement();

@@ -97,7 +97,7 @@ final class InnerCredentials {
             if (p.attribute().equalsIgnoreCase(PasswordCheck.CLEARTEXT)) {
                 boolean matches =
                         EapMd5.chapMatches(identifier, p.value().getBytes(StandardCharsets.UTF_8), challenge, response);
-                return new EapMethod.Inner(matches ? AccessHandler.ACCEPT : AccessHandler.REJECT, null);
+                return matches ? new EapMethod.Inner(AccessHandler.ACCEPT, null) : wrong(auth.context());
             }
         }
         return new EapMethod.Inner(AccessHandler.REJECT, null);
@@ -117,7 +117,7 @@ final class InnerCredentials {
                         stores.get().verifiers().get(verifier).verifyMsChap(user, challenge, ntResponse, v2);
                 return r.accepted() && r.ntHashHash() != null
                         ? new EapMethod.Inner(AccessHandler.ACCEPT, r.ntHashHash())
-                        : new EapMethod.Inner(AccessHandler.REJECT, null);
+                        : wrong(context);
             } catch (StoreUnavailableException e) {
                 once.warn(
                         "verifier-unavailable:" + verifier + ":" + e.getMessage(),
@@ -130,7 +130,7 @@ final class InnerCredentials {
         byte[] ntHash = msChap.localNtHash(a.found(), a.passwords());
         if (ntHash == null
                 || !java.security.MessageDigest.isEqual(MsChap.challengeResponse(challenge, ntHash), ntResponse)) {
-            return new EapMethod.Inner(AccessHandler.REJECT, null);
+            return wrong(context);
         }
         return new EapMethod.Inner(AccessHandler.ACCEPT, MsChap.ntHashHash(ntHash));
     }
@@ -152,15 +152,13 @@ final class InnerCredentials {
         String verifier = passwords.verifierFor(a.authType(), a.found().store(), a.passwords());
         if (verifier != null) {
             try {
-                return new EapMethod.Inner(
-                        stores.get()
-                                        .verifiers()
-                                        .get(verifier)
-                                        .verifyPassword(user, password)
-                                        .accepted()
-                                ? AccessHandler.ACCEPT
-                                : AccessHandler.REJECT,
-                        null);
+                return stores.get()
+                                .verifiers()
+                                .get(verifier)
+                                .verifyPassword(user, password)
+                                .accepted()
+                        ? new EapMethod.Inner(AccessHandler.ACCEPT, null)
+                        : wrong(context);
             } catch (StoreUnavailableException e) {
                 once.warn(
                         "verifier-unavailable:" + verifier + ":" + e.getMessage(),
@@ -170,10 +168,14 @@ final class InnerCredentials {
                 return new EapMethod.Inner(AccessHandler.DROP, null);
             }
         }
-        return new EapMethod.Inner(
-                passwords.checkPassword(auth, a.found(), user, a.passwords(), password)
-                        ? AccessHandler.ACCEPT
-                        : AccessHandler.REJECT,
-                null);
+        return passwords.checkPassword(auth, a.found(), user, a.passwords(), password)
+                ? new EapMethod.Inner(AccessHandler.ACCEPT, null)
+                : wrong(context);
+    }
+
+    /** A wrong password inside a tunnel, said in the authentication log (ADR 0058). */
+    private static EapMethod.Inner wrong(AccessContext context) {
+        StoreAccessHandler.because(context, "wrong password", "");
+        return new EapMethod.Inner(AccessHandler.REJECT, null);
     }
 }

@@ -31,6 +31,10 @@ public final class AccessContext {
 
     private Tracer.Trace trace;
     private String reason;
+
+    /** The login's method as the handler named it ({@code PAP}, {@code EAP-TLS}, …); a constant, {@code null}: unknown. */
+    private String method;
+
     private boolean dry; // a test of a login (V5g): nothing leased or reserved
 
     /** Whether this request is a test of a login, decided without leasing an address or holding a place. */
@@ -54,6 +58,15 @@ public final class AccessContext {
         }
     }
 
+    String method() {
+        return method;
+    }
+
+    /** Records the method: a constant string, so nothing is allocated per request (ADR 0058). */
+    void method(String method) {
+        this.method = method;
+    }
+
     /** The trace of this request (ADR 0052), {@code null} when it is not traced. */
     Tracer.Trace trace() {
         return trace;
@@ -66,6 +79,7 @@ public final class AccessContext {
     void reset(DirectBuffer buffer, int offset, int length, NasClient nas) {
         trace = null;
         reason = null;
+        method = null;
         dry = false;
         request.wrap(buffer, offset, length);
         this.nas = nas;

@@ -104,12 +104,14 @@ final class PasswordChecks {
             if (MsChapAuthenticator.isMsChap(method)) {
                 r = MsChapAuthenticator.request(context.request(), method);
                 if (r == null) {
+                    StoreAccessHandler.because(context, "no password in the request", "");
                     return AccessHandler.REJECT;
                 }
                 result = verifier.verifyMsChap(userName, r.challenge(), r.ntResponse(), r.v2());
             } else if (method == AccessRequests.METHOD_PAP) {
                 byte[] password = auth.papPassword();
                 if (password == null) {
+                    StoreAccessHandler.because(context, "no password in the request", "");
                     return AccessHandler.REJECT;
                 }
                 try {
@@ -126,6 +128,7 @@ final class PasswordChecks {
                         "verifier {} cannot check this method ({}): rejected",
                         name,
                         StoreAccessHandler.methodName(method));
+                StoreAccessHandler.because(context, "the verifier cannot check this method", "");
                 return AccessHandler.REJECT;
             }
             if (!result.accepted()) {
@@ -166,6 +169,7 @@ final class PasswordChecks {
                         "CHAP request for store {}, which does not allow CHAP"
                                 + " (auth.store.<name>.chap = true needs cleartext passwords): rejected",
                         found.store());
+                StoreAccessHandler.because(context, "CHAP not allowed for the user's store", "");
                 return false;
             }
             for (int i = 0, n = passwords.size(); i < n; i++) { // no iterator per request
@@ -176,10 +180,12 @@ final class PasswordChecks {
                             == AccessRequests.CHAP_MATCH;
                 }
             }
+            StoreAccessHandler.because(context, "no cleartext password stored, which CHAP needs", "");
             return false;
         }
         byte[] password = auth.papPassword();
         if (password == null) {
+            StoreAccessHandler.because(context, "no password in the request", "");
             return false;
         }
         try {
