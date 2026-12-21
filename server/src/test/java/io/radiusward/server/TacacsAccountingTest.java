@@ -147,6 +147,19 @@ class TacacsAccountingTest {
         return seen;
     }
 
+    /**
+     * The commands that reach the cluster, until {@code count} have: kept across polls, since reading the ring takes
+     * them out — a record that arrived on an earlier poll than the other is not lost.
+     */
+    private List<Long> awaitCommands(int count, String what) {
+        List<Long> seen = new ArrayList<>();
+        Await.until(TIMEOUT, what, () -> {
+            seen.addAll(commands());
+            return seen.size() >= count;
+        });
+        return seen;
+    }
+
     /** Answers the command with {@code correlationId} as the cluster would, with {@code outcome}. */
     private void answer(long correlationId, TacacsAccountingOutcome outcome) {
         UnsafeBuffer out = new UnsafeBuffer(new byte[64]);
@@ -231,15 +244,12 @@ class TacacsAccountingTest {
                     TIMEOUT,
                     "both records with the cluster",
                     () -> agent.pending().inUse() == 2);
-            List<Long> first = commands();
+            List<Long> first = awaitCommands(2, "both records in the ring");
             assertThat(first).hasSize(2);
 
             assertThat(cluster.fromCluster.write(TacacsClusterLink.NEW_LEADER_MSG, new UnsafeBuffer(new byte[1]), 0, 1))
                     .isTrue();
-            List<Long> again = Await.value(TIMEOUT, "the records sent again", () -> {
-                List<Long> seen = commands();
-                return seen.size() == 2 ? seen : null;
-            });
+            List<Long> again = awaitCommands(2, "the records sent again");
             assertThat(again).as("the same commands, as kept").containsExactlyInAnyOrderElementsOf(first);
 
             answer(first.get(0), TacacsAccountingOutcome.APPLIED);
@@ -263,10 +273,7 @@ class TacacsAccountingTest {
         try (TacacsTestClient device = device()) {
             device.send(device.acctRequest(0x51, Tacacs.FLAG_SINGLE_CONNECT, "task_id=1"));
             device.send(device.acctRequest(0x52, Tacacs.FLAG_SINGLE_CONNECT, "task_id=2"));
-            List<Long> sent = Await.value(TIMEOUT, "both records with the cluster", () -> {
-                List<Long> seen = commands();
-                return seen.size() == 2 ? seen : null;
-            });
+            List<Long> sent = awaitCommands(2, "both records with the cluster");
             answer(sent.get(0), TacacsAccountingOutcome.EXPORT_LAG);
             answer(sent.get(1), TacacsAccountingOutcome.UNSUPPORTED);
             Reply lag = acctReply(device.receive(), 0x51);
