@@ -431,8 +431,8 @@ final class ConfigWrites {
                     422,
                     List.of(new Problem(
                             "secrets." + key,
-                            "not a secret setting: secrets are auth.* and"
-                                    + " proxy.* passwords, secrets and tokens")));
+                            "not a secret setting: secrets are auth.*, proxy.* and"
+                                    + " home.* passwords, secrets and tokens")));
         }
     }
 

@@ -10,6 +10,7 @@ import io.radiusward.radius.dictionary.Dictionary;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.agrona.CloseHelper;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -37,6 +38,10 @@ final class ServerReload {
     private final TacacsAgent tacacsAgent; // null without TACACS+
     private final Dictionary dictionary;
     private final int workers;
+    private final CoaRelay coaRelay; // null without one
+
+    /** Each virtual server's proxy settings as running, by name (ADR 0078): what a reload compares with. */
+    private volatile Map<String, java.util.SortedMap<String, String>> proxySettings = Map.of();
 
     ServerReload(
             VirtualServerDirectory directory,
@@ -48,7 +53,9 @@ final class ServerReload {
             RadsecAgent radsecAgent,
             TacacsAgent tacacsAgent,
             Dictionary dictionary,
-            int workers) {
+            int workers,
+            CoaRelay coaRelay) {
+        this.coaRelay = coaRelay;
         this.directory = directory;
         this.registry = registry;
         this.handler = handler;
@@ -91,10 +98,6 @@ final class ServerReload {
                         + " own (virtual-server." + v.name() + ".tacacs.tls.*) or default's, and default's is not in"
                         + " use (it comes with a restart); nothing was reloaded");
             }
-            if (v.index() > 0 && current.byIndex(v.index()) == null && VirtualServerProxy.own(raw, v.name())) {
-                throw new ConfigException("virtual-server." + v.name() + ".proxy: a new virtual server with proxy"
-                        + " settings of its own starts with a restart; nothing was reloaded");
-            }
         }
         return next;
     }
@@ -122,6 +125,20 @@ final class ServerReload {
                 throw new ConfigException(m.startsWith("auth.") ? "virtual-server." + v.name() + "." + m : m, e);
             }
         }
+    }
+
+    /** The proxy settings the server started with (ADR 0078): a reload replaces only the proxies whose settings change. */
+    void proxiesStartedWith(Config config) {
+        proxySettings = proxySettingsOf(config);
+    }
+
+    private static Map<String, java.util.SortedMap<String, String>> proxySettingsOf(Config config) {
+        Map<String, java.util.SortedMap<String, String>> out = new java.util.HashMap<>();
+        out.put(VirtualServers.DEFAULT, VirtualServerProxy.settings(config, VirtualServers.DEFAULT));
+        for (String name : config.names("virtual-server")) {
+            out.put(name, VirtualServerProxy.settings(config, name));
+        }
+        return Map.copyOf(out);
     }
 
     /**
@@ -164,6 +181,14 @@ final class ServerReload {
         private TacacsRules nextTacacs;
         /** The stream agents' entries, devices and certificates (S3, S4, S4b). */
         private final List<ReloadPart> parts = new ArrayList<>();
+        /** The proxies once committed (ADR 0078): default's, and every virtual server's by index. */
+        private ProxyConfig nextDefaults;
+
+        private ProxyConfig[] nextOwn;
+        private Proxy nextDefault;
+        private Proxy[] nextProxies;
+        private boolean defaultsChanged;
+        private final List<Integer> ownChanged = new ArrayList<>();
 
         private Plan(Config raw, VirtualServers current, VirtualServers next) {
             this.raw = raw;
@@ -221,6 +246,100 @@ final class ServerReload {
                     parts.add(agent.reloadPart(raw, fresh, next));
                 }
             }
+            buildProxies();
+        }
+
+        /**
+         * The proxies whose settings changed, built and opened anew (ADR 0078); those unchanged kept as they are. A
+         * setting that does not build refuses the reload before anything changed.
+         */
+        private void buildProxies() {
+            ProxyConfig defaults = ProxyConfig.from(raw);
+            if (authAgent == null) {
+                if (defaults.enabled()
+                        || java.util.Arrays.stream(VirtualServerProxy.from(raw, next))
+                                .anyMatch(c -> c != null && c.enabled())) {
+                    throw new ConfigException("proxy.enabled: needs server.auth.enabled, which changes with a restart;"
+                            + " nothing was reloaded");
+                }
+                return;
+            }
+            ProxyConfig[] own = VirtualServerProxy.from(raw, next); // names, pools and home servers checked
+            boolean relay = coaRelay != null;
+            if (defaults.coaRelay() != relay || (relay && defaults.coaPort() != coaRelay.configuredPort())) {
+                throw new ConfigException("proxy.coa.port: the CoA relay's listener (proxy.coa.port, and whether a home"
+                        + " server relays CoA at all) changes with a restart; nothing was reloaded");
+            }
+            Map<String, java.util.SortedMap<String, String>> running = proxySettings;
+            defaultsChanged = !VirtualServerProxy.settings(raw, VirtualServers.DEFAULT)
+                            .equals(running.getOrDefault(
+                                    VirtualServers.DEFAULT, java.util.Collections.emptySortedMap()))
+                    && (defaults.enabled() || authAgent.proxy() != null); // none before and none after: no change
+            nextDefaults = defaults;
+            nextOwn = own;
+            nextDefault = !defaultsChanged ? authAgent.proxy() : defaults.enabled() ? opened(defaults) : null;
+            nextProxies = new Proxy[next.size()];
+            nextProxies[0] = nextDefault;
+            for (int i = 1; i < nextProxies.length; i++) {
+                VirtualServers.VirtualServer v = next.byIndex(i);
+                if (v == null) {
+                    continue; // removed: nothing new reaches its index
+                }
+                if (own[i] == null) {
+                    nextProxies[i] = nextDefault; // default's realms
+                } else if (current.byIndex(i) != null
+                        && VirtualServerProxy.settings(raw, v.name())
+                                .equals(running.getOrDefault(v.name(), java.util.Collections.emptySortedMap()))) {
+                    nextProxies[i] = authAgent.proxy(i); // its own, unchanged: kept with its connections
+                } else {
+                    nextProxies[i] = own[i].enabled() ? opened(own[i]) : null;
+                    ownChanged.add(i);
+                }
+            }
+        }
+
+        /** A proxy of {@code config}, its socket open, closed again unless the plan is committed. */
+        private Proxy opened(ProxyConfig config) {
+            Proxy p = built(new Proxy(config, authAgent, config.requireMessageAuthenticator(), dictionary));
+            try {
+                authAgent.open(p);
+            } catch (java.io.IOException e) {
+                throw new ConfigException(
+                        "proxy: the socket to the home servers does not open: " + e.getMessage()
+                                + "; nothing was reloaded",
+                        e);
+            }
+            return p;
+        }
+
+        /** The new proxies in use: the agent takes them first in its next round; inner proxies and the CoA relay too. */
+        private void useProxies() {
+            if (authAgent == null) {
+                return;
+            }
+            authAgent.replaceProxies(nextDefault, nextProxies);
+            AccessHandler[] byIndex = nextHandlers;
+            if (defaultsChanged) {
+                InnerProxy inner = nextDefaults.enabled() && nextDefaults.inner() ? new InnerProxy(nextDefaults) : null;
+                if (stores != null) {
+                    stores.proxyInner(inner); // ADR 0044: default's inner users go to its new realms
+                }
+                for (int i = 1; byIndex != null && i < byIndex.length; i++) {
+                    if (nextOwn[i] == null && byIndex[i] != handler && byIndex[i] instanceof StoreAccessHandler s) {
+                        s.proxyInner(inner); // its own stores, default's realms
+                    }
+                }
+                if (coaRelay != null) {
+                    coaRelay.config(nextDefaults);
+                }
+            }
+            for (int i : ownChanged) {
+                ProxyConfig c = nextOwn[i];
+                if (byIndex != null && byIndex[i] != handler && byIndex[i] instanceof StoreAccessHandler s) {
+                    s.proxyInner(c.enabled() && c.inner() ? new InnerProxy(c) : null); // never default's realms
+                }
+            }
+            proxySettings = proxySettingsOf(raw);
         }
 
         /**
@@ -276,6 +395,7 @@ final class ServerReload {
             built.keep(); // from here on, what was built belongs to what uses it
             int before = registry.clients().size();
             String changes = ReloadSummary.of(current, next, registry, fresh); // before the registry is replaced
+            useProxies(); // before the directory: a new virtual server's first request finds its own proxy
             directory.publish(next); // the agent, the workers and CoA see the new virtual servers at once
             if (nextHandlers != null) {
                 handlers.replace(nextHandlers);
@@ -316,6 +436,15 @@ final class ServerReload {
                     + (stores != null ? ", stores: " + String.join(", ", nextStores.order()) : "")
                     + (nextTacacs != null ? ", TACACS+ rules: " + nextTacacs.size() : "")
                     + (own.isEmpty() ? "" : ", virtual servers with their own stores: " + own.size())
+                    + (defaultsChanged || !ownChanged.isEmpty()
+                            ? ", proxies replaced: " + (defaultsChanged ? "default" : "")
+                                    + (defaultsChanged && !ownChanged.isEmpty() ? ", " : "")
+                                    + String.join(
+                                            ", ",
+                                            ownChanged.stream()
+                                                    .map(i -> next.byIndex(i).name())
+                                                    .toList())
+                            : "")
                     + "; " + changes;
             LOG.info("configuration reloaded: {}", summary);
             return summary;

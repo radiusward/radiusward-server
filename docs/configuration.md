@@ -12,10 +12,13 @@ port to listen on may be 0: any free one; a server to reach, from 1). A choice, 
 accepted in any case. A value out of its range stops the start with the key, the range and the value named.
 Examples: [config/local](../config/local).
 
-RADIUS servers reload NAS entries, identity stores, counters, pools, TOTP, CUI, the reject delay, rules, the TACACS+ rules and trace conditions, and
+RADIUS servers reload NAS entries, identity stores, counters, pools, TOTP, CUI, the reject delay, rules, the TACACS+ rules and trace conditions, proxy settings ([ADR 0078](adr/0078-proxy-settings-reloaded.md)), and
 the [virtual servers](#virtual-servers-server) with their ports, connection pools, certificates, the NAS entries reached over RadSec, DTLS and TCP
 and the TACACS+ devices, on SIGHUP or `POST /reload` ([ADR 0054](adr/0054-config-reload.md)). `default`'s listeners and pools, which transports run and
-each virtual server's proxy settings need a restart; a reload that changes one of them is refused and says which.
+the CoA relay's listener (`proxy.coa.port`, and whether a home server relays CoA) need a restart; a reload that changes one of them is refused and says
+which. A reload that changes realms, pools or home servers builds new proxies for them and sends new requests there at once; the replaced ones answer
+their requests in flight, then close, and lose what a restart loses (connections, the home servers' status, realms found in DNS, their counters).
+Proxies whose settings did not change are kept as they are.
 
 ## Common
 
@@ -195,7 +198,7 @@ nas.harbour-aps.virtual-server = harbour-guests
   (`home.<id>.coa`) is relayed for `default`'s only, and looks the user and NAS up in every virtual server that uses
   `default`'s realms (one found in two is not delivered); the `radius` sink forwards the accounting of `default`'s
   virtual server only, unless its `virtual-servers` lists others. As for `default`, proxy settings change with a
-  restart.
+  reload ([ADR 0078](adr/0078-proxy-settings-reloaded.md)), and so does a new virtual server's.
 
   ```properties
   virtual-server.harbour-guests.proxy.enabled         = true
@@ -321,7 +324,7 @@ UPDATE radiusward_config.virtual_server
 ```
 
 - **The same validation** as the file's: a row is read by the same parser and applied by a reload, so what a reload
-  refuses (a new virtual server with proxy settings of its own) is refused here too.
+  refuses (an unknown pool of a realm, a home server name used twice) is refused here too.
 - **A row that does not validate** keeps its virtual server as it was (absent if it never validated); the others are
   applied. It is logged once per version and listed in `/state` (`configDatabase.refused`), as is a nested value and
   a name the file defines too (the file's is used).
@@ -334,7 +337,7 @@ UPDATE radiusward_config.virtual_server
   API and kept in `virtual_server_secret` sealed with AES-256-GCM under `config.secrets.key-file`, bound to the
   virtual server's name: the database, its backups and anyone reading them never see it. During a rotation the
   previous one is kept, sealed, with the time it stops being accepted.
-- **Secret settings** (V6e): an `auth.*` or `proxy.*` setting naming a password, a secret or a token (an identity
+- **Secret settings** (V6e): an `auth.*`, `proxy.*` or `home.*` setting naming a password, a secret or a token (an identity
   store's `password` or `bind.password`, a verifier's `machine.password`, an HTTP store's `token`, a home server's
   `secret`), and `auth.cui.key` and `auth.eap.sim.pseudonym.keys`, are sent in the write's `secrets`, not its
   `settings`: kept in `virtual_server_setting_secret`, sealed under `config.secrets.key-file` and bound to the virtual
@@ -380,7 +383,7 @@ rotation while the previous secret is still accepted (end the overlap first), on
 database checks it with the change, so of two servers rotating at once one is refused. The API answers on a thread of its
 own, so a slow database never holds up `/health` or `/ready`; a database failure is said without its host or user,
 which go to the log. Port state is `stale` by the database's clock; rows of a server gone for a day are removed.
-What only a restart changes (proxy settings of its own for a new virtual server) is refused before it is stored, and
+What a reload would refuse (a realm naming a pool that does not exist, the CoA relay's listener) is refused before it is stored, and
 so is a virtual server's own identity store that does not open (a users file that cannot be read, a store whose
 settings are wrong): each is built and closed again as a reload would, so the write answers why instead of being
 stored and not applied. A write that is

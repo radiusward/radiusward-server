@@ -79,5 +79,6 @@
 | [0075](0075-nas-entries-in-the-configuration-database.md) | NAS entries in the configuration database: every `nas.<name>.*` option as a row, secrets sealed apart and bound to their entry, applied as a reload on every transport, written through `/nas-clients` | Accepted |
 | [0076](0076-certificates-in-the-configuration-database.md) | Certificates in the configuration database: server certificates with sealed keys and CAs, checked before stored, named by `db:<name>` in TLS settings, loaded as files, written through `/certificates` | Accepted |
 | [0077](0077-devices-behind-a-nas-entry.md) | The devices behind a NAS entry: listed by the MAC in Called-Station-Id per server, verified requests only, a bounded lock-free table per entry, kept in the configuration database, `GET /nas-clients/{name}/devices` with the secret each sends during a rotation; devices registered or blocked, and unknown ones refused on request | Accepted |
+| [0078](0078-proxy-settings-reloaded.md) | Proxy settings reloaded: changed proxies built before the commit, replaced at once, the old ones polled until their requests in flight are done; unchanged ones kept with their connections; the CoA relay's listener still restart-only | Accepted |
 
 Format: context, decision, consequences. A superseded ADR stays and links to its replacement.

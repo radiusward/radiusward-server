@@ -37,6 +37,19 @@ final class VirtualServerProxy {
         return false;
     }
 
+    /**
+     * Every proxy setting of virtual server {@code name} as written ({@code default}'s: the sections at the top), to
+     * tell whether a reload changed them (ADR 0078).
+     */
+    static java.util.SortedMap<String, String> settings(Config config, String name) {
+        java.util.SortedMap<String, String> out = new java.util.TreeMap<>();
+        String prefix = VirtualServers.DEFAULT.equals(name) ? "" : "virtual-server." + name + ".";
+        for (String section : SECTIONS) {
+            config.subset(prefix + section + ".").forEach((k, v) -> out.put(section + "." + k, v));
+        }
+        return out;
+    }
+
     /** The configuration virtual server {@code name} proxies with: its own sections, or {@code config} itself. */
     static Config of(Config config, String name) {
         if (!own(config, name)) {

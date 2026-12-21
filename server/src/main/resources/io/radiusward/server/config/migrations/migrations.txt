@@ -11,3 +11,4 @@ V9__server_tls_state.sql
 V10__server_proxy_state.sql
 V11__nas_device_activity.sql
 V12__nas_device.sql
+V13__home_server_secret.sql

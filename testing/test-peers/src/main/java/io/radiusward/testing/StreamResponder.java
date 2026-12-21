@@ -73,6 +73,11 @@ public final class StreamResponder implements AutoCloseable {
         acceptor.start();
     }
 
+    /** Connections open now: a client that closed its connection is no longer counted. */
+    public int openConnections() {
+        return open.get();
+    }
+
     public String address() {
         return "127.0.0.1:" + server.getLocalPort();
     }
