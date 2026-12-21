@@ -76,7 +76,10 @@ class LoadedReportTest {
                 .isEmpty();
     }
 
+    private static final java.util.regex.Pattern SHA = java.util.regex.Pattern.compile("\"sha256\":\"([0-9a-f]+)\"");
+
     private static String sha(String report) {
-        return report.replaceAll(".*\"sha256\":\"([0-9a-f]+)\".*", "$1");
+        java.util.regex.Matcher m = SHA.matcher(report); // found, not matched over the whole report
+        return m.find() ? m.group(1) : "";
     }
 }
