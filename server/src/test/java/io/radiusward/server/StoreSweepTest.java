@@ -68,6 +68,11 @@ class StoreSweepTest extends HandlerFixture {
 
         /** Sessions answered by their key ({@code keyLo}); any other key is unknown. */
         final Map<Long, ClusterQueries.Session> byKey = new ConcurrentHashMap<>();
+        /** The keys ({@code keyLo}) an operator closed, and how a close is answered (closed: removed from byKey). */
+        final List<Long> closesAsked = new CopyOnWriteArrayList<>();
+
+        volatile io.radiusward.protocol.SessionCloseOutcome closeOutcome =
+                io.radiusward.protocol.SessionCloseOutcome.CLOSED;
 
         private final Thread thread;
         private volatile boolean closed;
@@ -125,6 +130,21 @@ class StoreSweepTest extends HandlerFixture {
                                         .nasId(s == null ? 0 : s.nasId());
                         byte[] identity = s == null ? new byte[0] : s.identity();
                         e.putIdentity(identity, 0, identity.length);
+                        queries.deliver(out, 0, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
+                    } else if (header.templateId() == io.radiusward.protocol.SessionCloseDecoder.TEMPLATE_ID) {
+                        io.radiusward.protocol.SessionCloseDecoder q = new io.radiusward.protocol.SessionCloseDecoder()
+                                .wrapAndApplyHeader(buffer, index, header);
+                        closesAsked.add(q.sessionKeyLo());
+                        io.radiusward.protocol.SessionCloseOutcome outcome = closeOutcome;
+                        if (outcome == io.radiusward.protocol.SessionCloseOutcome.CLOSED) {
+                            byKey.remove(q.sessionKeyLo());
+                        }
+                        UnsafeBuffer out = new UnsafeBuffer(new byte[64]);
+                        io.radiusward.protocol.SessionCloseResultEncoder e =
+                                new io.radiusward.protocol.SessionCloseResultEncoder()
+                                        .wrapAndApplyHeader(out, 0, new MessageHeaderEncoder())
+                                        .correlationId(q.correlationId())
+                                        .outcome(outcome);
                         queries.deliver(out, 0, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
                     } else if (header.templateId() == io.radiusward.protocol.SinkQueryDecoder.TEMPLATE_ID) {
                         io.radiusward.protocol.SinkQueryDecoder q =

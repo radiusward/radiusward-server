@@ -69,6 +69,8 @@ public final class AccountingService implements ClusteredService {
     private final io.radiusward.protocol.ActivateVersionResultEncoder activationEncoder =
             new io.radiusward.protocol.ActivateVersionResultEncoder();
     private final io.radiusward.protocol.SqnResultEncoder sqnEncoder = new io.radiusward.protocol.SqnResultEncoder();
+    private final io.radiusward.protocol.SessionCloseResultEncoder closeEncoder =
+            new io.radiusward.protocol.SessionCloseResultEncoder();
     private final io.radiusward.protocol.TacacsAccountingResultEncoder tacacsEncoder =
             new io.radiusward.protocol.TacacsAccountingResultEncoder();
     private final io.radiusward.protocol.AuthReservationResultEncoder reservationEncoder =
@@ -185,6 +187,8 @@ public final class AccountingService implements ClusteredService {
                 onAuthReservation(session, timestamp, buffer, offset, header);
             case io.radiusward.protocol.SqnNextDecoder.TEMPLATE_ID ->
                 onSqnNext(session, timestamp, buffer, offset, header);
+            case io.radiusward.protocol.SessionCloseDecoder.TEMPLATE_ID ->
+                onSessionClose(session, timestamp, buffer, offset, header);
             case io.radiusward.protocol.TacacsAccountingDecoder.TEMPLATE_ID ->
                 onTacacsAccounting(session, timestamp, buffer, offset, header);
             case StateQueryDecoder.TEMPLATE_ID -> queries.state(session, buffer, offset, headerDecoder);
@@ -266,6 +270,25 @@ public final class AccountingService implements ClusteredService {
                 .eventId(header.position());
         if (session != null) {
             reply(session, MessageHeaderEncoder.ENCODED_LENGTH + tacacsEncoder.encodedLength());
+        }
+    }
+
+    /** An operator closes a session (state version 13, ADR 0082); answered after the commit, like every command. */
+    private void onSessionClose(ClientSession session, long timestamp, DirectBuffer buffer, int offset, Header header) {
+        applier.apply(buffer, offset, header.position(), timestamp);
+        closeEncoder
+                .wrapAndApplyHeader(egressBuffer, 0, headerEncoder)
+                .correlationId(applier.closeRequest().correlationId())
+                .outcome(
+                        switch (applier.closeResult()) {
+                            case AccountingStateMachine.CLOSE_CLOSED ->
+                                io.radiusward.protocol.SessionCloseOutcome.CLOSED;
+                            case AccountingStateMachine.CLOSE_NOT_OPEN ->
+                                io.radiusward.protocol.SessionCloseOutcome.NOT_OPEN;
+                            default -> io.radiusward.protocol.SessionCloseOutcome.UNSUPPORTED;
+                        });
+        if (session != null) {
+            reply(session, MessageHeaderEncoder.ENCODED_LENGTH + closeEncoder.encodedLength());
         }
     }
 

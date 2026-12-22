@@ -226,7 +226,8 @@ final class ClusterClientAgent implements Agent, EgressListener {
             case io.radiusward.protocol.SessionReportDecoder.TEMPLATE_ID,
                     io.radiusward.protocol.UserSessionsReportDecoder.TEMPLATE_ID,
                     io.radiusward.protocol.SessionPageReportDecoder.TEMPLATE_ID,
-                    io.radiusward.protocol.SinkReportDecoder.TEMPLATE_ID -> {
+                    io.radiusward.protocol.SinkReportDecoder.TEMPLATE_ID,
+                    io.radiusward.protocol.SessionCloseResultDecoder.TEMPLATE_ID -> {
                 if (queries != null) {
                     queries.deliver(buffer, offset, length);
                 }

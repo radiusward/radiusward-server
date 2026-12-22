@@ -52,8 +52,14 @@ public final class LogApplier {
      */
     public static final int TACACS_ACCOUNTING = -8;
 
+    /** A {@code SessionClose}; {@link #closeResult()} holds the result (state version 13, ADR 0082). */
+    public static final int SESSION_CLOSE = -9;
+
     private final AccountingStateMachine machine;
     private final MessageHeaderDecoder headerDecoder = new MessageHeaderDecoder();
+    private final io.radiusward.protocol.SessionCloseDecoder closeDecoder =
+            new io.radiusward.protocol.SessionCloseDecoder();
+    private int closeResult;
     private final AccountingCommandDecoder commandDecoder = new AccountingCommandDecoder();
     private final AccountingCommandDecoder identityDecoder = new AccountingCommandDecoder();
     private final io.radiusward.protocol.MessageHeaderDecoder identityHeader =
@@ -154,8 +160,23 @@ public final class LogApplier {
                         tacacsDecoder.recordKeyHi(), tacacsDecoder.recordKeyLo(), position, timestamp);
                 yield TACACS_ACCOUNTING;
             }
+            case io.radiusward.protocol.SessionCloseDecoder.TEMPLATE_ID -> {
+                closeDecoder.wrapAndApplyHeader(buffer, offset, headerDecoder);
+                closeResult = machine.closeSession(closeDecoder.sessionKeyHi(), closeDecoder.sessionKeyLo(), timestamp);
+                yield SESSION_CLOSE;
+            }
             default -> NOT_A_COMMAND;
         };
+    }
+
+    /** The {@code SessionClose} decoded by the last {@link #apply} that returned {@link #SESSION_CLOSE}. */
+    public io.radiusward.protocol.SessionCloseDecoder closeRequest() {
+        return closeDecoder;
+    }
+
+    /** {@link AccountingStateMachine#closeSession} result of the last {@link #SESSION_CLOSE}. */
+    public int closeResult() {
+        return closeResult;
     }
 
     /** The {@code TacacsAccounting} decoded by the last {@link #apply} that returned {@link #TACACS_ACCOUNTING}. */

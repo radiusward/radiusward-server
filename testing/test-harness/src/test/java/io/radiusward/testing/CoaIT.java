@@ -328,6 +328,58 @@ class CoaIT {
         assertThat(requests()).isEmpty();
     }
 
+    /** ADR 0082: a session its NAS no longer has is closed in the cluster; an Interim from the NAS opens it again. */
+    @Test
+    void anOperatorClosesASessionTheNasNoLongerHas() throws Exception {
+        RadiusServer radiusServer = start(
+                RadsecConfig.DISABLED,
+                Map.of(),
+                LocalCluster.registry(io.radiusward.server.NasClient.Identity.CALLED_STATION_ID));
+        try (io.radiusward.tools.admin.AdminClient admin = cluster.admin()) {
+            Await.until(
+                    Duration.ofSeconds(20),
+                    "state version 13",
+                    () -> admin.state().activeVersion() >= 13);
+        }
+        int port = radiusServer.radiusPort();
+        nas.ack(port, apStart(21, "s-9", "gus", "a4-83-e7-00-11-29"));
+        String key = sessionKey("a4-83-e7-00-11-29", "s-9");
+        coaNas.clear();
+
+        HttpResponse<String> closed = post("/coa/close?session-key=" + key, "", TOKEN);
+        assertThat(closed.statusCode()).as(closed.body()).isEqualTo(200);
+        assertThat(closed.body()).isEqualTo("{\"result\":\"closed\"}");
+        assertThat(requests())
+                .as("the NAS is not asked: it no longer has the session")
+                .isEmpty();
+        assertThat(post("/coa/disconnect?session-key=" + key, "", TOKEN).body())
+                .as("no longer open in the cluster")
+                .isEqualTo("{\"sessions\":[]}");
+        assertThat(post("/coa/close?session-key=" + key, "", TOKEN).statusCode())
+                .as("closed already")
+                .isEqualTo(404);
+        assertThat(post("/coa/close?session-key=" + key, "", "wrong-token-of-sixteen")
+                        .statusCode())
+                .isEqualTo(401);
+
+        byte[] interim = PacketBuilder.accountingRequest(22)
+                .uint32(40, 3)
+                .attribute(44, "s-9")
+                .attribute(1, "gus")
+                .attribute(30, "a4-83-e7-00-11-29:Harbour-Guest")
+                .ipv4(4, "127.0.0.1")
+                .attribute(31, "aa-bb-cc-00-00-15")
+                .uint32(46, 120)
+                // now, as a NAS sends it: an Interim older than the tombstones never brings a session back
+                .uint32(55, System.currentTimeMillis() / 1000)
+                .secret(SessionIdentityIT.SECRET)
+                .build();
+        nas.ack(port, interim);
+        assertThat(post("/coa/disconnect?session-key=" + key, "", TOKEN).body())
+                .as("the NAS had it after all: its Interim opened it again, as after an idle timeout")
+                .contains("\"user\":\"gus\"");
+    }
+
     @Test
     void aNasOnRadsecGetsItOnItsConnection() throws Exception {
         TestPki pki = new TestPki(dir, "coa");

@@ -128,6 +128,39 @@ public final class ClusterQueries {
         return new Sinks(logPosition, List.copyOf(out));
     }
 
+    /** How {@link #close} ended: closed now, no open session with the key, or the cluster does not run it yet. */
+    public enum CloseOutcome {
+        CLOSED,
+        NOT_OPEN,
+        UNSUPPORTED
+    }
+
+    /**
+     * Closes the open session with this key as the idle timeout would (ADR 0082): its NAS no longer has it. A command
+     * in the log, answered after the commit; every member applies it at the same position.
+     */
+    public CloseOutcome close(long keyHi, long keyLo, Duration timeout) throws TimeoutException {
+        long id = correlation.incrementAndGet();
+        UnsafeBuffer b = new UnsafeBuffer(new byte[64]);
+        new io.radiusward.protocol.SessionCloseEncoder()
+                .wrapAndApplyHeader(b, 0, new MessageHeaderEncoder())
+                .correlationId(id)
+                .sessionKeyHi(keyHi)
+                .sessionKeyLo(keyLo);
+        byte[] reply = ask(
+                id,
+                b,
+                MessageHeaderEncoder.ENCODED_LENGTH + io.radiusward.protocol.SessionCloseEncoder.BLOCK_LENGTH,
+                timeout);
+        io.radiusward.protocol.SessionCloseResultDecoder d = new io.radiusward.protocol.SessionCloseResultDecoder()
+                .wrapAndApplyHeader(new UnsafeBuffer(reply), 0, new MessageHeaderDecoder());
+        return switch (d.outcome()) {
+            case CLOSED -> CloseOutcome.CLOSED;
+            case NOT_OPEN -> CloseOutcome.NOT_OPEN;
+            default -> CloseOutcome.UNSUPPORTED; // UNSUPPORTED, or a value a newer cluster added
+        };
+    }
+
     /** The session with this key, or {@code null} if the cluster does not know it. */
     public Session session(long keyHi, long keyLo, Duration timeout) throws TimeoutException {
         long id = correlation.incrementAndGet();

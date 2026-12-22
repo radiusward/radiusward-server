@@ -83,5 +83,6 @@
 | [0079](0079-operating-proxies-and-pools.md) | Operating proxies and pools: drain and resume a home server (kept in the configuration database), release a held lease, refuse unknown realms before the stores, a smaller pool range never hands out the addresses taken out | Accepted |
 | [0080](0080-what-each-server-loaded.md) | What each server loaded: its TACACS+ rules file (count, SHA-256, when, the last refused change and why) and its NAS entries (a checksum without secrets), reported to the configuration database and compared by `GET /loaded` | Accepted |
 | [0081](0081-tacacs-rules-read-and-checked.md) | TACACS+ rules read and checked through the API: `GET /tacacs/rules` as written with lines, the NAS entries nobody may log in to; `POST /tacacs/check` with the groups from the stores; the file stays their source | Accepted |
+| [0082](0082-closing-a-session-its-nas-no-longer-has.md) | Closing a session its NAS no longer has: `SessionClose` in the log, closed as the idle timeout would (state version 13), exported with `close_cause` operator; `POST /coa/close?session-key=` |
 
 Format: context, decision, consequences. A superseded ADR stays and links to its replacement.

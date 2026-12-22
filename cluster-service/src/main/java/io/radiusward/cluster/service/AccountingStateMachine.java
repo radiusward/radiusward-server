@@ -44,9 +44,17 @@ public final class AccountingStateMachine {
      * (ADR 0072); 10 TACACS+ accounting records (ADR 0070); 11 a sweep over its limit closes the idle sessions with
      * the smallest keys, not those in the lowest slots, which a member restored from a snapshot numbers differently;
      * 12 an Interim without progress still counts as the session seen, so a session reported with the same counters
-     * and no times does not idle out.
+     * and no times does not idle out; 13 an operator closes an open session the NAS no longer has ({@link
+     * #closeSession}, ADR 0082).
      */
-    public static final int STATE_VERSION = 12;
+    public static final int STATE_VERSION = 13;
+
+    /** {@link #closeSession}: the session was open and is closed now. */
+    public static final int CLOSE_CLOSED = 0;
+    /** {@link #closeSession}: no open session has the key. */
+    public static final int CLOSE_NOT_OPEN = 1;
+    /** {@link #closeSession} before state version 13 is active: nothing changed. */
+    public static final int CLOSE_UNSUPPORTED = 2;
 
     /** {@link #tacacsAccounting} before state version 10 is active: nothing recorded, nothing changed. */
     public static final int TACACS_UNSUPPORTED = -1;
@@ -241,6 +249,8 @@ public final class AccountingStateMachine {
     public interface SessionListener {
         int CAUSE_NAS_RESTART = 1;
         int CAUSE_IDLE_TIMEOUT = 2;
+        /** Closed by an operator (state version 13, ADR 0082). */
+        int CAUSE_OPERATOR = 3;
 
         void onSessionClosed(int slot, int cause, long now);
     }
@@ -714,6 +724,30 @@ public final class AccountingStateMachine {
             digest = mix(digest, 0x05e7_0003L, ended, now, 0);
         }
         return removed;
+    }
+
+    /**
+     * Closes the open session {@code hi}/{@code lo} as the idle timeout would (state version 13, ADR 0082): an operator
+     * found that its NAS no longer has it (Disconnect answered Session-Context-Not-Found, or the NAS is gone). Its
+     * Simultaneous-Use place and, once exported, its pool address are free again. Removed, not stopped: no tombstone,
+     * so a later event of the session (the NAS had it after all) opens it again, as after an idle timeout.
+     *
+     * @return {@link #CLOSE_CLOSED}, {@link #CLOSE_NOT_OPEN} or {@link #CLOSE_UNSUPPORTED}
+     */
+    public int closeSession(long hi, long lo, long now) {
+        if (!atLeast(13)) {
+            return CLOSE_UNSUPPORTED;
+        }
+        int slot = store.find(hi, lo);
+        if (slot < 0 || store.state(slot) != SessionStore.ACTIVE) {
+            return CLOSE_NOT_OPEN;
+        }
+        if (sessionListener != null) {
+            sessionListener.onSessionClosed(slot, SessionListener.CAUSE_OPERATOR, now);
+        }
+        store.remove(slot);
+        digest = mix(digest, 0x0c10_0013L, hi, lo, now);
+        return CLOSE_CLOSED;
     }
 
     // ---- snapshot support --------------------------------------------------------------------------

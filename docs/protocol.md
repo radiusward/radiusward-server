@@ -2,7 +2,7 @@
 
 SBE messages between RADIUS servers, the cluster and tools, plus the snapshot format. Schema:
 [`protocol/src/main/resources/sbe/radiusward-schema.xml`](../protocol/src/main/resources/sbe/radiusward-schema.xml)
-(schema id 7101, version 11, little endian); Java codecs are generated at build time into
+(schema id 7101, version 12, little endian); Java codecs are generated at build time into
 `io.radiusward.protocol`.
 
 ## Messages
@@ -64,6 +64,13 @@ compute keys the dedup state has never seen.
   `MEMBERS_NOT_READY`, `activeVersion`, `lowestSupportedVersion`).
 - `StateReport` appends `activeVersion`, `lowestSupportedVersion`; `SnapshotHeader` appends `activeVersion`,
   `clusterSize`; `MemberPositionChunk` appends `supportedVersion`, `hold`.
+
+### Closing a session (v12, ADR 0082)
+
+- `SessionClose` (`correlationId`, `sessionKeyHi`/`sessionKeyLo`) → `SessionCloseResult` (`correlationId`, `outcome`
+  `CLOSED` \| `NOT_OPEN` \| `UNSUPPORTED`), sent after the commit. An operator closes an open session its NAS no
+  longer has, as the idle timeout would; before state version 13 is active the result is `UNSUPPORTED` and nothing
+  changes.
 
 ### TACACS+ accounting (v9, ADR 0070)
 

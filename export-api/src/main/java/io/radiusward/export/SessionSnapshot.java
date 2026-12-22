@@ -127,6 +127,8 @@ public record SessionSnapshot(
         /** Accounting-On/Off of the NAS */
         NAS_RESTART,
         /** no event for the idle timeout (lost Stop) */
-        IDLE_TIMEOUT
+        IDLE_TIMEOUT,
+        /** closed by an operator: its NAS no longer had it (ADR 0082) */
+        OPERATOR
     }
 }

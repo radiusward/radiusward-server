@@ -35,7 +35,9 @@ put the plug-in and its driver into `export.plugins.dir` (`/opt/radiusward/plugi
   `radiusward admin export-schema > schema.sql` (`--type config` for the RADIUS servers' configuration database), apply it, set `schema.manage=validate` (checks the version and
   checksums) or `none`.
 - **Sessions:** `accounting_session` holds open and closed sessions; `close_cause` 1 Stop, 2 NAS restart, 3 idle
-  timeout (lost Stop; `stopped_at` is then the last event, or from state version 12 the last Interim even without progress). Closed sessions are kept forever unless
+  timeout (lost Stop; `stopped_at` is then the last event, or from state version 12 the last Interim even without progress),
+  4 closed by an operator because its NAS no longer had it (`POST /coa/close`, state version 13,
+  [ADR 0082](../adr/0082-closing-a-session-its-nas-no-longer-has.md); `stopped_at` its last event). Closed sessions are kept forever unless
   `sessions.retention` is set (e.g. `400d`). `nas_id` is the NAS entry, `nas_device` the device behind it when the
   entry sets `identity`, `virtual_server` the [virtual server](../configuration.md#virtual-servers-server) its requests
   arrived on (`default` for rows from before virtual servers); `acct_multi_session_id` links the sessions of one client across access points or links

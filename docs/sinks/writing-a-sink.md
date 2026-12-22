@@ -38,8 +38,9 @@ attributes: `common(raw)` for typed columns, `json(raw, exclude)` for the canoni
 | TACACS+ records | **insert if absent** by `eventId`, the record key | the same; and a record a device sends again long after is committed again, with the same key |
 | sessions | **update only if newer** by `projectionVersion` | replays and late batches must never move a session back |
 
-`stoppedAt` is when the session ended: its Stop, the NAS's Accounting-On/Off, or for `IDLE_TIMEOUT` (lost Stop) its
-last event. `nasId` is the configured NAS entry and `nasDevice` the device behind it when the entry sets `identity`
+`stoppedAt` is when the session ended: its Stop, the NAS's Accounting-On/Off, or for `IDLE_TIMEOUT` (lost Stop) and
+`OPERATOR` (closed by an operator because its NAS no longer had it, [ADR 0082](../adr/0082-closing-a-session-its-nas-no-longer-has.md))
+its last event. `nasId` is the configured NAS entry and `nasDevice` the device behind it when the entry sets `identity`
 ([ADR 0019](../adr/0019-nas-device-identity.md)); keep a session's first `nasId`, and its stored `nasDevice` when a
 snapshot carries none. `virtualServer` is the virtual server the requests arrived on
 ([ADR 0074](../adr/0074-virtual-servers.md)): `default`, or another's name; a closure does not know it (`null`), so keep

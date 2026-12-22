@@ -10,7 +10,7 @@
 <sbe:messageSchema xmlns:sbe="http://fixprotocol.io/2016/sbe"
                    package="io.radiusward.protocol"
                    id="7101"
-                   version="11"
+                   version="12"
                    semanticVersion="6.0"
                    description="radiusward cluster protocol"
                    byteOrder="littleEndian">
@@ -65,6 +65,11 @@
             <validValue name="OK" description="sqn holds the subscriber's next sequence number">0</validValue>
             <validValue name="UNSUPPORTED" description="state version 8 is not active yet">1</validValue>
             <validValue name="CAPACITY" description="no room for another subscriber">2</validValue>
+        </enum>
+        <enum name="SessionCloseOutcome" encodingType="uint8" sinceVersion="12">
+            <validValue name="CLOSED" description="the session was open and is closed now">0</validValue>
+            <validValue name="NOT_OPEN" description="no open session has this key: ended already, or unknown">1</validValue>
+            <validValue name="UNSUPPORTED" description="state version 13 is not active yet: nothing changed">2</validValue>
         </enum>
         <enum name="OnMaxLag" encodingType="uint8" sinceVersion="2">
             <validValue name="BLOCK" description="stop acknowledging new accounting">0</validValue>
@@ -163,6 +168,18 @@
         <field name="correlationId" id="1" type="int64"/>
         <field name="outcome" id="2" type="SqnOutcome"/>
         <field name="sqn" id="3" type="int64" description="48 bits; meaningful with OK"/>
+    </sbe:message>
+
+    <!-- RADIUS server -> cluster -> RADIUS server: an operator closes a session the NAS no longer has (ADR 0082) -->
+    <sbe:message name="SessionClose" id="34" sinceVersion="12"
+                 description="Close one open session as the idle timeout would; answered after the commit">
+        <field name="correlationId" id="1" type="int64"/>
+        <field name="sessionKeyHi" id="2" type="int64"/>
+        <field name="sessionKeyLo" id="3" type="int64"/>
+    </sbe:message>
+    <sbe:message name="SessionCloseResult" id="35" sinceVersion="12">
+        <field name="correlationId" id="1" type="int64"/>
+        <field name="outcome" id="2" type="SessionCloseOutcome"/>
     </sbe:message>
 
     <!-- RADIUS server -> cluster -> RADIUS server: TACACS+ accounting (ADR 0070) -->

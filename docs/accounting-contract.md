@@ -91,7 +91,9 @@ Sinks are fed asynchronously from the committed log ([ADR 0017](adr/0017-exporte
   or the idle timeout. Duplicates and rejected events are never exported. A session closed by the idle timeout
   (lost Stop; `nas.<name>.idle.timeout`, default `service.idle.timeout`) ends at its last event or, from state
   version 12, its last Interim even without progress, not when it was noticed, so its duration is never inflated by
-  the timeout.
+  the timeout. From state version 13 an operator can close an open session its NAS no longer has (`POST /coa/close`,
+  [ADR 0082](adr/0082-closing-a-session-its-nas-no-longer-has.md)): closed as the idle timeout would, exported with
+  close cause `operator`, ending at its last event.
 - **Delivery** is at least once from the exporter's point of view and exactly once in the database: events are
   inserted only if absent (`event_id`), sessions updated only if newer (`projection_version`), and the sink's
   checkpoint is fenced by the exporter's lease epoch, so a replaced exporter cannot write.
