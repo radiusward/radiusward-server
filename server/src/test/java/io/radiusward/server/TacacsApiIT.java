@@ -32,7 +32,7 @@ class TacacsApiIT {
             devices aps      harbour-*
 
             commands show-only
-                deny    show (running-config|tech-support).*
+                deny    show (running-config|tech-support).*   # secrets in the configuration
                 permit  show(\\s+.*)?
                 deny    .*
 
@@ -105,7 +105,8 @@ class TacacsApiIT {
                         .contains(
                                 "{\"name\":\"aps\",\"line\":2,\"members\":[\"harbour-*\"],\"devices\":[\"harbour-ap\"]}")
                         .contains(
-                                "{\"line\":5,\"result\":\"deny\",\"pattern\":\"show (running-config|tech-support).*\"}")
+                                "{\"line\":5,\"result\":\"deny\",\"pattern\":\"show (running-config|tech-support).*\","
+                                        + "\"note\":\"secrets in the configuration\"}")
                         .contains("{\"line\":9,\"users\":\"contractor-1\",\"devices\":\"*\",\"result\":\"deny\"}")
                         .contains("{\"line\":11,\"users\":\"group:helpdesk\",\"devices\":\"aps\",\"result\":\"permit\","
                                 + "\"commands\":\"show-only\",\"priv-lvl\":1,\"timeout\":60}")

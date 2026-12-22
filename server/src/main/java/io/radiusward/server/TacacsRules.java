@@ -83,7 +83,8 @@ public final class TacacsRules {
     public record CommandSetView(String name, int line, List<EntryView> entries) {}
 
     /** One line of a command set: permit or deny, and the pattern as written. */
-    public record EntryView(int line, boolean permit, String pattern) {}
+    /** One line of a command set as written; {@code note}: its comment ({@code # …}), {@code null} without. */
+    public record EntryView(int line, boolean permit, String pattern, String note) {}
 
     private record Rule(
             int line,
@@ -119,11 +120,12 @@ public final class TacacsRules {
         }
     }
 
-    private record Entry(boolean permit, Pattern pattern, int line) {}
+    private record Entry(boolean permit, Pattern pattern, int line, String note) {}
 
     private record CommandSet(String name, List<Entry> entries, int line) {}
 
-    private static final CommandSet ALL = new CommandSet("all", List.of(new Entry(true, Pattern.compile(".*"), 0)), 0);
+    private static final CommandSet ALL =
+            new CommandSet("all", List.of(new Entry(true, Pattern.compile(".*"), 0, null)), 0);
     private static final CommandSet NONE_SET = new CommandSet("none", List.of(), 0);
     private static final List<Pattern> EVERY_DEVICE = List.of(Pattern.compile(".*"));
 
@@ -167,7 +169,7 @@ public final class TacacsRules {
                         c.line(),
                         c.entries().stream()
                                 .map(e -> new EntryView(
-                                        e.line(), e.permit(), e.pattern().pattern()))
+                                        e.line(), e.permit(), e.pattern().pattern(), e.note()))
                                 .toList()))
                 .toList();
     }
@@ -228,7 +230,7 @@ public final class TacacsRules {
                 if (open == null) {
                     throw problem(source, n, "an indented line belongs under 'commands <name>'");
                 }
-                open.entries().add(entry(source, n, line.trim()));
+                open.entries().add(entry(source, n, line.trim(), comment(raw)));
                 continue;
             }
             open = null;
@@ -379,7 +381,7 @@ public final class TacacsRules {
         throw problem(source, n, key + ": a number from 0 to " + max + ", got " + value);
     }
 
-    private static Entry entry(String source, int n, String line) {
+    private static Entry entry(String source, int n, String line, String note) {
         int space = line.indexOf(' ');
         String verb = space < 0 ? line : line.substring(0, space);
         if (space < 0 || !(verb.equals("permit") || verb.equals("deny"))) {
@@ -387,7 +389,7 @@ public final class TacacsRules {
         }
         String pattern = line.substring(space + 1).trim();
         try {
-            return new Entry(verb.equals("permit"), Pattern.compile(pattern), n);
+            return new Entry(verb.equals("permit"), Pattern.compile(pattern), n, note);
         } catch (PatternSyntaxException e) {
             throw problem(source, n, "pattern " + pattern + ": " + e.getDescription());
         }
@@ -403,6 +405,16 @@ public final class TacacsRules {
             regex.append(Pattern.quote(part));
         }
         return Pattern.compile(regex.toString());
+    }
+
+    /** The comment of {@code line}, without its {@code #}; {@code null} when it has none or an empty one. */
+    static String comment(String line) {
+        String code = withoutComment(line);
+        if (code.length() == line.length()) {
+            return null;
+        }
+        String note = line.substring(code.length() + 1).trim();
+        return note.isEmpty() ? null : note;
     }
 
     /** A comment starts with {@code #} at the start of a line or after a space. */

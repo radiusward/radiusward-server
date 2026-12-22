@@ -140,7 +140,8 @@ class RejectDelayIT {
                         "\"user\":\"nemo\"",
                         "\"result\":\"accept\"",
                         "\"store\":\"local\"",
-                        "\"replySummary\":\"Session-Timeout 3600 s · Filter-Id staff\"");
+                        "\"replySummary\":\"Session-Timeout 3600 s · Filter-Id staff\"",
+                        "\"oneTimeCode\":false");
         assertThat(lines.get(1)).contains("\"user\":\"nemo\"", "\"result\":\"accept\"");
         assertThat(lines.get(2))
                 .contains(
@@ -149,7 +150,8 @@ class RejectDelayIT {
                         "\"method\":\"PAP\"",
                         "\"store\":\"local\"")
                 .as("a reject gave the device nothing")
-                .doesNotContain("\"replySummary\"");
+                .doesNotContain("\"replySummary\"")
+                .doesNotContain("\"oneTimeCode\"");
         assertThat(radiusServer.metrics()).contains("result=\"rejects_delayed\"} 1");
 
         assertThatThrownBy(() -> RadiusServer.rejectDelay(Config.of(Map.of("auth.reject.delay", "6s"))))

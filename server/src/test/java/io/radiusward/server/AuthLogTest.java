@@ -132,9 +132,10 @@ class AuthLogTest {
                         null,
                         "sql",
                         "staff,vpn",
-                        "VLAN 120 · Session-Timeout 28800 s")))
+                        "VLAN 120 · Session-Timeout 28800 s",
+                        false)))
                 .endsWith("\"method\":\"PEAP\",\"store\":\"sql\",\"groups\":\"staff,vpn\","
-                        + "\"replySummary\":\"VLAN 120 · Session-Timeout 28800 s\"}");
+                        + "\"replySummary\":\"VLAN 120 · Session-Timeout 28800 s\",\"oneTimeCode\":false}");
         assertThat(AccessWorker.store(null)).isNull();
         assertThat(AccessWorker.groups(null)).isNull();
         UserDirectory.Found alone = new UserDirectory.Found(
