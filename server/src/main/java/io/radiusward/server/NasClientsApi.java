@@ -153,6 +153,12 @@ final class NasClientsApi implements HttpHandler {
      */
     private void devices(HttpExchange exchange, String name, String virtualServer, String q, String state)
             throws IOException {
+        if (state != null
+                && !state.isEmpty()
+                && !java.util.Set.of("registered", "new", "blocked", "silent").contains(state)) {
+            HttpJson.error(exchange, 400, "state: registered, new, blocked or silent");
+            return; // not an empty list, which would read as "none in that state"
+        }
         NasClient running = byMac(exchange, name);
         if (running == null) {
             return;

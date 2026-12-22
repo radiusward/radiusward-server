@@ -331,7 +331,17 @@ final class AuthAgent implements Agent, Proxy.Replies {
         return retiring.size();
     }
 
+    /** For tests: the agent leaves a reload's proxies waiting, as if its next round had not come yet. */
+    private volatile boolean swapsHeld;
+
+    void holdSwaps(boolean hold) {
+        swapsHeld = hold;
+    }
+
     private int swapProxies() {
+        if (swapsHeld) {
+            return 0;
+        }
         ProxySwap swap = pendingSwap.getAndSet(null);
         if (swap == null) {
             return 0;

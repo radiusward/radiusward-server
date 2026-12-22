@@ -214,6 +214,77 @@ class ProxyReloadIT {
     }
 
     @Test
+    void aSecondReloadBeforeTheAgentTookTheFirstKeepsTheFirstsProxy() throws Exception {
+        start(Map.of());
+        int port = radius.authPort();
+        Proxy started = radius.authAgent().proxy();
+        radius.authAgent().holdSwaps(true);
+        try {
+            reload(with("pool.partner.servers", "b"));
+            Proxy first = radius.authAgent().nextProxy();
+            assertThat(first).isNotSameAs(started);
+            assertThat(radius.authAgent().proxy()).as("not taken yet").isSameAs(started);
+            reload(Map.of()); // the same settings again
+            assertThat(radius.authAgent().nextProxy())
+                    .as("kept the first reload's proxy, not the one from before it")
+                    .isSameAs(first);
+        } finally {
+            radius.authAgent().holdSwaps(false);
+        }
+        assertThat(login(port, "alice@partner.example")).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+        assertThat(b.requests)
+                .as("the pool's home server as the first reload set it")
+                .hasSize(1);
+        assertThat(a.requests).isEmpty();
+    }
+
+    @Test
+    void aVirtualServersOwnProxyDrainsItsHomeServersAndRefusesItsUnknownRealms() throws Exception {
+        Path users = Files.writeString(dir.resolve("users-pier"), "bob@typo.com  Cleartext-Password := \"pw\"\n");
+        start(Map.of("auth.store.local.path", users.toString()));
+        reload(with(
+                "virtual-server.pier.accounting.port", "0",
+                "virtual-server.pier.auth.port", "0",
+                "virtual-server.pier.proxy.enabled", "true",
+                "virtual-server.pier.proxy.timeout", "300ms",
+                "virtual-server.pier.proxy.unknown.realms", "reject",
+                "virtual-server.pier.home.pier-a.address", "127.0.0.1:" + a.port(),
+                "virtual-server.pier.home.pier-a.secret", "secret-a",
+                "virtual-server.pier.home.pier-b.address", "127.0.0.1:" + b.port(),
+                "virtual-server.pier.home.pier-b.secret", "secret-b",
+                "virtual-server.pier.pool.pier-pool.servers", "pier-a, pier-b",
+                "virtual-server.pier.realm.pier.name", "pier.example",
+                "virtual-server.pier.realm.pier.pool", "pier-pool",
+                "nas.pier-ap.address", "127.0.0.1",
+                "nas.pier-ap.secret", "pier-nas-secret",
+                "nas.pier-ap.virtual-server", "pier"));
+        Await.until(Duration.ofSeconds(5), "pier's port open", () -> radius.authPort("pier") > 0);
+        int pier = radius.authPort("pier");
+        byte[] secret = "pier-nas-secret".getBytes(StandardCharsets.US_ASCII);
+        byte[] first = pap("carol@pier.example", "pw", secret);
+        sendOnly(pier, first);
+        assertThat(answer(first, Duration.ofSeconds(3))).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+        assertThat(a.requests).as("pier-a first").hasSize(1);
+
+        radius.drained(java.util.Set.of("pier-a")); // a home server only pier's own proxy has
+        byte[] drained = pap("carol@pier.example", "pw", secret);
+        sendOnly(pier, drained);
+        assertThat(answer(drained, Duration.ofSeconds(3))).isEqualTo(RadiusCode.ACCESS_ACCEPT);
+        assertThat(b.requests).as("pier-a drained: pier-b answers").hasSize(1);
+        assertThat(a.requests).hasSize(1);
+        radius.drained(java.util.Set.of());
+
+        byte[] unknown = pap("bob@typo.com", "pw", secret);
+        sendOnly(pier, unknown);
+        assertThat(answer(unknown, Duration.ofSeconds(3)))
+                .as("pier refuses realms it does not know, though the store has bob")
+                .isEqualTo(RadiusCode.ACCESS_REJECT);
+        assertThat(login(radius.authPort(), "bob@typo.com"))
+                .as("default decides them here, as it always did")
+                .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+    }
+
+    @Test
     void theInnerProxyFollowsTheRealmsItSendsTo() throws Exception { // ADR 0044: tunnels' inner users
         start(Map.of());
         StoreAccessHandler stores = (StoreAccessHandler) radius.handler();
