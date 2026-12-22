@@ -28,6 +28,7 @@ import org.apache.logging.log4j.Logger;
  * POST /coa/disconnect?nas=core&amp;session=0000ABCD        one session (NAS entries without device identity)
  * POST /coa/disconnect?session-key=&lt;uuid&gt;               one session by its key, as the sinks store it (any entry)
  * POST /coa/update?user=alice      body: attribute list  CoA-Request, e.g. Session-Timeout = 600, Filter-Id = "x"
+ * POST /coa/close?session-key=&lt;uuid&gt;                    close a session its NAS no longer has, in the cluster (ADR 0082)
  * Authorization: Bearer &lt;coa.api.token&gt;
  * </pre>
  *
@@ -101,6 +102,14 @@ final class CoaApi implements HttpHandler {
     private void answer(HttpExchange exchange, String body, ApiTokens.Scope scope) throws IOException {
         String path = exchange.getRequestURI().getPath();
         Map<String, String> q = HttpJson.query(exchange.getRequestURI().getRawQuery());
+        if (path.endsWith("/close")) {
+            close(exchange, body, q, scope);
+            return;
+        }
+        if (!path.endsWith("/update") && !path.endsWith("/disconnect")) {
+            HttpJson.respond(exchange, 404, error("POST /coa/disconnect, /coa/update or /coa/close"));
+            return;
+        }
         try {
             List<AttributeItem> attributes = body.isBlank() ? List.of() : ItemParser.parse(body, "request body");
             boolean update = path.endsWith("/update");
@@ -173,6 +182,65 @@ final class CoaApi implements HttpHandler {
             HttpJson.respond(exchange, 503, error("the cluster did not answer: " + e.getMessage()));
         } catch (RuntimeException e) {
             LOG.warn("CoA API {} failed", path, e);
+            HttpJson.respond(exchange, 500, error(e.toString()));
+        }
+    }
+
+    /**
+     * Closes one open session in the cluster, by its key, without asking its NAS (ADR 0082): for a session the NAS no
+     * longer has. 200 {@code {"result":"closed"}}; 404 not open (ended already, or unknown); 409 the cluster does not
+     * run state version 13 yet. A virtual server's token closes only its own sessions.
+     */
+    private void close(HttpExchange exchange, String body, Map<String, String> q, ApiTokens.Scope scope)
+            throws IOException {
+        if (!body.isBlank()) {
+            HttpJson.respond(exchange, 400, error("/coa/close takes no body"));
+            return;
+        }
+        java.util.UUID key;
+        try {
+            key = java.util.UUID.fromString(q.getOrDefault("session-key", ""));
+        } catch (IllegalArgumentException e) {
+            HttpJson.respond(exchange, 400, error("session-key: the session's key, a UUID as the sinks store it"));
+            return;
+        }
+        try {
+            ClusterQueries.Session s = service.activeSession(key);
+            if (s == null) {
+                HttpJson.respond(exchange, 404, error("no open session has this key: it ended already, or is unknown"));
+                return;
+            }
+            if (!scope.unrestricted()) {
+                String owner = service.virtualServerOf(s);
+                if (owner == null || !scope.reaches(owner)) {
+                    HttpJson.respond(
+                            exchange, 403, error("this token reaches virtual server " + scope.virtualServer()));
+                    return;
+                }
+            }
+            ClusterQueries.CloseOutcome outcome = service.queries()
+                    .close(key.getMostSignificantBits(), key.getLeastSignificantBits(), CoaService.QUERY_TIMEOUT);
+            LOG.info("CoA API: session {} closed by an operator: {}", key, outcome);
+            switch (outcome) {
+                case CLOSED ->
+                    HttpJson.respond(
+                            exchange,
+                            200,
+                            new JsonWriter().field("result", "closed").finish());
+                case NOT_OPEN ->
+                    HttpJson.respond(
+                            exchange, 404, error("no open session has this key: it ended already, or is unknown"));
+                default ->
+                    HttpJson.respond(
+                            exchange,
+                            409,
+                            error("the cluster does not close sessions yet: it activates state version 13 once every"
+                                    + " member runs it"));
+            }
+        } catch (TimeoutException e) {
+            HttpJson.respond(exchange, 503, error("the cluster did not answer: " + e.getMessage()));
+        } catch (RuntimeException e) {
+            LOG.warn("CoA API close failed", e);
             HttpJson.respond(exchange, 500, error(e.toString()));
         }
     }

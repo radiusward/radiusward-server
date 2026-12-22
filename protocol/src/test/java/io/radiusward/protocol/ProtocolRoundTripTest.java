@@ -102,6 +102,35 @@ class ProtocolRoundTripTest {
         assertThat(d.virtualServer()).isEmpty();
     }
 
+    /** An operator's close of a session and its answer (schema version 12, ADR 0082). */
+    @Test
+    void aSessionCloseAndItsResultRoundTrip() {
+        new SessionCloseEncoder()
+                .wrapAndApplyHeader(buffer, 0, headerEncoder)
+                .correlationId(9L)
+                .sessionKeyHi(0x1234L)
+                .sessionKeyLo(-5L);
+        headerDecoder.wrap(buffer, 0);
+        assertThat(headerDecoder.templateId()).isEqualTo(SessionCloseDecoder.TEMPLATE_ID);
+        assertThat(headerDecoder.version()).isEqualTo(12);
+        SessionCloseDecoder d = new SessionCloseDecoder().wrapAndApplyHeader(buffer, 0, headerDecoder);
+        assertThat(d.correlationId()).isEqualTo(9L);
+        assertThat(d.sessionKeyHi()).isEqualTo(0x1234L);
+        assertThat(d.sessionKeyLo()).isEqualTo(-5L);
+
+        new SessionCloseResultEncoder()
+                .wrapAndApplyHeader(buffer, 0, headerEncoder)
+                .correlationId(9L)
+                .outcome(SessionCloseOutcome.NOT_OPEN);
+        headerDecoder.wrap(buffer, 0);
+        SessionCloseResultDecoder r = new SessionCloseResultDecoder().wrapAndApplyHeader(buffer, 0, headerDecoder);
+        assertThat(r.correlationId())
+                .as("first after the header, where the RADIUS server looks for it")
+                .isEqualTo(9L);
+        assertThat(buffer.getLong(MessageHeaderEncoder.ENCODED_LENGTH)).isEqualTo(9L);
+        assertThat(r.outcome()).isEqualTo(SessionCloseOutcome.NOT_OPEN);
+    }
+
     /** A TACACS+ record names its virtual server from schema version 11 (ADR 0074); before, it reads as default's. */
     @Test
     void aTacacsRecordNamesItsVirtualServerFromVersion11() {
@@ -162,7 +191,7 @@ class ProtocolRoundTripTest {
 
         io.radiusward.protocol.v10test.MessageHeaderDecoder oldHeader =
                 new io.radiusward.protocol.v10test.MessageHeaderDecoder().wrap(buffer, 0);
-        assertThat(oldHeader.version()).isEqualTo(11);
+        assertThat(oldHeader.version()).isEqualTo(TacacsAccountingEncoder.SCHEMA_VERSION); // newer than v10 knows
         io.radiusward.protocol.v10test.TacacsAccountingDecoder old =
                 new io.radiusward.protocol.v10test.TacacsAccountingDecoder().wrapAndApplyHeader(buffer, 0, oldHeader);
         assertThat(old.recordKeyHi()).isEqualTo(11L);

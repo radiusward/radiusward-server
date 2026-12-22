@@ -272,9 +272,11 @@ public final class BatchBuilder implements StateMachineReplica.OutcomeListener, 
                 store.nasId(slot), // for a device behind NAT its scope (ADR 0019)
                 null,
                 SessionSnapshot.State.STOPPED,
-                cause == CAUSE_NAS_RESTART
-                        ? SessionSnapshot.CloseCause.NAS_RESTART
-                        : SessionSnapshot.CloseCause.IDLE_TIMEOUT,
+                switch (cause) {
+                    case CAUSE_NAS_RESTART -> SessionSnapshot.CloseCause.NAS_RESTART;
+                    case CAUSE_OPERATOR -> SessionSnapshot.CloseCause.OPERATOR;
+                    default -> SessionSnapshot.CloseCause.IDLE_TIMEOUT;
+                },
                 store.statusType(slot),
                 hasTime ? store.sessionTime(slot) : null,
                 store.inputOctets(slot),

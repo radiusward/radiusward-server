@@ -196,6 +196,70 @@ class CoaApiTest {
         assertThat(cluster.usersAsked).as("none of them reached the cluster").isEmpty();
     }
 
+    /** ADR 0082: a session its NAS no longer has is closed in the cluster, by its key, without asking the NAS. */
+    @Test
+    void aSessionTheNasNoLongerHasIsClosedInTheCluster() throws Exception {
+        io.radiusward.common.config.Config config = io.radiusward.common.config.Config.of(Map.of(
+                "virtual-server.harbour.accounting.port", "0",
+                "virtual-server.harbour.api.token", "a-harbour-token-of-16",
+                "nas.local.address", "127.0.0.1",
+                "nas.local.secret", "s",
+                "nas.hotel.address", "127.0.0.2",
+                "nas.hotel.secret", "s",
+                "nas.hotel.virtual-server", "harbour"));
+        VirtualServers servers = VirtualServers.from(config, "127.0.0.1", 0, -1);
+        CoaService service = new CoaService(
+                CoaConfig.DISABLED,
+                NasRegistry.configured(config),
+                cluster.queries,
+                null,
+                HandlerFixture.DICTIONARY,
+                new RadsecLink(new NasClient[0]),
+                null);
+        service.virtualServers(servers);
+        api = new CoaApi(service, ApiTokens.of("coa.api.token", "the-coa-token-of-16", servers));
+        int local = NasRegistry.configured(config).clients().stream()
+                .filter(c -> c.name().equals("local"))
+                .findFirst()
+                .orElseThrow()
+                .id();
+        cluster.byKey.put(8L, StoreSweepTest.session(8, local, "eli"));
+        cluster.byKey.put(9L, StoreSweepTest.session(9, local, "fay"));
+        String eight = new java.util.UUID(0, 8).toString();
+        String admin = "the-coa-token-of-16";
+
+        assertThat(call(new Exchange("POST", "/coa/close?session-key=" + eight, "a-harbour-token-of-16", "")))
+                .as("default's session: not harbour's to close")
+                .isEqualTo(new Answer(403, "{\"error\":\"this token reaches virtual server harbour\"}"));
+        assertThat(cluster.closesAsked).as("refused before the cluster").isEmpty();
+        assertThat(call(new Exchange("POST", "/coa/close?session-key=" + eight, admin, "")))
+                .isEqualTo(new Answer(200, "{\"result\":\"closed\"}"));
+        assertThat(cluster.closesAsked).containsExactly(8L);
+        assertThat(call(new Exchange("POST", "/coa/close?session-key=" + eight, admin, ""))
+                        .status())
+                .as("closed already: no open session has the key")
+                .isEqualTo(404);
+        assertThat(cluster.closesAsked).as("not asked again").containsExactly(8L);
+
+        cluster.closeOutcome = io.radiusward.protocol.SessionCloseOutcome.UNSUPPORTED;
+        Answer old = call(new Exchange("POST", "/coa/close?session-key=" + new java.util.UUID(0, 9), admin, ""));
+        assertThat(old.status())
+                .as("the cluster does not run state version 13 yet")
+                .isEqualTo(409);
+        assertThat(old.body()).contains("state version 13");
+        assertThat(cluster.byKey).as("nothing closed").containsKey(9L);
+
+        assertThat(call(new Exchange("POST", "/coa/close?session-key=nope", admin, ""))
+                        .status())
+                .isEqualTo(400);
+        assertThat(call(new Exchange("POST", "/coa/close", admin, "")).status()).isEqualTo(400);
+        assertThat(call(new Exchange("POST", "/coa/close?session-key=" + eight, admin, "Session-Timeout = 1")))
+                .isEqualTo(new Answer(400, "{\"error\":\"/coa/close takes no body\"}"));
+        assertThat(call(new Exchange("POST", "/coa/remove?user=eli", admin, "")).status())
+                .as("an unknown path is no Disconnect")
+                .isEqualTo(404);
+    }
+
     /** ADR 0074, V4c: a virtual server's token reaches its users and NAS entries only; coa.api.token every one. */
     @Test
     void aVirtualServersTokenReachesThatVirtualServerOnly() throws Exception {

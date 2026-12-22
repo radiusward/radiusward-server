@@ -481,6 +481,38 @@ class BatchBuilderTest {
         assertThat(s.sessionTime()).isEqualTo(300);
     }
 
+    /** State version 13 (ADR 0082): a session an operator closed is exported as such, ending at its last event. */
+    @Test
+    void aSessionClosedByAnOperatorIsExportedAsSuchAndEndsAtItsLastEvent() {
+        BatchBuilder builder = new BatchBuilder("pg", true);
+        StateMachineReplica replica = replica(builder, 0);
+        for (int m = 0; m < 3; m++) {
+            replica.machine().reportMemberVersion(m, AccountingStateMachine.STATE_VERSION, 3, false);
+        }
+        long t = 1_780_000_000_000L;
+        command(replica, 1, AccountingStateMachine.STATUS_START, 0, t);
+        command(replica, 1, AccountingStateMachine.STATUS_INTERIM, 300, t + 300_000);
+        builder.take(1);
+        io.radiusward.protocol.SessionCloseEncoder close = new io.radiusward.protocol.SessionCloseEncoder()
+                .wrapAndApplyHeader(buffer, 0, new MessageHeaderEncoder())
+                .correlationId(5)
+                .sessionKeyHi(1)
+                .sessionKeyLo(1);
+        replica.onSessionMessage(
+                1_000_000, t + 900_000, buffer, 0, MessageHeaderEncoder.ENCODED_LENGTH + close.encodedLength());
+        SessionSnapshot s = session(builder.take(1), 1);
+        assertThat(s.closeCause()).isEqualTo(SessionSnapshot.CloseCause.OPERATOR);
+        assertThat(s.state()).isEqualTo(SessionSnapshot.State.STOPPED);
+        assertThat(s.stoppedAt())
+                .as("its last event, not when the operator closed it")
+                .isEqualTo(t + 300_000);
+        assertThat(io.radiusward.export.ExportJson.session(
+                        s,
+                        new io.radiusward.export.Attributes(
+                                io.radiusward.radius.dictionary.DictionaryLoader.loadBundled())))
+                .contains("\"close_cause\":\"operator\"");
+    }
+
     /**
      * State version 12: an Interim without progress is a duplicate, so nothing is exported for it, but the session
      * was seen. When it later idles out it ends at that Interim, not at its last change.

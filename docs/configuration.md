@@ -741,7 +741,7 @@ Sessions are found in the replicated state, so any RADIUS server reaches any ses
 |---|---|---|
 | `coa.enabled` | `false` | send CoA and Disconnect-Requests |
 | `coa.timeout` / `coa.retries` | `2s` / `2` | wait for an ACK or NAK, then send again; after the retries the result is `timeout` |
-| `coa.api.token` | — | bearer token of the HTTP API on the management port (`POST /coa/disconnect`, `/coa/update`); at least 16 characters, use `${env:...}`; without it there is no API |
+| `coa.api.token` | — | bearer token of the HTTP API on the management port (`POST /coa/disconnect`, `/coa/update`, `/coa/close`); at least 16 characters, use `${env:...}`; without it there is no API |
 | `coa.simultaneous.use` | `reject` | over a user's `Simultaneous-Use`: `reject` the new device, or `disconnect-oldest`: the user's oldest session gets a Disconnect-Request and the new device is let in once the NAS's Accounting-Stop freed the place |
 | `coa.simultaneous.use.wait` | `3s` | how long the new device's Access-Request waits for that Stop (keep below the NAS's timeout × retries) |
 | `coa.sweep.enabled` | `false` | the store sweep, on one server: users with active sessions looked up again; rejected now → Disconnect, changed reply items → CoA |
@@ -762,6 +762,8 @@ admin disconnect --server http://server-a:9190 --user alice --virtual-server har
 admin coa --server http://server-a:9190 --user alice --attributes 'Session-Timeout = 600'
 curl -X POST -H "Authorization: Bearer $RADIUSWARD_COA_API_TOKEN" \
      'http://server-a:9190/coa/disconnect?session-key=6f1c2a9e-…'   # one session, by session_key from the sink
+curl -X POST -H "Authorization: Bearer $RADIUSWARD_COA_API_TOKEN" \
+     'http://server-a:9190/coa/close?session-key=6f1c2a9e-…'   # its NAS no longer has it: closed in the cluster (ADR 0082)
 ```
 
 `?session-key=` reaches one session by the key the sinks store with it (`session_key`), also behind an entry that
