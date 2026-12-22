@@ -307,6 +307,46 @@ class CoaApiTest {
     }
 
     @Test
+    void requestsWaitingForTheClusterOrTheirNasAreAnsweredSideBySide() throws Exception {
+        api = new CoaApi(service(cluster.queries), TOKEN);
+        cluster.pause(); // every query waits in the ring, as a request waits for a slow NAS
+        List<Exchange> waiting = new java.util.ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            Exchange e = new Exchange("POST", "/coa/disconnect?user=u" + i, TOKEN, "");
+            api.handle(e);
+            waiting.add(e);
+        }
+        io.radiusward.testing.Await.until(
+                java.time.Duration.ofSeconds(5),
+                "six queries in the ring at once",
+                () -> cluster.queries.requests().size() >= 6 * 32);
+        cluster.resume();
+        for (Exchange e : waiting) {
+            assertThat(e.answer.get(10, TimeUnit.SECONDS).status()).isEqualTo(200);
+        }
+        assertThat(cluster.usersAsked).hasSize(6);
+    }
+
+    @Test
+    void pastTheLimitOfWaitingRequestsOneIsTurnedAwayAtOnce() throws Exception {
+        api = new CoaApi(service(cluster.queries), ApiTokens.single(TOKEN), 2);
+        cluster.pause();
+        Exchange first = new Exchange("POST", "/coa/disconnect?user=a", TOKEN, "");
+        Exchange second = new Exchange("POST", "/coa/disconnect?user=b", TOKEN, "");
+        api.handle(first);
+        api.handle(second);
+        assertThat(call("POST", "/coa/disconnect?user=c", ""))
+                .as("the limit reached: busy, not queued behind the others")
+                .isEqualTo(new Answer(503, "{\"error\":\"busy: 2 requests wait for their NAS already; try again\"}"));
+        cluster.resume();
+        assertThat(first.answer.get(10, TimeUnit.SECONDS).status()).isEqualTo(200);
+        assertThat(second.answer.get(10, TimeUnit.SECONDS).status()).isEqualTo(200);
+        assertThat(call("POST", "/coa/disconnect?user=d", "").status())
+                .as("room again")
+                .isEqualTo(200);
+    }
+
+    @Test
     void aClientGoneBeforeTheAnswerDoesNotStopTheApi() throws Exception {
         api = new CoaApi(service(cluster.queries), TOKEN);
         CompletableFuture<Void> tried = new CompletableFuture<>();

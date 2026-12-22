@@ -32,7 +32,8 @@ import org.apache.logging.log4j.Logger;
  * </pre>
  *
  * Answers JSON: one result per session ({@code ack}, {@code nak} with the Error-Cause, {@code timeout},
- * {@code unreachable}). Requests are handled on a thread of their own, so a slow NAS never holds up {@code /health}.
+ * {@code unreachable}). Each request is handled on a virtual thread of its own, so a slow NAS holds up neither
+ * {@code /health} nor the other requests; at most {@value #IN_FLIGHT} wait at once, beyond that a 503 says busy.
  */
 final class CoaApi implements HttpHandler {
 
@@ -40,11 +41,18 @@ final class CoaApi implements HttpHandler {
 
     private final CoaService service;
     private final ApiTokens tokens;
-    private final ExecutorService executor = Executors.newFixedThreadPool(2, r -> {
-        Thread t = new Thread(r, "coa-api");
-        t.setDaemon(true);
-        return t;
-    });
+    /**
+     * Each request on a virtual thread of its own: a request waits for its NAS's answer, seconds when the NAS is slow
+     * or silent, so a fixed pool held every other request behind a few such waits (the console sends many at once).
+     */
+    private final ExecutorService executor = Executors.newThreadPerTaskExecutor(
+            Thread.ofVirtual().name("coa-api-", 0).factory());
+
+    /** At most this many requests waiting for their NAS at once; beyond, 503 at once, so the port cannot be flooded. */
+    static final int IN_FLIGHT = 512;
+
+    private final int inFlightMax;
+    private final java.util.concurrent.Semaphore inFlight;
 
     CoaApi(CoaService service, String token) {
         this(service, ApiTokens.single(token)); // coa.api.token's length is checked with the CoA settings
@@ -52,8 +60,15 @@ final class CoaApi implements HttpHandler {
 
     /** With {@code coa.api.token} and each virtual server's own token (ADR 0074, V4c). */
     CoaApi(CoaService service, ApiTokens tokens) {
+        this(service, tokens, IN_FLIGHT);
+    }
+
+    /** With at most {@code inFlightMax} requests waiting at once (tests). */
+    CoaApi(CoaService service, ApiTokens tokens, int inFlightMax) {
         this.service = service;
         this.tokens = tokens;
+        this.inFlightMax = inFlightMax;
+        this.inFlight = new java.util.concurrent.Semaphore(inFlightMax);
     }
 
     @Override
@@ -68,11 +83,17 @@ final class CoaApi implements HttpHandler {
             return;
         }
         byte[] body = exchange.getRequestBody().readAllBytes();
+        if (!inFlight.tryAcquire()) {
+            HttpJson.error(exchange, 503, "busy: " + inFlightMax + " requests wait for their NAS already; try again");
+            return;
+        }
         executor.execute(() -> {
             try {
                 answer(exchange, new String(body, StandardCharsets.UTF_8), scope);
             } catch (IOException e) {
                 LOG.debug("CoA API answer failed: {}", e.toString());
+            } finally {
+                inFlight.release();
             }
         });
     }

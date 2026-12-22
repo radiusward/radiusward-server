@@ -760,7 +760,8 @@ curl -X POST -H "Authorization: Bearer $RADIUSWARD_COA_API_TOKEN" \
 ```
 
 `?session-key=` reaches one session by the key the sinks store with it (`session_key`), also behind an entry that
-tells its devices apart by MAC, where `?nas=&session=` is refused; an unknown or ended key answers `{"sessions":[]}`.
+tells its devices apart by MAC, where `?nas=&session=` is refused; an unknown or ended key answers `{"sessions":[]}`. Requests are answered side by side, each waiting for its own NAS; at most 512 wait at once, beyond that a `503`
+says busy.
 
 ## Proxying (server)
 

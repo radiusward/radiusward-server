@@ -75,7 +75,9 @@ Each needs those attributes, for any session, from any RADIUS server, also after
     reaches only its own entries' sessions; an unknown or ended key answers no session; `/coa/update` takes it too.
   - `POST /coa/update?user=` with a body of attributes in the users-file syntax, encoded with the dictionary.
   - The answer is one JSON result per session: `ack`, `nak` with `errorCause`, `timeout` or `unreachable`.
-  - The work runs on its own threads, so a slow NAS never holds up `/health`.
+  - Each request runs on a virtual thread of its own, so a slow NAS holds up neither `/health` nor the other requests
+    (amended 2026-12: it was a pool of two threads, so a few silent NAS kept every other request waiting); at most 512
+    wait at once, beyond that a `503` says busy.
   - `admin disconnect` and `admin coa` call it.
 - **Metrics**: `radiusward_server_coa_requests_total{result}`, and RadSec's `coa_sent`, `coa_no_connection` and
   `coa_answers`.
