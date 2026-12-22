@@ -168,4 +168,34 @@ class StoreAccessHandlerTest extends HandlerFixture {
                 .as("empty User-Name")
                 .isEqualTo(AccessHandler.REJECT);
     }
+
+    @Test
+    void aRequestThatCannotBeCheckedSaysWhyAndCarriesNothingOver() {
+        main.user("alice", List.of(item("Cleartext-Password", ":=", "arctangent")), List.of());
+        StoreAccessHandler h = handler();
+        byte[] both = io.radiusward.client.PacketBuilder.accessRequest(1)
+                .attribute(1, "alice")
+                .password("arctangent")
+                .attribute(3, new byte[17])
+                .secret(SECRET)
+                .build();
+        assertThat(handle(h, both)).isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason()).isEqualTo("no credential, or more than one, in the request");
+        assertThat(context.method()).as("none to name").isNull();
+        byte[] nameless = io.radiusward.client.PacketBuilder.accessRequest(1)
+                .password("arctangent")
+                .secret(SECRET)
+                .build();
+        assertThat(handle(h, nameless)).isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason()).isEqualTo("no user name");
+        assertThat(context.method()).isEqualTo("PAP");
+
+        assertThat(pap(h, "alice", "arctangent")).isEqualTo(AccessHandler.ACCEPT);
+        assertThat(context.found().store()).isEqualTo("main");
+        assertThat(pap(h, "nobody", "x")).isEqualTo(AccessHandler.REJECT);
+        assertThat(context.found())
+                .as("the next request does not inherit the last one's user, store or groups")
+                .isNull();
+        assertThat(context.reason()).startsWith("user not in any store");
+    }
 }

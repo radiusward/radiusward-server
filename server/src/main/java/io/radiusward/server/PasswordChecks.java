@@ -27,6 +27,11 @@ import org.agrona.concurrent.UnsafeBuffer;
  */
 final class PasswordChecks {
 
+    /** Reasons for the authentication log (ADR 0058), the same outside a tunnel and inside one. */
+    static final String CHAP_NOT_ALLOWED = "CHAP not allowed for the user's store";
+
+    static final String CHAP_NO_CLEARTEXT = "no cleartext password stored, which CHAP needs";
+
     private final Supplier<AuthStores> stores; // replaced by a reload (ADR 0054)
     private final MsChapAuthenticator msChap;
     private final TotpFactor totp;
@@ -169,7 +174,7 @@ final class PasswordChecks {
                         "CHAP request for store {}, which does not allow CHAP"
                                 + " (auth.store.<name>.chap = true needs cleartext passwords): rejected",
                         found.store());
-                StoreAccessHandler.because(context, "CHAP not allowed for the user's store", "");
+                StoreAccessHandler.because(context, CHAP_NOT_ALLOWED, "");
                 return false;
             }
             for (int i = 0, n = passwords.size(); i < n; i++) { // no iterator per request
@@ -180,7 +185,7 @@ final class PasswordChecks {
                             == AccessRequests.CHAP_MATCH;
                 }
             }
-            StoreAccessHandler.because(context, "no cleartext password stored, which CHAP needs", "");
+            StoreAccessHandler.because(context, CHAP_NO_CLEARTEXT, "");
             return false;
         }
         byte[] password = auth.papPassword();

@@ -216,4 +216,59 @@ class IpPoolsTest {
         assertThat(IpPools.shared(a, b)).isEqualTo("10.0.0.20");
         assertThat(IpPools.shared(a, c)).isNull();
     }
+
+    private static IpPools.Pool v6(String prefix, String length) {
+        return IpPools.definitions(Config.of(
+                        Map.of("auth.pools", "p", "auth.pool.p.prefix", prefix, "auth.pool.p.length", length)))
+                .get("p");
+    }
+
+    @Test
+    void ipv6PoolsClashWhenTheirSpaceOverlapsWhateverLengthTheyGiveOut() {
+        assertThat(IpPools.shared(v6("2001:db8:40::/48", "56"), v6("2001:db8:40::/48", "64")))
+                .as("/56s and /64s from one /48")
+                .isEqualTo("2001:db8:40:0:0:0:0:0");
+        assertThat(IpPools.shared(v6("2001:db8:40::/48", "56"), v6("2001:db8:40:ff00::/56", "64")))
+                .as("the last /56 of one is the other's whole space")
+                .isEqualTo("2001:db8:40:ff00:0:0:0:0");
+        assertThat(IpPools.shared(v6("2001:db8:40::/48", "56"), v6("2001:db8:41::/48", "64")))
+                .as("the next /48")
+                .isNull();
+        assertThat(IpPools.shared(v6("2001:db8:40::/120", "128"), v6("2001:db8:40::ff/128", "128")))
+                .as("addresses: the last one")
+                .isEqualTo("2001:db8:40:0:0:0:0:ff");
+        assertThat(IpPools.shared(v6("2001:db8:40::/120", "128"), v6("2001:db8:40::100/120", "128")))
+                .isNull();
+        assertThat(IpPools.shared(
+                        v6("2001:db8:40::/48", "56"),
+                        IpPools.definitions(Config.of(Map.of("auth.pools", "a", "auth.pool.a.range", "10.0.0.0/24")))
+                                .get("a")))
+                .as("IPv4 and IPv6 never clash")
+                .isNull();
+    }
+
+    @Test
+    void twoOfOneVirtualServersOwnPoolsMayNotOverlapEither() {
+        assertThatThrownBy(() -> check(with(Map.of("auth.pools", "vpn, lab", "auth.pool.lab.range", "10.20.79.0/24"))))
+                .as("two of default's")
+                .hasMessage("auth.pool.lab.range: 10.20.79.1 is in pool vpn of default too; two pools would give it out"
+                        + " twice");
+        assertThatThrownBy(() -> check(with(Map.of(
+                        "virtual-server.pier.auth.pools",
+                        "a, b",
+                        "virtual-server.pier.auth.pool.a.range",
+                        "10.40.0.0/24",
+                        "virtual-server.pier.auth.pool.b.range",
+                        "10.40.0.128/25"))))
+                .as("two of pier's, with the virtual server named")
+                .hasMessageStartingWith("virtual-server.pier.auth.pool.b.range: 10.40.0.1")
+                .hasMessageContaining("of pier too");
+        assertThatThrownBy(() -> check(with(Map.of(
+                        "virtual-server.pier.auth.pools",
+                        "lab",
+                        "virtual-server.pier.auth.pool.lab.range",
+                        "not-a-range"))))
+                .as("a pool that does not parse names its virtual server")
+                .hasMessageStartingWith("virtual-server.pier.auth.pool.lab.range");
+    }
 }

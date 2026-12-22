@@ -180,6 +180,40 @@ class TacacsApiIT {
                                 .body())
                         .contains("\"permitted\":false,\"line\":0,\"reason\":\"no rule matches\"");
 
+                assertThat(send(
+                                        client,
+                                        TOKEN,
+                                        "POST",
+                                        api + "/check",
+                                        "{\"user\":\"dave\",\"groups\":\" NetOps , Helpdesk ,\",\"device\":\"harbour-ap\","
+                                                + "\"command\":\"show\\t  running-config\"}")
+                                .body())
+                        .as("groups trimmed and empty ones left out; a command split on tabs and repeated spaces")
+                        .contains("\"permitted\":false,\"line\":11")
+                        .contains("\"groups\":[\"NetOps\",\"Helpdesk\"]");
+                assertThat(send(
+                                        client,
+                                        TOKEN,
+                                        "POST",
+                                        api + "/check",
+                                        "{\"user\":\"dave\",\"groups\":\"helpdesk\",\"device\":\"harbour-ap\","
+                                                + "\"command\":\"show   interfaces\"}")
+                                .body())
+                        .contains("\"permitted\":true,\"line\":11");
+                var array = send(
+                        client,
+                        TOKEN,
+                        "POST",
+                        api + "/check",
+                        "{\"user\":\"dave\",\"groups\":[\"Helpdesk\"],\"device\":\"harbour-ap\"}");
+                assertThat(array.statusCode())
+                        .as("a list is one comma-separated string")
+                        .isEqualTo(400);
+                assertThat(array.body()).contains("comma-separated");
+                assertThat(send(client, TOKEN, "GET", api + "/rules", null).body())
+                        .as("a pattern's backslash escaped in the JSON")
+                        .contains("\"show(\\\\s+.*)?\"");
+
                 var bad = send(client, TOKEN, "POST", api + "/check", "{\"device\":\"nowhere\"}");
                 assertThat(bad.statusCode()).isEqualTo(422);
                 assertThat(bad.body()).contains("no NAS entry nowhere").contains("\"field\":\"user\"");

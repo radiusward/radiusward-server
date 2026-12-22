@@ -193,6 +193,103 @@ class ProxyApiIT {
         }
     }
 
+    private static final String PIER_TOKEN = "pier-own-token-0016";
+
+    @org.junit.jupiter.params.ParameterizedTest(name = "auth.pool.sessions={0}")
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void aLeaseNamesItsSessionsVirtualServerAndAVirtualServersTokenChangesNothing(boolean sessions) throws Exception {
+        try (Connection c = postgres.connect();
+                java.sql.Statement st = c.createStatement()) {
+            st.execute("DROP TABLE IF EXISTS ip_pool");
+            st.execute("DROP TABLE IF EXISTS accounting_session");
+            st.execute("CREATE TABLE accounting_session (session_key text, user_name text, calling_station_id text,"
+                    + " framed_ip inet, nas_ip inet, started_at timestamptz, stopped_at timestamptz, nas_id integer)");
+        }
+        Path users = Files.writeString(dir.resolve("users"), "nemo    Cleartext-Password := \"arctangent\"\n");
+        Map<String, String> settings = new HashMap<>(Map.ofEntries(
+                Map.entry("server.id", "1"),
+                Map.entry("server.listen.host", "127.0.0.1"),
+                Map.entry("server.listen.port", "0"),
+                Map.entry("server.aeron.dir", dir.resolve("aeron").toString()),
+                Map.entry("cluster.members", "localhost"),
+                Map.entry("cluster.base.port", Integer.toString(io.radiusward.testing.Ports.freePortBase(1))),
+                Map.entry("server.auth.enabled", "true"),
+                Map.entry("server.auth.port", "0"),
+                Map.entry("auth.stores", "local"),
+                Map.entry("auth.store.local.type", "file"),
+                Map.entry("auth.store.local.path", users.toString()),
+                Map.entry("auth.plugins.dir", dir.resolve("no-plugins").toString()),
+                Map.entry("auth.pools", "vpn"),
+                Map.entry("auth.pool.vpn.range", "10.20.64.10-10.20.64.19"),
+                Map.entry("auth.pool.sessions", Boolean.toString(sessions)),
+                Map.entry("auth.pool.sql.url", postgres.url()),
+                Map.entry("auth.pool.sql.user", postgres.user()),
+                Map.entry("auth.pool.sql.password", postgres.password()),
+                Map.entry("virtual-server.pier.accounting.port", "0"),
+                Map.entry("virtual-server.pier.auth.port", "0"),
+                Map.entry("virtual-server.pier.api.token", PIER_TOKEN),
+                Map.entry("nas.local.address", "127.0.0.1"),
+                Map.entry("nas.local.secret", "local-secret"),
+                Map.entry("nas.pier-ap.address", "10.0.5.1"),
+                Map.entry("nas.pier-ap.secret", "pier-secret"),
+                Map.entry("nas.pier-ap.virtual-server", "pier")));
+        Config config = Config.of(settings);
+        try (RadiusServer radius = RadiusServer.fromConfig(config, NasRegistry.from(config), AuthPlugins.NONE)) {
+            int pierAp = radius.registry().clients().stream()
+                    .filter(n -> n.name().equals("pier-ap"))
+                    .findFirst()
+                    .orElseThrow()
+                    .id();
+            try (Connection c = postgres.connect();
+                    java.sql.Statement st = c.createStatement()) {
+                st.execute("UPDATE ip_pool SET device = 'aa-bb-cc-00-00-05', user_name = 'p.lee' WHERE pool = 'vpn'"
+                        + " AND address = '10.20.64.15'");
+                st.execute("INSERT INTO accounting_session VALUES ('s-5', 'p.lee', 'aa-bb-cc-00-00-05', '10.20.64.15',"
+                        + " '10.0.5.1', now() - interval '1 hour', NULL, " + pierAp + ")");
+                st.execute("UPDATE ip_pool SET device = 'aa-bb-cc-00-00-06', user_name = 'q.held', expires_at ="
+                        + " now() + interval '5 minutes' WHERE pool = 'vpn' AND address = '10.20.64.16'");
+            }
+            ApiTokens tokens = ApiTokens.of("config.api.token", TOKEN, radius.virtualServers());
+            com.sun.net.httpserver.HttpServer http =
+                    com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+            ProxyApi api = new ProxyApi(tokens, radius);
+            http.createContext("/pools", api);
+            http.createContext("/proxy", api);
+            http.start();
+            try (HttpClient client = HttpClient.newHttpClient()) {
+                String root = "http://127.0.0.1:" + http.getAddress().getPort();
+                String leases = get(client, root + "/pools/vpn/leases").body();
+                if (sessions) {
+                    assertThat(leases)
+                            .as("an open session on pier's NAS entry: pier's")
+                            .contains("\"address\":\"10.20.64.15\",\"user\":\"p.lee\",\"device\":\"aa-bb-cc-00-00-05\","
+                                    + "\"nas\":\"10.0.5.1\",\"virtualServer\":\"pier\"");
+                } else {
+                    assertThat(leases)
+                            .as("sessions not read: only the held lease, and no session's virtual server")
+                            .contains("\"address\":\"10.20.64.16\",\"user\":\"q.held\"")
+                            .doesNotContain("10.20.64.15")
+                            .doesNotContain("\"virtualServer\"");
+                }
+                var refused = client.send(
+                        java.net.http.HttpRequest.newBuilder(
+                                        java.net.URI.create(root + "/pools/vpn/leases/10.20.64.16/release"))
+                                .header("Authorization", "Bearer " + PIER_TOKEN)
+                                .POST(java.net.http.HttpRequest.BodyPublishers.noBody())
+                                .build(),
+                        HttpResponse.BodyHandlers.ofString());
+                assertThat(refused.statusCode())
+                        .as("a virtual server's token releases nothing: the pools are every virtual server's")
+                        .isEqualTo(403);
+                assertThat(get(client, root + "/pools/vpn/leases").body())
+                        .as("still held")
+                        .contains("10.20.64.16");
+            } finally {
+                http.stop(0);
+            }
+        }
+    }
+
     private static HttpResponse<String> post(HttpClient client, String url) throws Exception {
         return client.send(
                 java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))

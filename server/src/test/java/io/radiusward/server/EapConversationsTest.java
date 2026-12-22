@@ -64,4 +64,44 @@ class EapConversationsTest {
         table.sweepExpired(5_000, abandoned::add);
         assertThat(abandoned).as("nothing more").hasSize(1);
     }
+
+    @Test
+    void expiredConversationsTakenOutElsewhereAreStillHandedToTheSweep() {
+        EapConversations table = new EapConversations(2);
+        EapConversations.Conversation late = conversation("nas", 100);
+        byte[] state = table.put(late, 0);
+        assertThat(table.take(state, "nas", 200))
+                .as("its device came back too late")
+                .isNull();
+        EapConversations.Conversation full = conversation("nas", 100);
+        table.put(full, 0);
+        table.put(conversation("nas", 1_000), 0);
+        assertThat(table.put(conversation("nas", 1_000), 200))
+                .as("the full table sweeps the expired one to make room")
+                .isNotNull();
+        java.util.List<EapConversations.Conversation> abandoned = new java.util.ArrayList<>();
+        table.sweepExpired(300, abandoned::add);
+        assertThat(abandoned).containsExactly(late, full);
+        abandoned.clear();
+        table.sweepExpired(300, abandoned::add);
+        assertThat(abandoned).as("each once").isEmpty();
+        assertThat(table.expiredDropped()).isZero();
+    }
+
+    @Test
+    void atMostSoManyWaitForTheSweepTheRestAreCounted() {
+        EapConversations table = new EapConversations(EapConversations.EXPIRED_MAX + 10);
+        for (int i = 0; i < EapConversations.EXPIRED_MAX + 3; i++) {
+            byte[] state = table.put(conversation("nas", 100), 0);
+            table.take(state, "nas", 200);
+        }
+        assertThat(table.expiredDropped()).isEqualTo(3);
+        int[] handed = {0};
+        table.sweepExpired(300, c -> handed[0]++);
+        assertThat(handed[0]).isEqualTo(EapConversations.EXPIRED_MAX);
+        byte[] state = table.put(conversation("nas", 100), 0);
+        table.take(state, "nas", 200);
+        table.sweepExpired(300, c -> handed[0]++);
+        assertThat(handed[0]).as("room again after the sweep").isEqualTo(EapConversations.EXPIRED_MAX + 1);
+    }
 }

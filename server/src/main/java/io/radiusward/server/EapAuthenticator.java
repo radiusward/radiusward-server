@@ -121,6 +121,7 @@ final class EapAuthenticator {
         byte[] state = request.octets(STATE);
         round.state = state;
         round.conversation = conversations.take(state, context.nas().name(), clockMillis.getAsLong());
+        sweepAbandoned(context); // every round sweeps too: a quiet network still logs the ones given up
         return round.conversation == null ? AccessHandler.REJECT : AccessHandler.ACCEPT;
     }
 

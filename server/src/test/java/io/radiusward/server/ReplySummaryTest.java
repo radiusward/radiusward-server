@@ -46,6 +46,12 @@ class ReplySummaryTest {
                         attribute(27, new byte[] {0, 0, 0x70, unsigned(0x80)})))
                 .isEqualTo("VLAN 120 · Session-Timeout 28800 s · Filter-Id staff · IP 10.20.0.254");
         assertThat(summary(attribute(81, text("guests")))).as("untagged").isEqualTo("VLAN guests");
+        assertThat(summary(attribute(81, new byte[] {0x00, '1', '2'})))
+                .as("RFC 2868: a first byte up to 0x1F is a tag, 0x00 too")
+                .isEqualTo("VLAN 12");
+        assertThat(summary(attribute(81, new byte[] {0x20, '1'})))
+                .as("0x20 and above: part of the value")
+                .isEqualTo("VLAN  1");
         assertThat(summary(attribute(27, new byte[] {(byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF})))
                 .as("unsigned")
                 .isEqualTo("Session-Timeout 4294967295 s");
