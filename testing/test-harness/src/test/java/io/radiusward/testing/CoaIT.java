@@ -91,6 +91,12 @@ class CoaIT {
 
     /** @param proxy {@code proxy.*}, {@code home.*}, ... settings: proxying, with authentication from an empty store */
     private RadiusServer start(RadsecConfig radsec, Map<String, String> proxy) throws Exception {
+        return start(radsec, proxy, LocalCluster.registry());
+    }
+
+    private RadiusServer start(
+            RadsecConfig radsec, Map<String, String> proxy, io.radiusward.server.NasRegistry registry)
+            throws Exception {
         coaNas = CoaListener.bind(0, UDP_SECRET);
         int nasPort = coaNas.port();
         cluster = LocalCluster.builder(dir.resolve("cluster").toFile())
@@ -111,8 +117,8 @@ class CoaIT {
                 Integer.toString(nasPort))));
         RadiusServer radiusServer;
         if (proxy.isEmpty()) {
-            radiusServer = cluster.startServer(
-                    1, Ports.freePort(), LocalCluster.registry(), AuthConfig.DISABLED, d -> null, radsec, coa);
+            radiusServer =
+                    cluster.startServer(1, Ports.freePort(), registry, AuthConfig.DISABLED, d -> null, radsec, coa);
         } else {
             Map<String, String> settings = new java.util.HashMap<>(proxy);
             settings.put("auth.stores", "local");
@@ -230,6 +236,96 @@ class CoaIT {
         assertThat(out.toString()).contains("\"result\":\"ack\"");
         assertThat(radiusServer.metrics())
                 .contains("radiusward_server_coa_requests_total{server=\"1\",result=\"ack\"} 6");
+    }
+
+    /** An Accounting-Request Start from the AP with {@code ap} (its MAC in Called-Station-Id) behind the NAS entry. */
+    static byte[] apStart(int id, String sessionId, String user, String ap) {
+        return PacketBuilder.accountingRequest(id)
+                .uint32(40, 1)
+                .attribute(44, sessionId)
+                .attribute(1, user)
+                .attribute(30, ap + ":Harbour-Guest")
+                .ipv4(4, "127.0.0.1") // NAS-IP-Address: how a session behind a device is matched to its entry
+                .attribute(31, "aa-bb-cc-00-00-" + String.format("%02x", id))
+                .uint32(55, AccountingRequest.EVENT_TIMESTAMP)
+                .secret(SessionIdentityIT.SECRET)
+                .build();
+    }
+
+    /** The cluster's key of a session of the AP {@code ap}, as the servers compute it and the sinks store it. */
+    static String sessionKey(String ap, String sessionId) {
+        byte[] device = ap.replace("-", "").toLowerCase(java.util.Locale.ROOT).getBytes(StandardCharsets.US_ASCII);
+        byte[] id = sessionId.getBytes(StandardCharsets.UTF_8);
+        io.radiusward.server.EventKeys keys = new io.radiusward.server.EventKeys();
+        keys.compute(
+                LocalCluster.NAS_ID,
+                new UnsafeBuffer(device),
+                device.length,
+                1,
+                0,
+                0,
+                0,
+                0,
+                0,
+                new UnsafeBuffer(id),
+                0,
+                id.length);
+        return new java.util.UUID(keys.sessionHi(), keys.sessionLo()).toString();
+    }
+
+    @Test
+    void oneSessionBehindAnEntryThatTellsDevicesApartIsReachedByItsKey() throws Exception { // ADR 0036, amended
+        RadiusServer radiusServer = start(
+                RadsecConfig.DISABLED,
+                Map.of(),
+                LocalCluster.registry(io.radiusward.server.NasClient.Identity.CALLED_STATION_ID));
+        int port = radiusServer.radiusPort();
+        nas.ack(port, apStart(11, "s-1", "dora", "a4-83-e7-00-11-22"));
+        nas.ack(port, apStart(12, "s-1", "eli", "f0-9f-c2-41-7a-03")); // the same Acct-Session-Id on another AP
+        coaNas.clear();
+
+        assertThat(post("/coa/disconnect?nas=local&session=s-1", "", TOKEN).statusCode())
+                .as("by NAS entry and Acct-Session-Id: two APs could have it, so refused")
+                .isEqualTo(400);
+        HttpResponse<String> one =
+                post("/coa/disconnect?session-key=" + sessionKey("a4-83-e7-00-11-22", "s-1"), "", TOKEN);
+        assertThat(one.statusCode()).as(one.body()).isEqualTo(200);
+        assertThat(one.body())
+                .contains("\"user\":\"dora\"")
+                .contains("\"result\":\"ack\"")
+                .doesNotContain("eli");
+        assertThat(requests())
+                .as("one Disconnect-Request, to dora's session only")
+                .hasSize(1)
+                .allSatisfy(r -> {
+                    assertThat(r[0]).isEqualTo((byte) 40);
+                    assertThat(attribute(r, 1)).isEqualTo("dora");
+                });
+
+        coaNas.clear();
+        HttpResponse<String> change = post(
+                "/coa/update?session-key=" + sessionKey("f0-9f-c2-41-7a-03", "s-1"), "Session-Timeout = 600", TOKEN);
+        assertThat(change.body()).contains("\"user\":\"eli\"").contains("\"result\":\"ack\"");
+        assertThat(requests()).hasSize(1).allSatisfy(r -> {
+            assertThat(r[0]).as("CoA-Request").isEqualTo((byte) 43);
+            assertThat(attribute(r, 27)).isNotNull();
+        });
+
+        assertThat(post("/coa/disconnect?session-key=" + java.util.UUID.randomUUID(), "", TOKEN)
+                        .body())
+                .as("no such session, or one that ended: none")
+                .isEqualTo("{\"sessions\":[]}");
+        assertThat(post("/coa/disconnect?session-key=not-a-key", "", TOKEN).statusCode())
+                .isEqualTo(400);
+        coaNas.clear();
+        assertThat(post(
+                                "/coa/update?session-key=" + sessionKey("f0-9f-c2-41-7a-03", "s-1"),
+                                "No-Such-Attribute = 1",
+                                TOKEN)
+                        .statusCode())
+                .as("a wrong attribute: refused before anything is sent")
+                .isEqualTo(400);
+        assertThat(requests()).isEmpty();
     }
 
     @Test

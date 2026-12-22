@@ -26,6 +26,7 @@ import org.apache.logging.log4j.Logger;
  * POST /coa/disconnect?user=alice                       every active session of the user (of default)
  * POST /coa/disconnect?user=alice&amp;virtual-server=harbour  …of the user of that virtual server (ADR 0074)
  * POST /coa/disconnect?nas=core&amp;session=0000ABCD        one session (NAS entries without device identity)
+ * POST /coa/disconnect?session-key=&lt;uuid&gt;               one session by its key, as the sinks store it (any entry)
  * POST /coa/update?user=alice      body: attribute list  CoA-Request, e.g. Session-Timeout = 600, Filter-Id = "x"
  * Authorization: Bearer &lt;coa.api.token&gt;
  * </pre>
@@ -115,8 +116,32 @@ final class CoaApi implements HttpHandler {
                     return;
                 }
                 results = service.toSession(q.get("nas"), q.get("session"), attributes);
+            } else if (q.containsKey("session-key")) {
+                java.util.UUID key;
+                try {
+                    key = java.util.UUID.fromString(q.get("session-key"));
+                } catch (IllegalArgumentException e) {
+                    HttpJson.respond(
+                            exchange, 400, error("session-key: the session's key, a UUID as the sinks store it"));
+                    return;
+                }
+                service.check(attributes); // a wrong attribute is refused before the session is looked up
+                ClusterQueries.Session s = service.activeSession(key);
+                if (s != null && !scope.unrestricted()) {
+                    String owner = service.virtualServerOf(s);
+                    if (owner == null || !scope.reaches(owner)) {
+                        HttpJson.respond(
+                                exchange, 403, error("this token reaches virtual server " + scope.virtualServer()));
+                        return;
+                    }
+                }
+                results = s == null ? List.of() : service.toSession(s, attributes); // ended or unknown: none
             } else {
-                HttpJson.respond(exchange, 400, error("user=<name>, or nas=<entry>&session=<Acct-Session-Id>"));
+                HttpJson.respond(
+                        exchange,
+                        400,
+                        error(
+                                "user=<name>, nas=<entry>&session=<Acct-Session-Id>, or session-key=<the session's key>"));
                 return;
             }
             LOG.info("CoA API {} {}: {} session(s)", path, q, results.size());

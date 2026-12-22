@@ -755,7 +755,12 @@ curl -X POST -H "Authorization: Bearer $RADIUSWARD_COA_API_TOKEN" \
      'http://server-a:9190/coa/disconnect?user=alice&virtual-server=harbour-guests'   # alice of that virtual server
 admin disconnect --server http://server-a:9190 --user alice --virtual-server harbour-guests
 admin coa --server http://server-a:9190 --user alice --attributes 'Session-Timeout = 600'
+curl -X POST -H "Authorization: Bearer $RADIUSWARD_COA_API_TOKEN" \
+     'http://server-a:9190/coa/disconnect?session-key=6f1c2a9e-…'   # one session, by session_key from the sink
 ```
+
+`?session-key=` reaches one session by the key the sinks store with it (`session_key`), also behind an entry that
+tells its devices apart by MAC, where `?nas=&session=` is refused; an unknown or ended key answers `{"sessions":[]}`.
 
 ## Proxying (server)
 
