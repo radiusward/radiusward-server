@@ -155,6 +155,49 @@ class AuthLogTest {
     }
 
     @Test
+    void whereTheDeviceConnectedIsWrittenWhenTheRequestNamedIt() {
+        java.time.Instant t = java.time.Instant.parse("2026-12-22T10:00:00Z");
+        assertThat(AuthLog.json(new AuthLog.Entry(
+                        t,
+                        "default",
+                        "sw-3",
+                        "erin",
+                        "84-63-B0-E4-B2-BA",
+                        false,
+                        "wrong password",
+                        AuthLog.RADIUS,
+                        null,
+                        "PEAP",
+                        "Wireless-802.11",
+                        "sql",
+                        null,
+                        null,
+                        null,
+                        "Gi1/0/12",
+                        "A4-83-E7-00-11-22:staff")))
+                .endsWith("\"nasPortId\":\"Gi1/0/12\",\"calledStation\":\"A4-83-E7-00-11-22:staff\"}");
+        assertThat(AuthLog.json(new AuthLog.Entry(
+                        t,
+                        "default",
+                        "sw-3",
+                        "erin",
+                        null,
+                        true,
+                        null,
+                        AuthLog.RADIUS,
+                        null,
+                        "PAP",
+                        null,
+                        "sql",
+                        null,
+                        null,
+                        true)))
+                .as("not named: not written")
+                .doesNotContain("nasPortId")
+                .doesNotContain("calledStation");
+    }
+
+    @Test
     void theMethodAndPortTypeAreWrittenWhenKnown() {
         java.time.Instant t = java.time.Instant.parse("2026-12-21T10:00:00Z");
         assertThat(AuthLog.json(new AuthLog.Entry(

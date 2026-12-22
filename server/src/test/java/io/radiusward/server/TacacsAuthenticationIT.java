@@ -95,6 +95,7 @@ class TacacsAuthenticationIT {
     private void start(Map<String, String> extra, AccessHandler handler) throws Exception {
         Path users = Files.writeString(dir.resolve("users"), """
                 alice     Cleartext-Password := "arctangent"
+                          Filter-Id = "staff", Session-Timeout = 3600
                 bob       Cleartext-Password := "arctangent", TOTP-Secret := "%s"
                 dave      Cleartext-Password := "arctangent", TOTP-Secret := "%s"
                 expired   Cleartext-Password := "arctangent", Expiration := "Jan 01 2020 00:00:00"
@@ -237,6 +238,38 @@ class TacacsAuthenticationIT {
                     .isTrue();
         }
         assertThat(agent.get(false, Counter.PASSED)).isEqualTo(2);
+    }
+
+    /** A TACACS+ login gets no RADIUS reply, so the authentication log names none (ADR 0058). */
+    @Test
+    void aTacacsLoginIsLoggedWithoutTheUsersRadiusReply() throws Exception {
+        start(Map.of());
+        Path log = dir.resolve("auth-log");
+        radiusServer.authLog(Config.of(Map.of("auth.log.dir", log.toString())));
+        try (io.radiusward.client.TacacsClient client =
+                io.radiusward.client.TacacsClient.plain("127.0.0.1", radiusServer.tacacsPort(false), KEY)) {
+            assertThat(client.pap("alice", "arctangent").passed()).isTrue();
+        }
+        String line = io.radiusward.testing.Await.value(Duration.ofSeconds(10), "alice's login in the log", () -> {
+            try (java.util.stream.Stream<Path> files = Files.list(log)) {
+                return files.flatMap(p -> {
+                            try {
+                                return Files.readAllLines(p).stream();
+                            } catch (java.io.IOException e) {
+                                return java.util.stream.Stream.empty();
+                            }
+                        })
+                        .filter(l -> l.contains("\"user\":\"alice\"") && l.contains("\"result\":\"accept\""))
+                        .findFirst()
+                        .orElse(null);
+            } catch (java.io.IOException e) {
+                return null;
+            }
+        });
+        assertThat(line)
+                .contains("\"protocol\":\"tacacs\"", "\"store\":\"local\"")
+                .as("Filter-Id and Session-Timeout are RADIUS replies: a TACACS+ device never got them")
+                .doesNotContain("replySummary");
     }
 
     @Test
