@@ -188,7 +188,10 @@ class CoaApiTest {
                 .isEqualTo(new Answer(400, "{\"error\":\"/coa/disconnect takes no body\"}"));
         assertThat(call("POST", "/coa/disconnect?nas=local", ""))
                 .as("a session needs its NAS entry and its Acct-Session-Id")
-                .isEqualTo(new Answer(400, "{\"error\":\"user=<name>, or nas=<entry>&session=<Acct-Session-Id>\"}"));
+                .isEqualTo(
+                        new Answer(
+                                400,
+                                "{\"error\":\"user=<name>, nas=<entry>&session=<Acct-Session-Id>, or session-key=<the session's key>\"}"));
         assertThat(call("POST", "/coa/disconnect?session=s-1", "").status()).isEqualTo(400);
         assertThat(cluster.usersAsked).as("none of them reached the cluster").isEmpty();
     }
@@ -239,9 +242,39 @@ class CoaApiTest {
                 .isEqualTo(403);
         assertThat(call(new Exchange("POST", "/coa/disconnect?nas=hotel&session=s-1", harbour, ""))
                         .status())
-                .as(
-                        "its own NAS entry: past the token, to the cluster (this fake one leaves session queries unanswered)")
-                .isEqualTo(503);
+                .as("its own NAS entry: past the token, to the cluster, which knows no such session")
+                .isEqualTo(200);
+        int hotel = NasRegistry.configured(config).clients().stream()
+                .filter(c -> c.name().equals("hotel"))
+                .findFirst()
+                .orElseThrow()
+                .id();
+        int local = NasRegistry.configured(config).clients().stream()
+                .filter(c -> c.name().equals("local"))
+                .findFirst()
+                .orElseThrow()
+                .id();
+        cluster.byKey.put(7L, StoreSweepTest.session(7, hotel, "dora"));
+        cluster.byKey.put(8L, StoreSweepTest.session(8, local, "eli"));
+        String seven = new java.util.UUID(0, 7).toString();
+        String eight = new java.util.UUID(0, 8).toString();
+        assertThat(call(new Exchange("POST", "/coa/disconnect?session-key=" + seven, harbour, ""))
+                        .status())
+                .as("a session of its own NAS entry, by its key: past the token (this service has no CoA sender)")
+                .isNotEqualTo(403);
+        assertThat(call(new Exchange("POST", "/coa/disconnect?session-key=" + eight, harbour, "")))
+                .as("default's session")
+                .isEqualTo(new Answer(403, "{\"error\":\"this token reaches virtual server harbour\"}"));
+        assertThat(call(new Exchange("POST", "/coa/disconnect?session-key=" + new java.util.UUID(0, 9), harbour, "")))
+                .as("no such session: none, whoever asks")
+                .isEqualTo(new Answer(200, "{\"sessions\":[]}"));
+        assertThat(call(new Exchange("POST", "/coa/disconnect?session-key=" + eight, "the-coa-token-of-16", ""))
+                        .status())
+                .as("coa.api.token reaches every virtual server's sessions: past the token")
+                .isNotEqualTo(403);
+        assertThat(call(new Exchange("POST", "/coa/disconnect?session-key=nope", harbour, ""))
+                        .status())
+                .isEqualTo(400);
         assertThat(call(new Exchange(
                                 "POST", "/coa/disconnect?user=bob&virtual-server=harbour", "the-coa-token-of-16", ""))
                         .status())

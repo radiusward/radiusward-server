@@ -63,6 +63,9 @@ class StoreSweepTest extends HandlerFixture {
 
         final List<Integer> pagesAsked = new CopyOnWriteArrayList<>();
         final List<Long> usersAsked = new CopyOnWriteArrayList<>();
+        /** Sessions answered by their key ({@code keyLo}); any other key is unknown. */
+        final Map<Long, ClusterQueries.Session> byKey = new ConcurrentHashMap<>();
+
         private final Thread thread;
         private volatile boolean closed;
         private volatile boolean paused;
@@ -100,6 +103,25 @@ class StoreSweepTest extends HandlerFixture {
                                 .wrapAndApplyHeader(out, 0, new MessageHeaderEncoder())
                                 .correlationId(q.correlationId());
                         e.sessionsCount(0);
+                        queries.deliver(out, 0, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
+                    } else if (header.templateId() == io.radiusward.protocol.SessionQueryDecoder.TEMPLATE_ID) {
+                        io.radiusward.protocol.SessionQueryDecoder q = new io.radiusward.protocol.SessionQueryDecoder()
+                                .wrapAndApplyHeader(buffer, index, header);
+                        ClusterQueries.Session s = byKey.get(q.sessionKeyLo());
+                        UnsafeBuffer out = new UnsafeBuffer(new byte[512]);
+                        io.radiusward.protocol.SessionReportEncoder e =
+                                new io.radiusward.protocol.SessionReportEncoder()
+                                        .wrapAndApplyHeader(out, 0, new MessageHeaderEncoder())
+                                        .correlationId(q.correlationId())
+                                        .status(
+                                                s == null
+                                                        ? io.radiusward.protocol.SessionStatus.UNKNOWN
+                                                        : s.active()
+                                                                ? io.radiusward.protocol.SessionStatus.ACTIVE
+                                                                : io.radiusward.protocol.SessionStatus.STOPPED)
+                                        .nasId(s == null ? 0 : s.nasId());
+                        byte[] identity = s == null ? new byte[0] : s.identity();
+                        e.putIdentity(identity, 0, identity.length);
                         queries.deliver(out, 0, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
                     } // anything else: junk that filled the ring
                 });

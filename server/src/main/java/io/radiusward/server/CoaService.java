@@ -169,6 +169,40 @@ public final class CoaService {
         return UserKeys.salt(virtualServer);
     }
 
+    /**
+     * The active session with this key, the cluster's own (ADR 0036, amended): the key the sinks store with it
+     * ({@code session_key}), whatever its NAS entry; {@code null} when there is none or it has ended.
+     */
+    ClusterQueries.Session activeSession(java.util.UUID key) throws TimeoutException {
+        ClusterQueries.Session s =
+                queries.session(key.getMostSignificantBits(), key.getLeastSignificantBits(), QUERY_TIMEOUT);
+        return s == null || !s.active() ? null : s;
+    }
+
+    /**
+     * The virtual server of the session's NAS entry, found as a CoA finds it ({@link #nasOf}: behind an entry that
+     * tells devices apart, the session's id is the device's scope, so by its NAS-IP-Address); {@code null} when none.
+     */
+    String virtualServerOf(ClusterQueries.Session s) {
+        NasClient nas = nasOf(s);
+        return nas == null ? null : virtualServerOf(nas);
+    }
+
+    /** Checks the attributes against the dictionary; a wrong one is the caller's mistake, before anything is asked. */
+    void check(List<AttributeItem> attributes) {
+        encode(attributes);
+    }
+
+    /**
+     * Disconnect-Request (no attributes) or CoA-Request to one session found by {@link #activeSession}: also behind
+     * a NAS entry that tells its devices apart, which {@link #toSession} cannot address.
+     */
+    public List<SessionResult> toSession(ClusterQueries.Session s, List<AttributeItem> attributes) {
+        encode(attributes);
+        int code = attributes.isEmpty() ? DynamicAuthorization.DISCONNECT_REQUEST : DynamicAuthorization.COA_REQUEST;
+        return join(List.of(s), List.of(send(s, code, attributes)));
+    }
+
     /** Disconnect-Request (or CoA-Request with attributes) to one session of a NAS entry without device identity. */
     public List<SessionResult> toSession(String nasName, String acctSessionId, List<AttributeItem> attributes)
             throws TimeoutException {

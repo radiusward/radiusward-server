@@ -65,11 +65,14 @@ Each needs those attributes, for any session, from any RADIUS server, also after
   - A NAS-IP-Address is added when the identity names no NAS and the entry has a single address.
 - **Finding the sessions**: the RADIUS server asks the cluster through its client session (`ClusterQueries`), by user or
   by NAS entry and Acct-Session-Id.
-  - Entries that tell devices apart are addressed by user only.
+  - Entries that tell devices apart are addressed by user, or by the session's key (below).
   - A session without an identity yet (applied before version 7) is reported unreachable.
 - **API**: on the RADIUS server's management port, only with `coa.api.token` (at least 16 characters, compared in
   constant time):
-  - `POST /coa/disconnect?user=` or `?nas=&session=`.
+  - `POST /coa/disconnect?user=` or `?nas=&session=`, or `?session-key=` (amended 2026-12): one session by the
+    cluster's own key, the `session_key` the sinks store with it. It reaches a session behind an entry that tells
+    devices apart, which `?nas=&session=` cannot (two devices may use one Acct-Session-Id). A virtual server's token
+    reaches only its own entries' sessions; an unknown or ended key answers no session; `/coa/update` takes it too.
   - `POST /coa/update?user=` with a body of attributes in the users-file syntax, encoded with the dictionary.
   - The answer is one JSON result per session: `ack`, `nak` with `errorCause`, `timeout` or `unreachable`.
   - The work runs on its own threads, so a slow NAS never holds up `/health`.
