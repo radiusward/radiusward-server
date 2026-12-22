@@ -119,10 +119,38 @@ public final class PostgresSink implements AccountingSink {
                 st.execute(RADACCT_VIEW);
             }
         }
+        recordSettings();
         connection.commit();
         copy = connection.unwrap(PGConnection.class).getCopyAPI();
         partitions.clear();
         nextHousekeepingMs = 0;
+    }
+
+    /**
+     * Writes what this sink keeps and for how long to {@code sink_settings} (V9), for readers of its database: the
+     * console says "records kept 90 days" from it. Skipped where the table is not there (a schema this sink does not
+     * manage, {@code schema.manage = none}).
+     */
+    private void recordSettings() throws SQLException {
+        try (Statement st = connection.createStatement();
+                java.sql.ResultSet r = st.executeQuery("SELECT to_regclass('sink_settings') IS NOT NULL")) {
+            if (!r.next() || !r.getBoolean(1)) {
+                return; // readers then say nothing of its retention
+            }
+        }
+        try (PreparedStatement ps = connection.prepareStatement("INSERT INTO sink_settings (sink, mode,"
+                + " events_retention_seconds, sessions_retention_seconds, tacacs_retention_seconds, updated_at)"
+                + " VALUES (?, ?, ?, ?, ?, now()) ON CONFLICT (sink) DO UPDATE SET mode = EXCLUDED.mode,"
+                + " events_retention_seconds = EXCLUDED.events_retention_seconds, sessions_retention_seconds ="
+                + " EXCLUDED.sessions_retention_seconds, tacacs_retention_seconds = EXCLUDED.tacacs_retention_seconds,"
+                + " updated_at = now()")) {
+            ps.setString(1, context.name());
+            ps.setString(2, events ? "sessions+events" : "sessions");
+            ps.setLong(3, eventsRetention.toSeconds());
+            ps.setLong(4, sessionsRetention.toSeconds());
+            ps.setLong(5, tacacsRetention.toSeconds());
+            ps.executeUpdate();
+        }
     }
 
     /** The schema migrations of this sink (for {@code radiusward admin export-schema}). */
