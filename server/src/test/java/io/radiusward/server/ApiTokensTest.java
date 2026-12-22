@@ -15,8 +15,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -91,24 +89,66 @@ class ApiTokensTest {
         assertThat(scopeOf(tokens, "Bearer ")).as("an empty token is nobody's").isEqualTo("none");
     }
 
+    private static VirtualServers harbour(Map<String, String> settings) {
+        Map<String, String> all = new java.util.HashMap<>(settings);
+        all.put("virtual-server.harbour.accounting.port", "0");
+        return VirtualServers.from(Config.of(all), "127.0.0.1", 0, -1);
+    }
+
     /**
-     * A virtual server's token is a file setting read at start. Once a reload has removed the virtual server the
-     * token reaches nothing: not a virtual server created anew with that name from the configuration database.
+     * The tokens are those of the virtual servers in use, read at each request: a reload's take effect at once, a
+     * removed virtual server's token reaches nothing, a replaced one stops at once (ADR 0074, V4c amended).
      */
     @Test
-    void aRemovedVirtualServersTokenReachesNothing() throws Exception {
-        Set<String> ofTheFile = ConcurrentHashMap.newKeySet();
-        ofTheFile.add("harbour");
-        ApiTokens tokens = tokens().validWhile(ofTheFile::contains);
+    void theTokensFollowTheVirtualServersInUse() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<VirtualServers> now =
+                new java.util.concurrent.atomic.AtomicReference<>(
+                        harbour(Map.of("virtual-server.harbour.api.token", HARBOUR)));
+        ApiTokens tokens = ApiTokens.of("config.api.token", FULL, now::get);
         assertThat(scopeOf(tokens, "Bearer " + HARBOUR)).isEqualTo("harbour");
 
-        ofTheFile.remove("harbour"); // a reload removed it, or it is the database's now
+        now.set(VirtualServers.only("127.0.0.1", 0, 0)); // a reload removed it
         assertThat(scopeOf(tokens, "Bearer " + HARBOUR)).isEqualTo("none");
         assertThat(scopeOf(tokens, "Bearer " + FULL))
                 .as("the API's own is not a virtual server's")
                 .isEqualTo("all");
 
-        ofTheFile.add("harbour"); // back in the file
-        assertThat(scopeOf(tokens, "Bearer " + HARBOUR)).isEqualTo("harbour");
+        now.set(harbour(Map.of())); // back, without a token of its own
+        assertThat(scopeOf(tokens, "Bearer " + HARBOUR)).isEqualTo("none");
+
+        String rotated = "a-new-harbour-token-0123";
+        now.set(harbour(Map.of("virtual-server.harbour.api.token", rotated)));
+        assertThat(scopeOf(tokens, "Bearer " + rotated)).as("a new one at once").isEqualTo("harbour");
+        assertThat(scopeOf(tokens, "Bearer " + HARBOUR))
+                .as("the old one, without an overlap")
+                .isEqualTo("none");
+    }
+
+    @Test
+    void aRotatedTokenIsAcceptedUntilItsOverlapEnds() throws Exception {
+        String rotated = "a-new-harbour-token-0123";
+        java.util.concurrent.atomic.AtomicReference<VirtualServers> now =
+                new java.util.concurrent.atomic.AtomicReference<>(harbour(Map.of(
+                        "virtual-server.harbour.api.token", rotated,
+                        "virtual-server.harbour.api.token.previous", HARBOUR,
+                        "virtual-server.harbour.api.token.previous.until",
+                                java.time.Instant.now().plusSeconds(3600).toString())));
+        ApiTokens tokens = ApiTokens.of("config.api.token", FULL, now::get); // one list: the helper keeps its first
+        assertThat(scopeOf(tokens, "Bearer " + rotated)).isEqualTo("harbour");
+        assertThat(scopeOf(tokens, "Bearer " + HARBOUR))
+                .as("the previous one, in its overlap")
+                .isEqualTo("harbour");
+        now.set(harbour(Map.of(
+                "virtual-server.harbour.api.token", rotated,
+                "virtual-server.harbour.api.token.previous", HARBOUR,
+                "virtual-server.harbour.api.token.previous.until",
+                        java.time.Instant.now().minusSeconds(1).toString())));
+        assertThat(scopeOf(tokens, "Bearer " + HARBOUR)).as("its overlap over").isEqualTo("none");
+        assertThat(scopeOf(tokens, "Bearer " + rotated)).isEqualTo("harbour");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> harbour(Map.of(
+                        "virtual-server.harbour.api.token", rotated,
+                        "virtual-server.harbour.api.token.previous", HARBOUR,
+                        "virtual-server.harbour.api.token.previous.until", "tomorrow")))
+                .hasMessageContaining("api.token.previous.until");
     }
 }

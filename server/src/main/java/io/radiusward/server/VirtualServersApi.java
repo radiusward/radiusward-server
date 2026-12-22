@@ -350,6 +350,8 @@ final class VirtualServersApi implements HttpHandler {
     private static final java.util.regex.Pattern ONE = java.util.regex.Pattern.compile(PATH + "/([a-z0-9-]+)");
     private static final java.util.regex.Pattern SECRET =
             java.util.regex.Pattern.compile(PATH + "/([a-z0-9-]+)/secret/(rotate|end-overlap)");
+    private static final java.util.regex.Pattern TOKEN =
+            java.util.regex.Pattern.compile(PATH + "/([a-z0-9-]+)/api-token/(rotate|end-overlap)");
     private static final java.util.regex.Pattern IMPACT =
             java.util.regex.Pattern.compile(PATH + "/([a-z0-9-]+)/impact");
     private static final java.util.regex.Pattern STORE_CHECK =
@@ -390,6 +392,7 @@ final class VirtualServersApi implements HttpHandler {
         String by = "config.api.token";
         java.util.regex.Matcher one = ONE.matcher(path);
         java.util.regex.Matcher secret = SECRET.matcher(path);
+        java.util.regex.Matcher token = TOKEN.matcher(path);
         try {
             if (method.equals("POST") && (path.equals(PATH) || path.equals(PATH + "/"))) {
                 java.util.Map<String, Object> body = JsonApi.body(exchange);
@@ -418,6 +421,39 @@ final class VirtualServersApi implements HttpHandler {
                 database.writes().delete(one.group(1), expected, by);
                 exchange.sendResponseHeaders(204, -1);
                 exchange.close();
+            } else if (method.equals("POST")
+                    && token.matches()
+                    && token.group(2).equals("rotate")) {
+                java.util.Map<String, Object> body = JsonApi.body(exchange);
+                java.time.Duration overlap;
+                try {
+                    overlap = io.radiusward.common.config.Config.of(
+                                    java.util.Map.of("overlap", String.valueOf(body.getOrDefault("overlap", "24h"))))
+                            .duration("overlap", java.time.Duration.ofHours(24));
+                } catch (ConfigException e) {
+                    throw new ConfigWrites.Refused(
+                            422, java.util.List.of(new ConfigWrites.Problem("overlap", "a duration, e.g. 24h")));
+                }
+                ConfigWrites.Written w = database.writes().rotateToken(token.group(1), overlap, by);
+                JsonWriter json = new JsonWriter()
+                        .field("name", token.group(1))
+                        .field("version", w.version())
+                        .field("token", w.secret()); // shown once: stored sealed, never answered again
+                json.field(
+                        "previousUntil",
+                        w.previousUntil() == null ? null : w.previousUntil().toString());
+                exchange.getResponseHeaders().set("ETag", "\"" + w.version() + "\"");
+                exchange.getResponseHeaders().set("Cache-Control", "no-store");
+                HttpJson.respond(exchange, 200, json.finish());
+            } else if (method.equals("POST") && token.matches()) {
+                database.writes().endTokenOverlap(token.group(1), by);
+                HttpJson.respond(
+                        exchange,
+                        200,
+                        new JsonWriter()
+                                .field("name", token.group(1))
+                                .field("previousUntil", (String) null)
+                                .finish());
             } else if (method.equals("POST")
                     && secret.matches()
                     && secret.group(2).equals("rotate")) {

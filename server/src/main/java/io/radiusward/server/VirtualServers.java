@@ -210,6 +210,19 @@ public final class VirtualServers {
         return apiTokens;
     }
 
+    /** A virtual server's token before its rotation, still accepted until {@code until}. */
+    public record PreviousToken(String token, java.time.Instant until) {}
+
+    private java.util.Map<String, PreviousToken> previousApiTokens = java.util.Map.of();
+
+    /**
+     * {@code virtual-server.<name>.api.token.previous} with its {@code .previous.until} still ahead, by name: the token
+     * a rotation replaced, accepted for its overlap.
+     */
+    public java.util.Map<String, PreviousToken> previousApiTokens() {
+        return previousApiTokens;
+    }
+
     /** Only {@code default}, on the given ports: a RADIUS server as before virtual servers. */
     public static VirtualServers only(String host, int accountingPort, int authPort) {
         return new VirtualServers(List.of(new VirtualServer(DEFAULT, 0, host, accountingPort, authPort)));
@@ -354,6 +367,7 @@ public final class VirtualServers {
                     name, indexes.get(name), ownHost, ports, pools(config, prefix, ports), tls(config, prefix, ports)));
         }
         java.util.Map<String, String> tokens = new java.util.LinkedHashMap<>();
+        java.util.Map<String, PreviousToken> previousTokens = new java.util.LinkedHashMap<>();
         java.util.Map<String, String> holders = new java.util.HashMap<>();
         for (int i = 1; i < names.size(); i++) {
             String key = "virtual-server." + names.get(i) + ".api.token";
@@ -370,12 +384,28 @@ public final class VirtualServers {
                         + " server's token must be its own");
             }
             tokens.put(names.get(i), token);
+            String before = config.string(key + ".previous", "").trim();
+            if (!before.isEmpty()) {
+                java.time.Instant until;
+                try {
+                    until = java.time.Instant.parse(
+                            config.string(key + ".previous.until", "").trim());
+                } catch (java.time.format.DateTimeParseException e) {
+                    throw new ConfigException(
+                            key + ".previous.until: when the previous token stops, such as" + " 2027-01-15T10:00:00Z",
+                            e);
+                }
+                if (until.isAfter(java.time.Instant.now())) {
+                    previousTokens.put(names.get(i), new PreviousToken(before, until));
+                }
+            }
         }
         poolTables(config, radsec || tcp, config.bool("radsec.dtls.enabled", false), tacacs, list);
         int capacity = Math.max(
                 previous == null ? 0 : previous.capacity,
                 indexes.values().stream().mapToInt(Integer::intValue).max().orElse(0) + 1);
         VirtualServers servers = new VirtualServers(list, tokens, capacity);
+        servers.previousApiTokens = java.util.Map.copyOf(previousTokens);
         servers.exposed = exposedPorts(config);
         servers.transports =
                 new Transports(authPort >= 0, radsec, config.bool("radsec.dtls.enabled", false), tcp, tacacs);

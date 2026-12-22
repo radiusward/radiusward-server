@@ -671,6 +671,137 @@ class ConfigDatabaseIT {
      * statement that would replace it, so the row never loses the secret devices still use.
      */
     @Test
+    void aStoredVirtualServersApiTokenIsRotatedWithAnOverlap() throws Exception { // ADR 0074, V4c amended
+        Path users = Files.writeString(dir.resolve("users"), "nemo    Cleartext-Password := \"arctangent\"\n");
+        Path key = Files.writeString(
+                dir.resolve("key"), java.util.Base64.getEncoder().encodeToString(new byte[32]));
+        Map<String, String> settings = new HashMap<>(Map.ofEntries(
+                Map.entry("server.id", "1"),
+                Map.entry("server.listen.host", "127.0.0.1"),
+                Map.entry("server.listen.port", "0"),
+                Map.entry("server.aeron.dir", dir.resolve("aeron").toString()),
+                Map.entry("cluster.members", "localhost"),
+                Map.entry("cluster.base.port", Integer.toString(io.radiusward.testing.Ports.freePortBase(1))),
+                Map.entry("server.auth.enabled", "true"),
+                Map.entry("server.auth.port", "0"),
+                Map.entry("auth.stores", "local"),
+                Map.entry("auth.store.local.type", "file"),
+                Map.entry("auth.store.local.path", users.toString()),
+                Map.entry("auth.plugins.dir", dir.resolve("no-plugins").toString()),
+                Map.entry("nas.local.address", "127.0.0.1"),
+                Map.entry("nas.local.secret", new String(AuthAgentTest.SECRET, StandardCharsets.US_ASCII)),
+                Map.entry("config.sql.url", postgres.url()),
+                Map.entry("config.sql.user", postgres.user()),
+                Map.entry("config.sql.password", postgres.password()),
+                Map.entry("config.sql.poll", "200ms"),
+                Map.entry("config.secrets.key-file", key.toString())));
+        Config file = Config.of(settings);
+        try (ConfigDatabase db = ConfigDatabase.from(file)) {
+            Config start = db.atStart(file, Duration.ofSeconds(10), ServerMain::check);
+            try (RadiusServer radius = RadiusServer.fromConfig(start, NasRegistry.from(start), AuthPlugins.NONE)) {
+                radius.configDatabase(db);
+                db.reloadCheck(radius::checkReload);
+                db.start(radius::reload, 1, radius::portRows);
+                com.sun.net.httpserver.HttpServer http =
+                        com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+                http.createContext(
+                        "/virtual-servers",
+                        new VirtualServersApi(ApiTokens.of("config.api.token", TOKEN, radius::virtualServers), radius));
+                http.start();
+                try (java.net.http.HttpClient client = java.net.http.HttpClient.newHttpClient()) {
+                    String base = "http://127.0.0.1:" + http.getAddress().getPort() + "/virtual-servers";
+                    var created = send(
+                            client,
+                            "POST",
+                            base,
+                            "{\"name\": \"pier\", \"settings\": {\"accounting.port\": 0, \"auth.port\": 0}}",
+                            null);
+                    assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+
+                    var first = send(client, "POST", base + "/pier/api-token/rotate", "{\"overlap\": \"1h\"}", null);
+                    assertThat(first.statusCode()).as(first.body()).isEqualTo(200);
+                    assertThat(first.body())
+                            .as("none before: nothing to overlap")
+                            .contains("\"previousUntil\":null");
+                    String t1 = field(first.body(), "token");
+                    assertThat(sendAs(client, t1, "GET", base + "/pier", null).statusCode())
+                            .as("its own token reaches it at once, no restart")
+                            .isEqualTo(200);
+                    assertThat(sendAs(client, t1, "GET", base + "/default", null)
+                                    .statusCode())
+                            .as("and only it")
+                            .isEqualTo(404);
+
+                    var second = send(client, "POST", base + "/pier/api-token/rotate", "{\"overlap\": \"1h\"}", null);
+                    assertThat(second.statusCode()).as(second.body()).isEqualTo(200);
+                    String t2 = field(second.body(), "token");
+                    assertThat(second.body()).doesNotContain("\"previousUntil\":null");
+                    assertThat(sendAs(client, t2, "GET", base + "/pier", null).statusCode())
+                            .isEqualTo(200);
+                    assertThat(sendAs(client, t1, "GET", base + "/pier", null).statusCode())
+                            .as("the previous one, during its overlap")
+                            .isEqualTo(200);
+                    assertThat(send(client, "POST", base + "/pier/api-token/rotate", "{}", null)
+                                    .statusCode())
+                            .as("again while the previous one is accepted: end that overlap first")
+                            .isEqualTo(409);
+                    assertThat(sendAs(client, t2, "POST", base + "/pier/api-token/rotate", "{}")
+                                    .statusCode())
+                            .as("its own token rotates nothing")
+                            .isEqualTo(403);
+
+                    assertThat(send(client, "POST", base + "/pier/api-token/end-overlap", null, null)
+                                    .statusCode())
+                            .isEqualTo(200);
+                    assertThat(sendAs(client, t1, "GET", base + "/pier", null).statusCode())
+                            .as("the overlap ended: the previous one reaches nothing")
+                            .isEqualTo(401);
+                    assertThat(sendAs(client, t2, "GET", base + "/pier", null).statusCode())
+                            .isEqualTo(200);
+
+                    String read =
+                            sendAs(client, TOKEN, "GET", base + "/pier", null).body();
+                    assertThat(read).as("never answered again").doesNotContain(t2);
+                    try (Connection c = postgres.connect();
+                            var rs = c.createStatement()
+                                    .executeQuery("SELECT secret FROM radiusward_config.virtual_server_setting_secret"
+                                            + " WHERE name = 'pier' AND key = 'api.token'")) {
+                        assertThat(rs.next()).as("stored sealed").isTrue();
+                        assertThat(new String(rs.getBytes(1), StandardCharsets.ISO_8859_1))
+                                .doesNotContain(t2);
+                    }
+                    assertThat(send(client, "POST", base + "/default/api-token/rotate", "{}", null)
+                                    .statusCode())
+                            .as("one of the file: changed there")
+                            .isEqualTo(409);
+                    assertThat(send(client, "POST", base + "/pier/api-token/rotate", "{\"overlap\": \"soon\"}", null)
+                                    .statusCode())
+                            .isEqualTo(422);
+                    assertThat(send(client, "POST", base + "/nowhere/api-token/rotate", "{}", null)
+                                    .statusCode())
+                            .isEqualTo(404);
+                } finally {
+                    http.stop(0);
+                }
+            }
+        }
+    }
+
+    private static java.net.http.HttpResponse<String> sendAs(
+            java.net.http.HttpClient client, String token, String method, String url, String body) throws Exception {
+        return client.send(
+                java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
+                        .header("Authorization", "Bearer " + token)
+                        .method(
+                                method,
+                                body == null
+                                        ? java.net.http.HttpRequest.BodyPublishers.noBody()
+                                        : java.net.http.HttpRequest.BodyPublishers.ofString(body))
+                        .build(),
+                java.net.http.HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
     void theOverlapIsCheckedByTheStatementThatRotates() throws Exception {
         ConfigJdbc one = store();
         ConfigJdbc two = store();

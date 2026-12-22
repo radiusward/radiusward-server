@@ -137,7 +137,7 @@ answers it, with its own NAS entries ([ADR 0074](adr/0074-virtual-servers.md)). 
 | `virtual-server.<name>.radsec.connections` | `256` | its own pool of RadSec and plain TCP connections, which they share as `default`'s share `radsec.connections`; with a RadSec or TCP port only; `radsec.connections` and every virtual server's together at most 65,535; changes with a reload: made smaller than its open connections, it keeps them and takes no new ones until they fall below it |
 | `virtual-server.<name>.dtls.associations` | `256` | its own pool of DTLS associations; with `dtls.port` only; `radsec.dtls.associations` and every virtual server's together at most 65,535; changes with a reload, as above |
 | `virtual-server.<name>.tacacs.connections` | `256` | its own pool of TACACS+ connections; with a TACACS+ port only; `tacacs.connections` and every virtual server's together at most 65,535; changes with a reload, as above |
-| `virtual-server.<name>.api.token` | — | a bearer token that reaches this virtual server only, on the CoA, trace and virtual servers APIs; at least 16 characters, its own (never another's or an API's own token), use `${env:...}`; changes with a restart |
+| `virtual-server.<name>.api.token` | — | a bearer token that reaches this virtual server only, on the CoA, trace and virtual servers APIs; at least 16 characters, its own (never another's or an API's own token), use `${env:...}`; changes at a reload. A virtual server stored in the configuration database has its own instead as a sealed secret, set and rotated with `POST /virtual-servers/{name}/api-token/rotate` |
 | `server.exposed.ports` | — | the container ports the Kubernetes Service carries, as `1812/udp, 2083/tcp`; the Helm chart writes it. Set, each virtual server's listening ports missing from it are named in `/state` and `GET /virtual-servers` (`notExposed`) and logged at start. Unset, nothing is said |
 | `config.api.token` | — | bearer token of `/virtual-servers` on the management port: reading, closing a drained port and, with the configuration database, the writes ([below](#virtual-servers-from-the-configuration-database-server)); at least 16 characters, use `${env:...}`; without it there is no API |
 
@@ -219,8 +219,10 @@ nas.harbour-aps.virtual-server = harbour-guests
   `default`), and `virtual_server` in the JSON of the file and Kafka sinks (only for one other than `default`).
 - **Its own API token** (`virtual-server.<name>.api.token`), for a venue's portal or an operator of one virtual
   server, works next to `coa.api.token`, `trace.api.token` and `config.api.token`, which keep reaching everything;
-  an API is offered when any of its tokens is set. The token is read at start; once a reload has removed its
-  virtual server it reaches nothing, also when a virtual server of that name comes from the configuration database.
+  an API is offered when any of its tokens is set. The tokens are those of the virtual servers in use, read at each
+  request: a reload's take effect at once, and once a reload has removed a virtual server its token reaches nothing.
+  A virtual server stored in the configuration database gets its token from `api-token/rotate` (below), sealed like its
+  other secrets, with the previous one accepted for an overlap.
   With it: CoA and Disconnect by user only for its users
   (`virtual-server=` defaults to it; another's is a 403), by NAS entry and session only for its entries; trace
   conditions that match only requests on its ports, and only its own conditions listed and removed;
@@ -375,6 +377,8 @@ changed, never a value or a secret.
 | `DELETE /virtual-servers/{name}` with `If-Match: <version>` | `204`; its secret goes with it; `412` when someone changed it since, `428` without `If-Match` |
 | `POST /virtual-servers/{name}/secret/rotate` with `{"overlap": "24h"}` | a new `secret`, shown once; the previous one is accepted until `previousUntil` (at most 30 days) |
 | `POST /virtual-servers/{name}/secret/end-overlap` | only the new secret from now on |
+| `POST /virtual-servers/{name}/api-token/rotate` with `{"overlap": "24h"}` | a stored virtual server's own API token: a new `token`, shown once, stored sealed; the previous one, if any, is accepted until `previousUntil` (at most 30 days, `0s` ends it at once). Refused (`409`) while a previous one is still accepted, and for a virtual server of the file, whose token is set there |
+| `POST /virtual-servers/{name}/api-token/end-overlap` | only the new API token from now on |
 | `GET /virtual-servers/{name}/impact` | what deleting it stops: its NAS entries, its ports, its requests so far |
 | `POST /virtual-servers/{name}/store-check` with `{"store": "staff", "settings": {"type": "sql", "url": "jdbc:postgresql://db/radius", "user": "radius"}, "secrets": {"password": "…"}}` | whether that identity store opens and answers with the settings as typed, before they are saved: built as a reload builds it, asked once for a user nobody has, closed; `{"ok": true, "millis": 40}` or `{"ok": false, "message": "not reached: …"}`, at most 10 s; a secret not sent is the one sealed for that store, if it has one; nothing is stored |
 | `POST /virtual-servers/{name}/login-test` with `{"user": "nemo", "password": "…", "nas": "lobby-ap", "attributes": {"Called-Station-Id": "…"}}` | how it would decide that PAP login, without a device: its own handler decides it as a request from the network, from NAS entry `nas` of it (optional; a stand-in with default settings without), and `{"decision": "Access-Accept", "reason": "…", "steps": [...]}` tells how, as a trace does (the request, the store that knew the user, limits, pools, rules, the reply), never the password. Nothing is leased from a pool, no place is held for Simultaneous-Use, the authentication log is not written; the full token only, and each test is logged with its user and decision |

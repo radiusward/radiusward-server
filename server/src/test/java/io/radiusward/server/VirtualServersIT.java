@@ -169,18 +169,14 @@ class VirtualServersIT {
                     "/virtual-servers",
                     new VirtualServersApi(
                             ApiTokens.of(
-                                            "config.api.token",
-                                            TOKEN,
-                                            VirtualServers.from(
-                                                    config.with(Map.of(
-                                                            "virtual-server.harbour.api.token",
-                                                            "a-harbour-token-of-16")),
-                                                    server.listenHost(),
-                                                    server.listenPort(),
-                                                    0))
-                                    .validWhile(name -> {
-                                        throw new IllegalStateException("a fault of ours");
-                                    }),
+                                    "config.api.token",
+                                    TOKEN,
+                                    faultAfterStart(VirtualServers.from(
+                                            config.with(Map.of(
+                                                    "virtual-server.harbour.api.token", "a-harbour-token-of-16")),
+                                            server.listenHost(),
+                                            server.listenPort(),
+                                            0))),
                             radius));
             failing.start();
             try (HttpClient client = HttpClient.newHttpClient()) {
@@ -802,5 +798,16 @@ class VirtualServersIT {
                     "pier2's proxy taken",
                     () -> radius.authAgent().proxy(pier2.index()) == null);
         }
+    }
+
+    /** The virtual servers at start; a fault of ours at every later read, for the 500 the API answers then. */
+    private static java.util.function.Supplier<VirtualServers> faultAfterStart(VirtualServers servers) {
+        java.util.concurrent.atomic.AtomicBoolean started = new java.util.concurrent.atomic.AtomicBoolean();
+        return () -> {
+            if (started.getAndSet(true)) {
+                throw new IllegalStateException("a fault of ours");
+            }
+            return servers;
+        };
     }
 }

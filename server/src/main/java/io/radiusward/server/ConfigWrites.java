@@ -316,6 +316,109 @@ final class ConfigWrites {
         }
     }
 
+    /** Setting of a rotated API token's overlap end (ADR 0074, V4c amended); the previous token is a sealed secret. */
+    static final String TOKEN_PREVIOUS_UNTIL = "api.token.previous.until";
+
+    /**
+     * A new API token for virtual server {@code name}, returned once; the one it replaces is accepted until
+     * {@code overlap} has passed ({@code 0}: not at all), so the tools that use it can be moved over. Refused while a
+     * previous one is still accepted: end that overlap first.
+     */
+    Written rotateToken(String name, Duration overlap, String by) throws Refused {
+        synchronized (db) { // one change at a time, and none while the rows are applied
+            if (overlap.isNegative() || overlap.compareTo(Duration.ofDays(30)) > 0) {
+                throw new Refused(422, List.of(new Problem("overlap", "from 0s to 30d")));
+            }
+            ConfigRow current = storedRow(name);
+            if (seal == null) {
+                throw new Refused(
+                        409,
+                        "a virtual server's API token is sealed: needs config.secrets.key-file on the"
+                                + " RADIUS servers");
+            }
+            String until = current.settings().get(TOKEN_PREVIOUS_UNTIL);
+            if (until != null && current.secrets().containsKey("api.token.previous")) {
+                Instant ends = Instant.parse(until);
+                if (ends.isAfter(Instant.now())) {
+                    throw new Refused(
+                            409,
+                            "virtual server " + name + ": its previous API token is accepted until "
+                                    + ends
+                                    + "; end that overlap first (api-token/end-overlap), so tools still on it are not"
+                                    + " cut off");
+                }
+            }
+            String old = current.secrets().containsKey("api.token")
+                    ? seal.open(
+                            ConfigRowProperties.virtualServerBinding(name, "api.token"),
+                            java.util.Base64.getDecoder()
+                                    .decode(current.secrets().get("api.token")))
+                    : null;
+            String token = SecretSeal.newSecret();
+            Instant ends = Instant.now().plus(overlap).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+            boolean keepOld = old != null && !overlap.isZero();
+            Map<String, String> settings = new TreeMap<>(current.settings());
+            Map<String, String> secrets = new java.util.HashMap<>();
+            secrets.put("api.token", token);
+            if (keepOld) {
+                settings.put(TOKEN_PREVIOUS_UNTIL, ends.toString());
+                secrets.put("api.token.previous", old);
+            } else {
+                settings.remove(TOKEN_PREVIOUS_UNTIL);
+                if (current.secrets().containsKey("api.token.previous")) {
+                    secrets.put("api.token.previous", null);
+                }
+            }
+            Written w = replace(name, settings, secrets, current.version(), by);
+            LOG.info(
+                    "virtual server {}: API token {} by {}{}",
+                    name,
+                    old == null ? "set" : "rotated",
+                    by,
+                    keepOld ? ", the previous one accepted for " + overlap : "");
+            return new Written(w.version(), token, keepOld ? ends : null, w.refusal());
+        }
+    }
+
+    /** Only the current API token of {@code name} from now on. */
+    void endTokenOverlap(String name, String by) throws Refused {
+        synchronized (db) { // one change at a time, and none while the rows are applied
+            ConfigRow current = storedRow(name);
+            if (!current.settings().containsKey(TOKEN_PREVIOUS_UNTIL)
+                    && !current.secrets().containsKey("api.token.previous")) {
+                return; // nothing to end
+            }
+            Map<String, String> settings = new TreeMap<>(current.settings());
+            settings.remove(TOKEN_PREVIOUS_UNTIL);
+            Map<String, String> secrets = new java.util.HashMap<>();
+            if (current.secrets().containsKey("api.token.previous")) {
+                secrets.put("api.token.previous", null);
+            }
+            replace(name, settings, secrets, current.version(), by);
+            LOG.info("virtual server {}: the previous API token ended by {}", name, by);
+        }
+    }
+
+    /** Virtual server {@code name} as stored now; refused for one of the file, or none. */
+    private ConfigRow storedRow(String name) throws Refused {
+        if (db.inFile(name)) {
+            throw new Refused(
+                    409,
+                    "virtual server " + name + " is defined in the configuration file: its API token is"
+                            + " set there (virtual-server." + name + ".api.token) and changes with a restart");
+        }
+        ConfigRow current;
+        try {
+            current = fresh(name);
+        } catch (SQLException e) {
+            throw unavailable("read", e);
+        }
+        if (current == null) {
+            throw new Refused(404, "no such virtual server");
+        }
+        return current;
+    }
+
     /** Only the current secret of {@code name}'s catch-all from now on. */
     void endOverlap(String name, String by) throws Refused {
         synchronized (db) { // one change at a time, and none while the rows are applied

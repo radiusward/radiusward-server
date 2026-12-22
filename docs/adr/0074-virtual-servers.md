@@ -318,7 +318,11 @@ full token only and each test is logged with its user and decision, never the pa
   exporter to events and session snapshots; a `virtual_server` column in the PostgreSQL sink (V6), `virtual_server` in
   the JSON of the file and Kafka sinks for one other than `default`; a closure without an event keeps the stored value. **V4c**: API tokens scoped to a virtual server: `virtual-server.<name>.api.token` on the CoA,
   trace and virtual servers APIs, next to their own tokens: its users and NAS entries only, trace conditions limited
-  to its ports, itself only in the listing.
+  to its ports, itself only in the listing. *Amended 2026-12*: the tokens are those of the virtual servers in use,
+  read at each request, so a reload's take effect without a restart; a virtual server stored in the configuration
+  database has its own as a sealed secret (`api.token`, configuration migration V16), set and rotated by
+  `POST /virtual-servers/{name}/api-token/rotate` with the previous one (`api.token.previous`) accepted until
+  `api.token.previous.until`, and `api-token/end-overlap`; a virtual server of the file keeps its token there.
 - **V5** — RadSec, DTLS, TCP and TACACS+ ports per virtual server; ports opened and closed without a restart and
   kept open after a change until closed; `server.exposed.ports` and the chart's values. **V5a**: a reload adds,
   removes and moves file-defined virtual servers' UDP ports. The agents apply the new set on their own threads when
