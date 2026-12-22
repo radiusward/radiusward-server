@@ -155,6 +155,14 @@ class StoreSweepTest extends HandlerFixture {
             pages.put(0, new ClusterQueries.Page(-1, List.of(sessions)));
         }
 
+        /** Stops reading: queries wait in the ring, unanswered, until {@link #resume}. */
+        void pause() {
+            paused = true;
+            while (!idle) {
+                Thread.onSpinWait();
+            }
+        }
+
         /**
          * Stops reading and fills the query ring with junk: every query fails at once with "query ring full" until
          * {@link #resume}.
