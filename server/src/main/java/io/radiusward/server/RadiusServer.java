@@ -46,6 +46,18 @@ public final class RadiusServer implements AutoCloseable {
 
     private final DynamicAuthorization dynamicAuthorization;
     private final CoaService coaService;
+    /** Questions to the cluster (CoA's sessions, the sinks' state); {@code null} only in some tests. */
+    private final ClusterQueries queries;
+
+    ClusterQueries queries() {
+        return queries;
+    }
+
+    /** The sinks' state as the cluster keeps it ({@code GET /sinks}); for tools and tests. */
+    public ClusterQueries.Sinks sinks(java.time.Duration timeout) throws java.util.concurrent.TimeoutException {
+        return queries.sinks(timeout);
+    }
+
     private final CoaApi coaApi;
     private final java.util.List<AccessWorker> workers;
     private final Dictionary dictionary;
@@ -92,7 +104,8 @@ public final class RadiusServer implements AutoCloseable {
             VirtualServerStats virtualServerStats,
             VirtualServerHandlers virtualServerHandlers,
             java.util.function.BiFunction<Dictionary, VirtualServers.VirtualServer, AccessHandler> ownHandlers,
-            VirtualServerDirectory directory) {}
+            VirtualServerDirectory directory,
+            ClusterQueries queries) {}
 
     RadiusServer(Parts p) {
         this.config = p.config();
@@ -114,6 +127,7 @@ public final class RadiusServer implements AutoCloseable {
         this.dynamicClients = p.dynamicClients();
         this.dynamicAuthorization = p.dynamicAuthorization();
         this.coaService = p.coaService();
+        this.queries = p.queries();
         this.sweep = p.sweep();
         this.coaApi = p.coaApi();
         this.coaRelay = p.coaRelay();

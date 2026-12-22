@@ -142,6 +142,7 @@ public final class ServerMain {
                 management.handle("/pools", proxyApi);
                 management.handle("/loaded", new LoadedApi(configTokens, radiusServer)); // ADR 0080: read-only
                 management.handle("/tacacs/", new TacacsApi(configTokens, radiusServer)); // ADR 0080: rules, check
+                management.handle("/sinks", new SinksApi(configTokens, radiusServer)); // the sinks' state: read-only
             }
             radiusServer.authLog(config); // ADR 0058
             com.sun.net.httpserver.HttpHandler traceApi = radiusServer.trace(config); // ADR 0052

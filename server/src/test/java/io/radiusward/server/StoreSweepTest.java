@@ -63,6 +63,9 @@ class StoreSweepTest extends HandlerFixture {
 
         final List<Integer> pagesAsked = new CopyOnWriteArrayList<>();
         final List<Long> usersAsked = new CopyOnWriteArrayList<>();
+        /** The sinks answered to a sink query, and the log position with them. */
+        volatile ClusterQueries.Sinks sinks = new ClusterQueries.Sinks(0, List.of());
+
         /** Sessions answered by their key ({@code keyLo}); any other key is unknown. */
         final Map<Long, ClusterQueries.Session> byKey = new ConcurrentHashMap<>();
 
@@ -122,6 +125,30 @@ class StoreSweepTest extends HandlerFixture {
                                         .nasId(s == null ? 0 : s.nasId());
                         byte[] identity = s == null ? new byte[0] : s.identity();
                         e.putIdentity(identity, 0, identity.length);
+                        queries.deliver(out, 0, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
+                    } else if (header.templateId() == io.radiusward.protocol.SinkQueryDecoder.TEMPLATE_ID) {
+                        io.radiusward.protocol.SinkQueryDecoder q =
+                                new io.radiusward.protocol.SinkQueryDecoder().wrapAndApplyHeader(buffer, index, header);
+                        UnsafeBuffer out = new UnsafeBuffer(new byte[1024]);
+                        io.radiusward.protocol.SinkReportEncoder e = new io.radiusward.protocol.SinkReportEncoder()
+                                .wrapAndApplyHeader(out, 0, new MessageHeaderEncoder())
+                                .correlationId(q.correlationId())
+                                .logPosition(sinks.logPosition());
+                        io.radiusward.protocol.SinkReportEncoder.SinksEncoder g =
+                                e.sinksCount(sinks.sinks().size());
+                        for (ClusterQueries.Sink s : sinks.sinks()) {
+                            g.next()
+                                    .putName(
+                                            java.util.Arrays.copyOf(s.name().getBytes(StandardCharsets.US_ASCII), 32),
+                                            0)
+                                    .checkpoint(s.checkpoint())
+                                    .owner(s.owner())
+                                    .epoch(s.epoch())
+                                    .leaseExpiry(s.leaseExpiry())
+                                    .required((short) (s.required() ? 1 : 0))
+                                    .detached((short) (s.detached() ? 1 : 0))
+                                    .resync((short) (s.resync() ? 1 : 0));
+                        }
                         queries.deliver(out, 0, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
                     } // anything else: junk that filled the ring
                 });

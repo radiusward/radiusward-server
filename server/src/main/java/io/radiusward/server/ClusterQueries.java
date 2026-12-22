@@ -78,6 +78,56 @@ public final class ClusterQueries {
         }
     }
 
+    /** A sink as the cluster keeps it: its checkpoint in the log, its lease, and how the cluster treats it. */
+    public record Sink(
+            String name,
+            long checkpoint,
+            int owner,
+            long epoch,
+            long leaseExpiry,
+            boolean required,
+            boolean detached,
+            boolean resync) {}
+
+    /** The sinks, and the log position of the last entry with rows for them (a sink's lag: that minus its checkpoint). */
+    public record Sinks(long logPosition, List<Sink> sinks) {}
+
+    /** The sinks' state as the cluster keeps it (what {@code admin sinks} shows). */
+    public Sinks sinks(Duration timeout) throws TimeoutException {
+        long id = correlation.incrementAndGet();
+        UnsafeBuffer b = new UnsafeBuffer(new byte[64]);
+        new io.radiusward.protocol.SinkQueryEncoder()
+                .wrapAndApplyHeader(b, 0, new MessageHeaderEncoder())
+                .correlationId(id);
+        byte[] reply = ask(
+                id,
+                b,
+                MessageHeaderEncoder.ENCODED_LENGTH + io.radiusward.protocol.SinkQueryEncoder.BLOCK_LENGTH,
+                timeout);
+        io.radiusward.protocol.SinkReportDecoder d = new io.radiusward.protocol.SinkReportDecoder()
+                .wrapAndApplyHeader(new UnsafeBuffer(reply), 0, new MessageHeaderDecoder());
+        long logPosition = d.logPosition();
+        List<Sink> out = new java.util.ArrayList<>();
+        byte[] name = new byte[32];
+        for (io.radiusward.protocol.SinkReportDecoder.SinksDecoder s : d.sinks()) {
+            int n = s.getName(name, 0);
+            int end = 0;
+            while (end < n && name[end] != 0) {
+                end++;
+            }
+            out.add(new Sink(
+                    new String(name, 0, end, java.nio.charset.StandardCharsets.US_ASCII),
+                    s.checkpoint(),
+                    s.owner(),
+                    s.epoch(),
+                    s.leaseExpiry(),
+                    s.required() != 0,
+                    s.detached() != 0,
+                    s.resync() != 0));
+        }
+        return new Sinks(logPosition, List.copyOf(out));
+    }
+
     /** The session with this key, or {@code null} if the cluster does not know it. */
     public Session session(long keyHi, long keyLo, Duration timeout) throws TimeoutException {
         long id = correlation.incrementAndGet();
