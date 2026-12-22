@@ -208,9 +208,10 @@ final class ServerAssembly {
             if (tacacs.enabled()) {
                 tacacs();
             }
+            queries =
+                    new ClusterQueries(); // CoA's sessions, and the sinks' state for the API (whether CoA is on or not)
+            client.queries(queries);
             if (coa.enabled()) {
-                queries = new ClusterQueries();
-                client.queries(queries);
                 dynamic = new DynamicAuthorization(coa, config.listenHost(), link);
                 socketAgents.add(dynamic);
             }
@@ -504,7 +505,8 @@ final class ServerAssembly {
                     virtualServerStats,
                     byVirtualServer,
                     ownHandlers,
-                    directory));
+                    directory,
+                    queries));
             if (coaTokens != null) {
                 coaTokens.validWhile(radiusServer::ofTheFile); // a removed virtual server's own token reaches nothing
             }
