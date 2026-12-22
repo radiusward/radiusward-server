@@ -1189,6 +1189,45 @@ class EapTlsTest {
     }
 
     @Test
+    void insideTheTunnelTheLogGetsTheInnerUsersStoreAndTheSameReasonsAsOutside() throws Exception {
+        store.user("carol", List.of(new AttributeItem("Cleartext-Password", ":=", "Carol-Pw")), List.of())
+                .user(
+                        "dave",
+                        List.of(new AttributeItem(
+                                "Crypt-Password",
+                                ":=",
+                                ShaCrypt.crypt("Dave-Pw".getBytes(StandardCharsets.UTF_8), "$6$rounds=1000$salt"))),
+                        List.of());
+        assertThat(converse(
+                        ttls(Map.of(), Map.of(), Map.of()),
+                        "anonymous",
+                        ttlsClient("TLSv1.3", new TtlsPeer("carol", "Carol-Pw", false, false)),
+                        Ttls.TYPE))
+                .isEqualTo(AccessHandler.ACCEPT);
+        assertThat(context.found().store()).as("the inner user's store").isEqualTo("main");
+        assertThat(context.found().user().userName()).isEqualTo("carol");
+
+        assertThat(converse(
+                        ttls(Map.of(), Map.of(), Map.of()),
+                        "anonymous",
+                        ttlsClient("TLSv1.3", new TtlsPeer("carol", "nope", false, false)),
+                        Ttls.TYPE))
+                .isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason()).as("TTLS/PAP").isEqualTo("wrong password");
+
+        assertThat(converse(
+                        ttls(Map.of(), Map.of(), Map.of()),
+                        "anonymous",
+                        ttlsClient("TLSv1.3", new TtlsPeer("dave", "Dave-Pw", true, false)),
+                        Ttls.TYPE))
+                .isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason())
+                .as("TTLS/MS-CHAPv2 for a user with only a crypt hash: as outside the tunnel, not a wrong password")
+                .isEqualTo(MsChapAuthenticator.NO_NT_HASH);
+        assertThat(context.method()).isEqualTo("EAP-TTLS");
+    }
+
+    @Test
     void ttlsMsChapV2WithTheImplicitChallenge() throws Exception {
         store.user(
                 "erin",

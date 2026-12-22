@@ -142,14 +142,50 @@ final class IpPools {
             }
         }
         if (!a.prefixes().isEmpty() && !b.prefixes().isEmpty()) {
-            java.util.Set<String> theirs = new java.util.HashSet<>(b.prefixes());
-            for (String p : a.prefixes()) {
-                if (theirs.contains(p)) {
-                    return p;
-                }
+            // each pool's prefixes are one block: they overlap when the blocks do, whatever the length each gives out
+            java.math.BigInteger[] x = span(a.prefixes());
+            java.math.BigInteger[] y = span(b.prefixes());
+            java.math.BigInteger from = x[0].max(y[0]);
+            if (from.compareTo(x[1].min(y[1])) <= 0) {
+                return v6(from);
             }
         }
         return null;
+    }
+
+    /** The first and last address of a pool's prefixes, which follow one another from its configured prefix. */
+    static java.math.BigInteger[] span(List<String> prefixes) {
+        return new java.math.BigInteger[] {start(prefixes.getFirst()), end(prefixes.getLast())};
+    }
+
+    private static java.math.BigInteger start(String prefix) {
+        int slash = prefix.indexOf('/');
+        try {
+            return new java.math.BigInteger(
+                    1,
+                    java.net.InetAddress.getByName(slash < 0 ? prefix : prefix.substring(0, slash))
+                            .getAddress());
+        } catch (java.net.UnknownHostException e) {
+            throw new IllegalStateException(prefix, e); // made from a literal by prefixes()
+        }
+    }
+
+    private static java.math.BigInteger end(String prefix) {
+        int slash = prefix.indexOf('/');
+        int bits = slash < 0 ? 128 : Integer.parseInt(prefix.substring(slash + 1));
+        return start(prefix).add(java.math.BigInteger.ONE.shiftLeft(128 - bits)).subtract(java.math.BigInteger.ONE);
+    }
+
+    private static String v6(java.math.BigInteger address) {
+        byte[] raw = address.toByteArray();
+        byte[] sixteen = new byte[16];
+        System.arraycopy(
+                raw, Math.max(0, raw.length - 16), sixteen, Math.max(0, 16 - raw.length), Math.min(16, raw.length));
+        try {
+            return java.net.InetAddress.getByAddress(sixteen).getHostAddress();
+        } catch (java.net.UnknownHostException e) {
+            throw new IllegalStateException(e); // 16 bytes are always an address
+        }
     }
 
     private static String ipv4(long a) {

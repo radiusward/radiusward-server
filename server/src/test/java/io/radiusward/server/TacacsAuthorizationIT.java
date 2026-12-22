@@ -229,6 +229,42 @@ class TacacsAuthorizationIT {
     }
 
     @Test
+    void aLoginIsLoggedAsTacacsWithItsMethodStoreAndGroupsAndAShellStartAsShell() throws Exception {
+        start(Map.of());
+        try (TacacsClient client = plain()) {
+            assertThat(client.pap("alice", "no-password-stored").passed()).isFalse();
+            assertThat(client.authorize("alice", "service=shell", "cmd=").passed())
+                    .isTrue();
+        }
+        Path log = dir.resolve("auth-log");
+        Await.until(Duration.ofSeconds(10), "the login and the shell's start in the authentication log", () -> {
+            try (Stream<Path> files = Files.list(log)) {
+                List<String> lines = files.flatMap(p -> {
+                            try {
+                                return Files.readAllLines(p).stream();
+                            } catch (java.io.IOException e) {
+                                return Stream.empty();
+                            }
+                        })
+                        .toList();
+                boolean login = lines.stream()
+                        .anyMatch(l -> l.contains("\"user\":\"alice\"")
+                                && l.contains("\"result\":\"reject\"")
+                                && l.contains("\"protocol\":\"tacacs\"")
+                                && !l.contains("\"command\"")
+                                && l.contains("\"method\":\"PAP\"")
+                                && l.contains("\"store\":\"dir\"")
+                                && l.contains("\"groups\":\"NetOps\""));
+                boolean shell = lines.stream()
+                        .anyMatch(l -> l.contains("\"user\":\"alice\"") && l.contains("\"command\":\"shell\""));
+                return login && shell;
+            } catch (java.io.IOException e) {
+                return false;
+            }
+        });
+    }
+
+    @Test
     void anAuthorizationIsLoggedUnderItsDevicesVirtualServerWithItsCommand() throws Exception {
         start(Map.of(
                 "virtual-server.lounge.tacacs.plain.port", "0",

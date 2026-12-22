@@ -91,6 +91,7 @@ final class InnerCredentials {
                     "CHAP request for store {}, which does not allow CHAP"
                             + " (auth.store.<name>.chap = true needs cleartext passwords): rejected",
                     a.found().store());
+            StoreAccessHandler.because(auth.context(), PasswordChecks.CHAP_NOT_ALLOWED, "");
             return new EapMethod.Inner(AccessHandler.REJECT, null);
         }
         for (AttributeItem p : a.passwords()) {
@@ -100,6 +101,7 @@ final class InnerCredentials {
                 return matches ? new EapMethod.Inner(AccessHandler.ACCEPT, null) : wrong(auth.context());
             }
         }
+        StoreAccessHandler.because(auth.context(), PasswordChecks.CHAP_NO_CLEARTEXT, "");
         return new EapMethod.Inner(AccessHandler.REJECT, null);
     }
 
@@ -128,8 +130,11 @@ final class InnerCredentials {
             }
         }
         byte[] ntHash = msChap.localNtHash(a.found(), a.passwords());
-        if (ntHash == null
-                || !java.security.MessageDigest.isEqual(MsChap.challengeResponse(challenge, ntHash), ntResponse)) {
+        if (ntHash == null) {
+            StoreAccessHandler.because(context, MsChapAuthenticator.NO_NT_HASH, "");
+            return new EapMethod.Inner(AccessHandler.REJECT, null);
+        }
+        if (!java.security.MessageDigest.isEqual(MsChap.challengeResponse(challenge, ntHash), ntResponse)) {
             return wrong(context);
         }
         return new EapMethod.Inner(AccessHandler.ACCEPT, MsChap.ntHashHash(ntHash));

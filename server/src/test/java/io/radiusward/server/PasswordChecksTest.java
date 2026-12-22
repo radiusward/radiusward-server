@@ -89,6 +89,11 @@ class PasswordChecksTest extends HandlerFixture {
         assertThat(handle(h, AccessRequestBuilder.chapSafe("User", "clientPass")))
                 .as("CHAP needs a cleartext password")
                 .isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason()).isEqualTo("the verifier cannot check this method");
+        assertThat(handle(h, malformedPap("User")))
+                .as("a User-Password that does not decrypt, for the verifier")
+                .isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason()).isEqualTo("no password in the request");
         ad.down = true;
         assertThat(pap(h, "User", "clientPass"))
                 .as("no answer while the directory is down")
@@ -141,5 +146,28 @@ class PasswordChecksTest extends HandlerFixture {
         assertThat(System.nanoTime() - start).as("not 2^31 rounds").isLessThan(2_000_000_000L);
         assertThat(pap(h, "fast", "a")).isEqualTo(AccessHandler.ACCEPT);
         assertThat(pap(h, "fast", "b")).isEqualTo(AccessHandler.REJECT);
+    }
+
+    /** An Access-Request whose User-Password is 5 bytes: not a multiple of 16, so it decrypts to nothing. */
+    private static byte[] malformedPap(String user) {
+        return io.radiusward.client.PacketBuilder.accessRequest(1)
+                .attribute(1, user)
+                .attribute(2, new byte[5])
+                .secret(SECRET)
+                .build();
+    }
+
+    @Test
+    void whatTheStoreCannotCheckIsSaidNotCalledAWrongPassword() {
+        String crypt = ShaCrypt.crypt("arctangent".getBytes(StandardCharsets.UTF_8), "$6$rounds=1000$somesalt");
+        main.user("alice", List.of(item("Crypt-Password", ":=", crypt)), List.of());
+        StoreAccessHandler h = handler();
+        assertThat(handle(h, msChap2("alice", "arctangent"))).isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason())
+                .as("only a crypt hash: MS-CHAP cannot be checked")
+                .isEqualTo(MsChapAuthenticator.NO_NT_HASH);
+        assertThat(context.method()).isEqualTo("MS-CHAPv2");
+        assertThat(handle(h, malformedPap("alice"))).isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason()).as("a local store's user").isEqualTo("no password in the request");
     }
 }

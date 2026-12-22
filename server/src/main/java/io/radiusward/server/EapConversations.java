@@ -114,8 +114,12 @@ final class EapConversations {
                 size.decrementAndGet();
             }
         }
-        if (c == null || c.expires - now <= 0 || !c.nas.equals(nas)) {
-            return null; // unknown, used, expired, or another NAS presenting it
+        if (c != null && c.expires - now <= 0) {
+            expired(c); // its device came back too late: still logged as abandoned
+            return null;
+        }
+        if (c == null || !c.nas.equals(nas)) {
+            return null; // unknown, used, or another NAS presenting it
         }
         return c;
     }
@@ -129,6 +133,10 @@ final class EapConversations {
      * method ended (ADR 0058, amended). Called at most once a second, off any one request's critical path.
      */
     void sweepExpired(long now, java.util.function.Consumer<Conversation> abandoned) {
+        for (Conversation c = expired.poll(); c != null; c = expired.poll()) {
+            expiredWaiting.decrementAndGet();
+            abandoned.accept(c);
+        }
         for (Stripe s : stripes) {
             java.util.List<Conversation> out = null;
             synchronized (s) {
@@ -154,11 +162,36 @@ final class EapConversations {
     private void sweep(Object2ObjectHashMap<Key, Conversation> stripe, long now) {
         var it = stripe.values().iterator();
         while (it.hasNext()) {
-            if (it.next().expires - now <= 0) {
+            Conversation c = it.next();
+            if (c.expires - now <= 0) {
                 it.remove();
                 size.decrementAndGet();
+                expired(c); // swept because the table is full: still logged as abandoned
             }
         }
+    }
+
+    /** At most this many expired conversations wait for {@link #sweepExpired}; beyond, they are only counted. */
+    static final int EXPIRED_MAX = 4096;
+
+    private final java.util.concurrent.ConcurrentLinkedQueue<Conversation> expired =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private final AtomicInteger expiredWaiting = new AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicLong expiredDropped = new java.util.concurrent.atomic.AtomicLong();
+
+    /** An expired conversation taken out elsewhere than by {@link #sweepExpired}, kept for it. */
+    private void expired(Conversation c) {
+        if (expiredWaiting.incrementAndGet() <= EXPIRED_MAX) {
+            expired.add(c);
+        } else {
+            expiredWaiting.decrementAndGet();
+            expiredDropped.incrementAndGet();
+        }
+    }
+
+    /** Expired conversations not logged because too many waited (more than {@link #EXPIRED_MAX} in a second). */
+    long expiredDropped() {
+        return expiredDropped.get();
     }
 
     private static Key key(byte[] state) {

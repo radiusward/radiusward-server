@@ -155,6 +155,24 @@ class LoadedApiIT {
                             .contains("\"tacacs\":{\"rules\":3,\"sha256\":\"ffff\"}")
                             .contains("\"same\":{\"nas\":true,\"tacacs\":false}");
 
+                    try (Connection c = postgres.connect();
+                            java.sql.Statement st = c.createStatement()) {
+                        st.execute("INSERT INTO radiusward_config.server_loaded_state (server_id, what, report)"
+                                + " VALUES (2, 'nas', '{\"entries\":7,\"sha256\":\"eeee\"}')");
+                    }
+                    assertThat(get(client, api, TOKEN).body())
+                            .as("other NAS entries on server 2: not the same either")
+                            .contains("\"same\":{\"nas\":false,\"tacacs\":false}");
+                    assertThat(client.send(
+                                            HttpRequest.newBuilder(URI.create(api))
+                                                    .header("Authorization", "Bearer " + TOKEN)
+                                                    .POST(HttpRequest.BodyPublishers.noBody())
+                                                    .build(),
+                                            HttpResponse.BodyHandlers.ofString())
+                                    .statusCode())
+                            .as("read-only: what a server loaded comes from its configuration")
+                            .isEqualTo(405);
+
                     Files.writeString(rules, "nemo priv-lvl=15\nbob color=red\n");
                     Files.setLastModifiedTime(rules, FileTime.fromMillis(System.currentTimeMillis() + 10_000));
                     Await.until(

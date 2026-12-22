@@ -370,10 +370,10 @@ final class ServerReload {
             defaultsChanged = !VirtualServerProxy.settings(raw, VirtualServers.DEFAULT)
                             .equals(running.getOrDefault(
                                     VirtualServers.DEFAULT, java.util.Collections.emptySortedMap()))
-                    && (defaults.enabled() || authAgent.proxy() != null); // none before and none after: no change
+                    && (defaults.enabled() || authAgent.nextProxy() != null); // none before and none after: no change
             nextDefaults = defaults;
             nextOwn = own;
-            nextDefault = !defaultsChanged ? authAgent.proxy() : defaults.enabled() ? opened(defaults) : null;
+            nextDefault = !defaultsChanged ? authAgent.nextProxy() : defaults.enabled() ? opened(defaults) : null;
             nextProxies = new Proxy[next.size()];
             nextProxies[0] = nextDefault;
             for (int i = 1; i < nextProxies.length; i++) {
@@ -386,7 +386,7 @@ final class ServerReload {
                 } else if (current.byIndex(i) != null
                         && VirtualServerProxy.settings(raw, v.name())
                                 .equals(running.getOrDefault(v.name(), java.util.Collections.emptySortedMap()))) {
-                    nextProxies[i] = authAgent.proxy(i); // its own, unchanged: kept with its connections
+                    nextProxies[i] = authAgent.nextProxy(i); // its own, unchanged: kept with its connections
                 } else {
                     nextProxies[i] = own[i].enabled() ? opened(own[i]) : null;
                     ownChanged.add(i);

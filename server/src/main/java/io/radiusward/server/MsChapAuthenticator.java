@@ -28,6 +28,9 @@ import java.util.function.Supplier;
  */
 final class MsChapAuthenticator {
 
+    /** The reason for the authentication log (ADR 0058), the same outside a tunnel and inside one. */
+    static final String NO_NT_HASH = "no NT-Password or cleartext password stored, which MS-CHAP needs";
+
     private static final int RESPONSE_LENGTH = 50;
 
     private final SecureRandom saltRandom = new SecureRandom();
@@ -51,7 +54,7 @@ final class MsChapAuthenticator {
         AccessContext context = auth.context();
         byte[] ntHash = localNtHash(found, passwords);
         if (ntHash == null) {
-            StoreAccessHandler.because(context, "no NT-Password or cleartext password stored, which MS-CHAP needs", "");
+            StoreAccessHandler.because(context, NO_NT_HASH, "");
             return false;
         }
         Request r = request(context.request(), method);

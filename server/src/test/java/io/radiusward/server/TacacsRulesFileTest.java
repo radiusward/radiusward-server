@@ -28,13 +28,22 @@ class TacacsRulesFileTest {
         Files.writeString(file, "alice priv-lvl=1\nbob priv-lvl=1\n");
         Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 10_000));
         assertThat(rules.current().size()).as("not checked before the interval").isEqualTo(1);
+        assertThat(rules.text()).as("the text in use, not the file's newer one").isEqualTo("alice priv-lvl=1\n");
+        String before = rules.status().sha256();
         clock[0] += 5_000;
         assertThat(rules.current().size()).isEqualTo(2);
+        assertThat(rules.text()).as("a loaded change: its text").isEqualTo("alice priv-lvl=1\nbob priv-lvl=1\n");
+        assertThat(rules.status().sha256())
+                .isEqualTo(TacacsRulesFile.sha256(
+                        "alice priv-lvl=1\nbob priv-lvl=1\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                .isNotEqualTo(before);
+        assertThat(rules.status().rules()).isEqualTo(2);
 
         Files.writeString(file, "bob color=red\n");
         Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 20_000));
         clock[0] += 5_000;
         assertThat(rules.current().size()).as("the previous rules stay").isEqualTo(2);
+        assertThat(rules.text()).as("nor a refused change's text").isEqualTo("alice priv-lvl=1\nbob priv-lvl=1\n");
     }
 
     @Test

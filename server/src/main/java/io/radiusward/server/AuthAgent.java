@@ -80,7 +80,7 @@ final class AuthAgent implements Agent, Proxy.Replies {
         for (Proxy p : distinctProxies) {
             applyDrained(p);
         }
-        ProxySwap waiting = pendingSwap;
+        ProxySwap waiting = pendingSwap.get();
         if (waiting != null) {
             for (Proxy p : waiting.byIndex) {
                 if (p != null) {
@@ -98,7 +98,8 @@ final class AuthAgent implements Agent, Proxy.Replies {
     }
 
     /** Proxies replaced by a reload (ADR 0078), handed over to the agent's thread; {@code null}: none waiting. */
-    private volatile ProxySwap pendingSwap;
+    private final java.util.concurrent.atomic.AtomicReference<ProxySwap> pendingSwap =
+            new java.util.concurrent.atomic.AtomicReference<>();
 
     /** Replaced proxies still answering their requests in flight. */
     private final ProxyRetirement retiring = new ProxyRetirement();
@@ -278,7 +279,46 @@ final class AuthAgent implements Agent, Proxy.Replies {
                 applyDrained(p); // a drained home server stays drained in a reload's new proxy
             }
         }
-        pendingSwap = new ProxySwap(defaults, byIndex.clone());
+        ProxySwap next = new ProxySwap(defaults, byIndex.clone());
+        ProxySwap untaken = pendingSwap.getAndSet(next);
+        if (untaken != null) {
+            // a reload before the agent took the previous one's proxies: those the new swap does not keep were
+            // opened and never used; nothing else holds them
+            closeUnused(untaken, next);
+        }
+    }
+
+    private void closeUnused(ProxySwap untaken, ProxySwap next) {
+        java.util.Set<Proxy> kept = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        kept.add(next.defaults);
+        kept.addAll(java.util.Arrays.asList(next.byIndex));
+        kept.addAll(java.util.Arrays.asList(distinctProxies)); // in use: the agent's own until its next round
+        java.util.Set<Proxy> closed = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        java.util.List<Proxy> theirs = new java.util.ArrayList<>(java.util.Arrays.asList(untaken.byIndex));
+        theirs.add(untaken.defaults);
+        for (Proxy p : theirs) {
+            if (p != null && !kept.contains(p) && closed.add(p)) {
+                p.close();
+            }
+        }
+    }
+
+    /**
+     * The proxy {@code default} will use: a reload's that the agent has not taken yet, else the one in use. A reload
+     * compares its settings with the last reload's, so it keeps these, not the ones the agent is still on.
+     */
+    Proxy nextProxy() {
+        ProxySwap waiting = pendingSwap.get();
+        return waiting != null ? waiting.defaults : proxy;
+    }
+
+    /** {@link #nextProxy()} for virtual server {@code index}. */
+    Proxy nextProxy(int index) {
+        ProxySwap waiting = pendingSwap.get();
+        if (waiting == null) {
+            return proxy(index);
+        }
+        return index >= waiting.byIndex.length ? waiting.defaults : waiting.byIndex[index];
     }
 
     /** Opens a proxy built by a reload: its socket on the server's listen address. Any thread. */
@@ -292,11 +332,10 @@ final class AuthAgent implements Agent, Proxy.Replies {
     }
 
     private int swapProxies() {
-        ProxySwap swap = pendingSwap;
+        ProxySwap swap = pendingSwap.getAndSet(null);
         if (swap == null) {
             return 0;
         }
-        pendingSwap = null;
         Proxy[] before = distinctProxies;
         this.proxy = swap.defaults;
         this.proxies = swap.byIndex;
@@ -649,9 +688,8 @@ final class AuthAgent implements Agent, Proxy.Replies {
             p.close();
         }
         retiring.closeAll();
-        ProxySwap waiting = pendingSwap; // built by a reload the agent never took: closed with it
+        ProxySwap waiting = pendingSwap.getAndSet(null); // built by a reload the agent never took: closed with it
         if (waiting != null) {
-            pendingSwap = null;
             if (waiting.defaults != null) {
                 waiting.defaults.close();
             }

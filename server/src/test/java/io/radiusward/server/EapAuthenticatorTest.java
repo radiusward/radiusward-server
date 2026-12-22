@@ -54,6 +54,8 @@ class EapAuthenticatorTest extends HandlerFixture {
         assertThat(handle(h, eapRequest(md5Response(challenge, "wrong"), replyState())))
                 .isEqualTo(AccessHandler.REJECT);
         assertThat(replyEap().code()).as("EAP-Failure in every EAP Reject").isEqualTo(EapPacket.CODE_FAILURE);
+        assertThat(context.reason()).as("the method's own failure").isEqualTo("EAP method failed");
+        assertThat(context.method()).isEqualTo("EAP-MD5");
 
         assertThat(handle(h, eapRequest(identity(1, "nobody"), null))).isEqualTo(AccessHandler.REJECT);
         assertThat(replyEap().code()).isEqualTo(EapPacket.CODE_FAILURE);
@@ -141,6 +143,92 @@ class EapAuthenticatorTest extends HandlerFixture {
         }
     }
 
+    private static java.util.List<String> lines(java.nio.file.Path dir) throws java.io.IOException {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (!java.nio.file.Files.isDirectory(dir)) {
+            return out;
+        }
+        try (var files = java.nio.file.Files.list(dir)) {
+            for (java.nio.file.Path f : files.sorted().toList()) {
+                out.addAll(java.nio.file.Files.readAllLines(f));
+            }
+        }
+        return out;
+    }
+
+    @Test
+    void abandonedConversationsAreSweptAtMostOnceASecondUnderTheirVirtualServer(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        main.user("alice", List.of(item("Cleartext-Password", ":=", "arctangent")), List.of());
+        chapStores.put("main", true);
+        StoreAccessHandler h = handler(chapStores, Map.of());
+        try (AuthLog log =
+                AuthLog.from(io.radiusward.common.config.Config.of(Map.of("auth.log.dir", dir.toString())))) {
+            context.authLog(log);
+            context.virtualServerName("lounge");
+            long t0 = now[0];
+            handle(h, eapRequest(identity(1, "alice"), null, "aa")); // A, expires at t0 + 30 s
+            now[0] = t0 + 600;
+            handle(h, eapRequest(identity(1, "alice"), null, "bb")); // B, expires at t0 + 30.6 s
+            now[0] = t0 + 30_300;
+            handle(h, eapRequest(identity(1, "alice"), null, "cc")); // sweeps: A only
+            io.radiusward.testing.Await.until(java.time.Duration.ofSeconds(5), "A logged", () -> log.written() == 1);
+            now[0] = t0 + 30_800; // B expired, but the last sweep was half a second ago
+            handle(h, eapRequest(identity(1, "alice"), null, "dd"));
+            Thread.sleep(200);
+            assertThat(log.written()).as("at most one sweep a second").isEqualTo(1);
+            now[0] = t0 + 31_300;
+            handle(h, eapRequest(identity(1, "alice"), null, "ee"));
+            io.radiusward.testing.Await.until(
+                    java.time.Duration.ofSeconds(5), "B logged a second later", () -> log.written() == 2);
+            java.util.List<String> lines = lines(dir);
+            assertThat(lines.get(0)).contains("\"virtualServer\":\"lounge\"", "\"station\":\"aa\"");
+            assertThat(lines.get(1)).contains("\"station\":\"bb\"");
+        } finally {
+            context.virtualServerName(null);
+            context.authLog(null);
+        }
+    }
+
+    @Test
+    void aDeviceThatComesBackTooLateIsLoggedAsAbandonedToo(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
+            throws Exception {
+        main.user("alice", List.of(item("Cleartext-Password", ":=", "arctangent")), List.of());
+        chapStores.put("main", true);
+        StoreAccessHandler h = handler(chapStores, Map.of());
+        try (AuthLog log =
+                AuthLog.from(io.radiusward.common.config.Config.of(Map.of("auth.log.dir", dir.toString())))) {
+            context.authLog(log);
+            handle(h, eapRequest(identity(1, "alice"), null, "late"));
+            EapPacket challenge = replyEap();
+            byte[] state = replyState();
+            now[0] += 31_000;
+            assertThat(handle(h, eapRequest(md5Response(challenge, "arctangent"), state, "late")))
+                    .as("expired: refused")
+                    .isEqualTo(AccessHandler.REJECT);
+            io.radiusward.testing.Await.until(
+                    java.time.Duration.ofSeconds(5), "logged by that same round's sweep", () -> log.written() == 1);
+            assertThat(lines(dir)).anySatisfy(l -> assertThat(l).contains("\"reason\":\"abandoned during EAP-MD5\""));
+        } finally {
+            context.authLog(null);
+        }
+    }
+
+    @Test
+    void withoutALogAnAbandonedConversationIsStillCountedAndRemoved() throws Exception {
+        main.user("alice", List.of(item("Cleartext-Password", ":=", "arctangent")), List.of());
+        chapStores.put("main", true);
+        StoreAccessHandler h = handler(chapStores, Map.of());
+        handle(h, eapRequest(identity(1, "alice"), null));
+        assertThat(h.eapConversations()).isEqualTo(1);
+        now[0] += 31_000;
+        handle(h, eapRequest(identity(1, "alice"), null));
+        assertThat(h.metrics().eapOutcome("md5", "abandoned")).isEqualTo(1);
+        assertThat(h.eapConversations())
+                .as("the expired one gone, the new one kept")
+                .isEqualTo(1);
+    }
+
     @Test
     void whereAnAbandonedConversationStoppedIsSaid() {
         EapConversations.Conversation c = new EapConversations.Conversation("nas", "anonymous@example.org");
@@ -152,6 +240,12 @@ class EapAuthenticatorTest extends HandlerFixture {
         assertThat(EapAuthenticator.abandoned(c)).isEqualTo("abandoned inside the tunnel, as j.meyer");
         c.method = method(52, null);
         assertThat(EapAuthenticator.abandoned(c)).isEqualTo("abandoned during EAP-pwd");
+        for (int tls : new int[] {13, 21, 25, 55}) {
+            c.method = method(tls, null);
+            assertThat(EapAuthenticator.abandoned(c)).as("type " + tls).startsWith("abandoned in the TLS handshake");
+        }
+        c.method = method(4, null);
+        assertThat(EapAuthenticator.abandoned(c)).isEqualTo("abandoned during EAP-MD5");
     }
 
     private static EapMethod method(int type, String inner) {

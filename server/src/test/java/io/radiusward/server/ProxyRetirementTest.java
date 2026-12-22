@@ -113,4 +113,49 @@ class ProxyRetirementTest {
         assertThat(built.closed()).isTrue();
         assertThat(Proxy.openNow()).isEqualTo(open - 1);
     }
+
+    @Test
+    void aSecondReloadBeforeTheAgentsNextRoundKeepsTheFirstsProxiesOrClosesThem() throws Exception {
+        AuthAgent agent = new AuthAgent(
+                UdpAgentTest.config(Duration.ZERO, 1024),
+                new AuthConfig(true, 0, 1, 64, 4096, Duration.ofMillis(1)),
+                AuthAgentTest.registry(NasClient.MessageAuthenticatorPolicy.REQUIRED),
+                new AccessSlots(64),
+                new AuthStats(),
+                System::nanoTime);
+        ProxyConfig config = ProxyConfig.from(io.radiusward.common.config.Config.of(Map.of(
+                "proxy.enabled", "true",
+                "home.a.address", "127.0.0.1:1812",
+                "home.a.secret", "s",
+                "pool.p.servers", "a",
+                "realm.r.name", "partner.example",
+                "realm.r.pool", "p")));
+        assertThat(agent.nextProxy()).as("none before any reload").isNull();
+        Proxy first = new Proxy(config, agent, true);
+        agent.open(first);
+        int open = Proxy.openNow();
+        agent.replaceProxies(first, new Proxy[] {first});
+        assertThat(agent.proxy()).as("the agent has not taken it yet").isNull();
+        assertThat(agent.nextProxy())
+                .as("what a reload with the same settings keeps: the first reload's, not the agent's old one")
+                .isSameAs(first);
+        assertThat(agent.nextProxy(0)).isSameAs(first);
+        assertThat(agent.nextProxy(5))
+                .as("an index the swap has not: default's")
+                .isSameAs(first);
+
+        agent.replaceProxies(agent.nextProxy(), new Proxy[] {agent.nextProxy()}); // unchanged settings
+        assertThat(first.closed()).as("kept by the second swap").isFalse();
+
+        Proxy second = new Proxy(config, agent, true);
+        agent.open(second);
+        agent.replaceProxies(second, new Proxy[] {second}); // changed settings
+        assertThat(first.closed())
+                .as("opened, never used, replaced: closed, not leaked")
+                .isTrue();
+        assertThat(Proxy.openNow()).isEqualTo(open);
+        assertThat(agent.nextProxy()).isSameAs(second);
+        agent.onClose();
+        assertThat(second.closed()).isTrue();
+    }
 }
