@@ -78,6 +78,17 @@ public final class AccessContext {
         this.found = found;
     }
 
+    /** Whether a one-time code was accepted in this request (ADR 0058, amended). */
+    private boolean oneTimeCode;
+
+    boolean oneTimeCode() {
+        return oneTimeCode;
+    }
+
+    void oneTimeCode(boolean given) {
+        this.oneTimeCode = given;
+    }
+
     /** The authentication log of the worker deciding this request; {@code null}: none. Not reset per request. */
     private AuthLog authLog;
 
@@ -103,6 +114,7 @@ public final class AccessContext {
         reason = null;
         method = null;
         found = null;
+        oneTimeCode = false;
         dry = false;
         request.wrap(buffer, offset, length);
         this.nas = nas;

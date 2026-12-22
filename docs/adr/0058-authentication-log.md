@@ -52,3 +52,7 @@ was given (`reply_summary`, in JSON `replySummary`): the VLAN (Tunnel-Private-Gr
 Framed-IP-Address, read from the Access-Accept as sent. It answers "why is this user on that VLAN?" without a trace.
 Other reply attributes and secrets are left out; the summary is built only when the log writes, off the decision.
 The table's existing `reply` column keeps holding `Access-Accept` or `Access-Reject`.
+
+An accept also says whether the login gave a one-time code (`one_time_code`, in JSON `oneTimeCode`: true when a TOTP
+code was accepted in that request, false when none was), so the admin logins without a second factor can be counted;
+a reject leaves it empty.

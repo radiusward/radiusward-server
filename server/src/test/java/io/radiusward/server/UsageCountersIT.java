@@ -168,7 +168,8 @@ class UsageCountersIT {
                     null,
                     "sql",
                     "staff,vpn",
-                    "VLAN 120"));
+                    "VLAN 120",
+                    true));
             Await.until(Duration.ofSeconds(5), "the entries written", () -> log.written() == 6);
             assertThat(log.written()).isEqualTo(6);
         }
@@ -220,7 +221,8 @@ class UsageCountersIT {
                         .containsExactly("- - -", "1 PAP Ethernet");
             }
             try (java.sql.ResultSet d = s.executeQuery("SELECT username, coalesce(store, '-'), coalesce(groups, '-'),"
-                    + " coalesce(reply_summary, '-') FROM auth_log WHERE username IN ('earlier', 'erin', 'fiona')"
+                    + " coalesce(reply_summary, '-') || ' ' || coalesce(one_time_code::text, '-') FROM auth_log"
+                    + " WHERE username IN ('earlier', 'erin', 'fiona')"
                     + " ORDER BY authdate")) {
                 java.util.List<String> decided = new java.util.ArrayList<>();
                 while (d.next()) {
@@ -228,7 +230,7 @@ class UsageCountersIT {
                 }
                 assertThat(decided)
                         .as("the store, groups and reply summary added to the older table; written when known")
-                        .containsExactly("earlier - - -", "erin - - -", "fiona sql staff,vpn VLAN 120");
+                        .containsExactly("earlier - - - -", "erin - - - -", "fiona sql staff,vpn VLAN 120 true");
             }
             try (java.sql.ResultSet x = s.executeQuery(
                     "SELECT count(*) FROM pg_indexes WHERE tablename = 'auth_log' AND indexname = 'auth_log_authdate'")) {

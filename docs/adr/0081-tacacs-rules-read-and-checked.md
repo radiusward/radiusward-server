@@ -14,7 +14,7 @@ source.
 ## Decision
 
 - **`GET /tacacs/rules`** on the management port returns the rules a server runs, as written: device groups (with the
-  TACACS+ NAS entries each takes in), command sets (their permit and deny patterns in order) and rules in order (users,
+  TACACS+ NAS entries each takes in), command sets (their permit and deny patterns in order, each with the comment written on its line as `note`) and rules in order (users,
   devices, permit or deny, command set, privilege and limits), each with its line in the file; the file's path,
   SHA-256 and load time, and a refused change. It also lists every TACACS+ NAS entry and whether anybody may log in to
   it, with its virtual server: one only a deny rule (or no rule) matches is in no group by mistake.

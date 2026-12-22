@@ -34,10 +34,12 @@ class TotpFactorTest extends HandlerFixture {
                 .as("a wrong password gets no challenge")
                 .isEqualTo(AccessHandler.REJECT);
         assertThat(pap(h, "alice", "arctangent")).isEqualTo(AccessHandler.CHALLENGE);
+        assertThat(context.oneTimeCode()).as("asked for, not given yet").isFalse();
         assertThat(reply().findAttribute(18)).as("the prompt").isPositive();
         byte[] state = state();
         assertThat(pap(h, "alice", totpCode(0), AccessRequestBuilder.attribute(24, state)))
                 .isEqualTo(AccessHandler.ACCEPT);
+        assertThat(context.oneTimeCode()).as("for the authentication log").isTrue();
         assertThat(reply().findAttribute(18)).as("the user's reply items").isPositive();
         assertThat(pap(h, "alice", totpCode(0), AccessRequestBuilder.attribute(24, state)))
                 .as("the State is used up: the code is taken for the password")
@@ -93,7 +95,9 @@ class TotpFactorTest extends HandlerFixture {
                 null,
                 null));
         assertThat(pap(h, "alice", "arctangent" + totpCode(-1))).isEqualTo(AccessHandler.ACCEPT);
+        assertThat(context.oneTimeCode()).isTrue();
         assertThat(pap(h, "alice", "arctangent" + totpCode(-1))).as("replayed").isEqualTo(AccessHandler.REJECT);
+        assertThat(context.oneTimeCode()).as("a replayed code is not one given").isFalse();
         assertThat(pap(h, "alice", "arctangent" + totpCode(0))).isEqualTo(AccessHandler.ACCEPT);
         assertThat(pap(h, "alice", "wrongpass" + totpCode(1))).isEqualTo(AccessHandler.REJECT);
         assertThat(pap(h, "alice", "arctangent")).as("no code").isEqualTo(AccessHandler.REJECT);

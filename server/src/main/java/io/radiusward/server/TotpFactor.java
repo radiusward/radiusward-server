@@ -140,6 +140,8 @@ final class TotpFactor {
         }
         if (!fresh) {
             StoreAccessHandler.because(context, "TOTP code already used", "");
+        } else {
+            context.oneTimeCode(true); // for the authentication log: this login gave one
         }
         return fresh;
     }

@@ -94,8 +94,11 @@ final class TacacsApi extends EveryVirtualServerApi {
                 json.object()
                         .field("line", e.line())
                         .field("result", e.permit() ? "permit" : "deny")
-                        .field("pattern", e.pattern())
-                        .end();
+                        .field("pattern", e.pattern());
+                if (e.note() != null) {
+                    json.field("note", e.note()); // the file's comment on the line, for people reading the rules
+                }
+                json.end();
             }
             json.end().end();
         }

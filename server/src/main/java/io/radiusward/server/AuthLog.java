@@ -58,7 +58,42 @@ final class AuthLog implements AutoCloseable {
             String nasPortType,
             String store,
             String groups,
-            String replySummary) {
+            String replySummary,
+            Boolean oneTimeCode) {
+
+        /** An entry without whether a one-time code was given. */
+        Entry(
+                Instant time,
+                String virtualServer,
+                String nas,
+                String user,
+                String station,
+                boolean accepted,
+                String reason,
+                String protocol,
+                String command,
+                String method,
+                String nasPortType,
+                String store,
+                String groups,
+                String replySummary) {
+            this(
+                    time,
+                    virtualServer,
+                    nas,
+                    user,
+                    station,
+                    accepted,
+                    reason,
+                    protocol,
+                    command,
+                    method,
+                    nasPortType,
+                    store,
+                    groups,
+                    replySummary,
+                    null);
+        }
 
         /** An entry without what decided it. */
         Entry(
@@ -85,6 +120,7 @@ final class AuthLog implements AutoCloseable {
                     command,
                     method,
                     nasPortType,
+                    null,
                     null,
                     null,
                     null);
@@ -139,7 +175,7 @@ final class AuthLog implements AutoCloseable {
             + " authdate timestamptz NOT NULL, nas text NOT NULL, username text, calling_station_id text,"
             + " reply text NOT NULL, reason text, virtual_server text NOT NULL DEFAULT 'default',"
             + " protocol text NOT NULL DEFAULT 'radius', command text, server_id integer, method text,"
-            + " nas_port_type text, store text, groups text, reply_summary text);"
+            + " nas_port_type text, store text, groups text, reply_summary text, one_time_code boolean);"
             + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS virtual_server text NOT NULL DEFAULT 'default';"
             + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS protocol text NOT NULL DEFAULT 'radius';"
             + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS command text;"
@@ -149,6 +185,7 @@ final class AuthLog implements AutoCloseable {
             + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS store text;"
             + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS groups text;"
             + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS reply_summary text;"
+            + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS one_time_code boolean;"
             + " CREATE INDEX IF NOT EXISTS %2$s_authdate ON %1$s (authdate)";
 
     private final int serverId;
@@ -183,8 +220,8 @@ final class AuthLog implements AutoCloseable {
         this.serverId = serverId;
         this.create = CREATE_TABLE.formatted(table, table.replace('.', '_'));
         this.insert = "INSERT INTO " + table + " (authdate, nas, username, calling_station_id, reply, reason,"
-                + " virtual_server, protocol, command, server_id, method, nas_port_type, store, groups, reply_summary)"
-                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                + " virtual_server, protocol, command, server_id, method, nas_port_type, store, groups, reply_summary, one_time_code)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         this.queue = new ArrayBlockingQueue<>(capacity);
         this.dir = dir;
         this.url = url;
@@ -313,6 +350,11 @@ final class AuthLog implements AutoCloseable {
                     s.setString(13, e.store());
                     s.setString(14, e.groups());
                     s.setString(15, e.replySummary());
+                    if (e.oneTimeCode() == null) {
+                        s.setNull(16, java.sql.Types.BOOLEAN);
+                    } else {
+                        s.setBoolean(16, e.oneTimeCode());
+                    }
                     s.addBatch();
                 }
                 s.executeBatch();
@@ -350,6 +392,9 @@ final class AuthLog implements AutoCloseable {
         }
         if (e.replySummary() != null) {
             json.field("replySummary", e.replySummary());
+        }
+        if (e.oneTimeCode() != null) {
+            json.field("oneTimeCode", e.oneTimeCode().booleanValue());
         }
         if (!RADIUS.equals(e.protocol())) { // RADIUS lines as before
             json.field("protocol", e.protocol());

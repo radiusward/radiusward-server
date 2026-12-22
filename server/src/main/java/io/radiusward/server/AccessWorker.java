@@ -114,7 +114,8 @@ final class AccessWorker extends SlotWorker {
                     groups(context.found()),
                     code == AccessHandler.ACCEPT
                             ? ReplySummary.of(context.replyBuffer(), context.replyAttributesLength())
-                            : null));
+                            : null,
+                    code == AccessHandler.ACCEPT ? Boolean.valueOf(context.oneTimeCode()) : null));
         }
         VirtualServerStats perVirtualServer = virtualServerStats;
         if (perVirtualServer != null) {

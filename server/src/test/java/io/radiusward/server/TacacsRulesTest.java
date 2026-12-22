@@ -196,9 +196,10 @@ class TacacsRulesTest {
                 devices aps      harbour-*
 
                 commands show-only
-                    deny    show (running-config|tech-support).*
+                    deny    show (running-config|tech-support).*   # secrets in the configuration
                     permit  show(\\s+.*)?
-                    deny    .*
+                    deny    .*      #   everything else
+                    permit  x#y     #
 
                 contractor-1      deny
                 group:netops      devices=lab,aps  priv-lvl=15  commands=all
@@ -215,16 +216,18 @@ class TacacsRulesTest {
         assertThat(set.line()).isEqualTo(4);
         assertThat(set.entries())
                 .containsExactly(
-                        new TacacsRules.EntryView(5, false, "show (running-config|tech-support).*"),
-                        new TacacsRules.EntryView(6, true, "show(\\s+.*)?"),
-                        new TacacsRules.EntryView(7, false, ".*"));
+                        new TacacsRules.EntryView(
+                                5, false, "show (running-config|tech-support).*", "secrets in the configuration"),
+                        new TacacsRules.EntryView(6, true, "show(\\s+.*)?", null),
+                        new TacacsRules.EntryView(7, false, ".*", "everything else"),
+                        new TacacsRules.EntryView(8, true, "x#y", null));
         assertThat(rules.rules())
                 .containsExactly(
-                        new TacacsRules.RuleView(9, "contractor-1", "*", true, "none", java.util.List.of()),
+                        new TacacsRules.RuleView(10, "contractor-1", "*", true, "none", java.util.List.of()),
                         new TacacsRules.RuleView(
-                                10, "group:netops", "lab,aps", false, "all", java.util.List.of("priv-lvl=15")),
+                                11, "group:netops", "lab,aps", false, "all", java.util.List.of("priv-lvl=15")),
                         new TacacsRules.RuleView(
-                                11,
+                                12,
                                 "group:helpdesk",
                                 "aps",
                                 false,
