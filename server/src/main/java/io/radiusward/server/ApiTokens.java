@@ -8,7 +8,6 @@ import com.sun.net.httpserver.HttpExchange;
 import io.radiusward.common.config.ConfigException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -35,13 +34,12 @@ final class ApiTokens {
     }
 
     private final byte[] full;
-    private final Map<String, byte[]> scoped;
-    /** Whether a virtual server's own token still stands for it ({@link #validWhile}); always, until told. */
-    private volatile java.util.function.Predicate<String> stillItsOwn = name -> true;
+    /** The virtual servers in use: their own tokens, read at each request, so a reload changes them at once. */
+    private final java.util.function.Supplier<VirtualServers> servers;
 
-    private ApiTokens(byte[] full, Map<String, byte[]> scoped) {
+    private ApiTokens(byte[] full, java.util.function.Supplier<VirtualServers> servers) {
         this.full = full;
-        this.scoped = scoped;
+        this.servers = servers;
     }
 
     /**
@@ -49,6 +47,14 @@ final class ApiTokens {
      * @param fullToken its value, empty when not set
      */
     static ApiTokens of(String fullKey, String fullToken, VirtualServers servers) {
+        return of(fullKey, fullToken, () -> servers);
+    }
+
+    /**
+     * As above, with the virtual servers as they are now: a reload's tokens (the file's, and a stored virtual server's
+     * sealed one, ADR 0074 V4c amended) reach their virtual server at once, a removed one's reach nothing.
+     */
+    static ApiTokens of(String fullKey, String fullToken, java.util.function.Supplier<VirtualServers> servers) {
         byte[] full = null;
         if (!fullToken.isBlank()) {
             if (fullToken.trim().length() < 16) {
@@ -56,20 +62,19 @@ final class ApiTokens {
             }
             full = bearer(fullToken.trim());
         }
-        Map<String, byte[]> scoped = new LinkedHashMap<>();
-        for (Map.Entry<String, String> e : servers.apiTokens().entrySet()) {
+        VirtualServers now = servers.get();
+        for (Map.Entry<String, String> e : now.apiTokens().entrySet()) {
             if (full != null && MessageDigest.isEqual(full, bearer(e.getValue()))) {
                 throw new ConfigException("virtual-server." + e.getKey() + ".api.token: the same as " + fullKey
                         + ", which reaches every virtual server; give it a token of its own");
             }
-            scoped.put(e.getKey(), bearer(e.getValue()));
         }
-        return new ApiTokens(full, Map.copyOf(scoped));
+        return new ApiTokens(full, servers);
     }
 
     /** One token that reaches everything, as the APIs had before virtual servers; its length is checked by its setting. */
     static ApiTokens single(String token) {
-        return new ApiTokens(bearer(token), Map.of());
+        return new ApiTokens(bearer(token), () -> VirtualServers.only("127.0.0.1", 0, 0));
     }
 
     private static byte[] bearer(String token) {
@@ -89,19 +94,9 @@ final class ApiTokens {
         return header.substring(SCHEME.length()).trim().getBytes(StandardCharsets.UTF_8);
     }
 
-    /**
-     * A virtual server's own token comes from the file and is read at start. It reaches the virtual server only
-     * while {@code stillItsOwn} says the name is still that one: once a reload has removed it, the token reaches
-     * nothing, also when a virtual server of that name is created anew from the configuration database.
-     */
-    ApiTokens validWhile(java.util.function.Predicate<String> stillItsOwn) {
-        this.stillItsOwn = stillItsOwn;
-        return this;
-    }
-
     /** Whether any token is set: without one the API is not offered. */
     boolean any() {
-        return full != null || !scoped.isEmpty();
+        return full != null || !servers.get().apiTokens().isEmpty();
     }
 
     /** The scope of a request's bearer token; {@code null} when it has none of these. */
@@ -111,9 +106,21 @@ final class ApiTokens {
         if (full != null && MessageDigest.isEqual(given, full)) {
             found = Scope.ALL;
         }
-        for (Map.Entry<String, byte[]> e : scoped.entrySet()) {
-            if (MessageDigest.isEqual(given, e.getValue()) && found == null && stillItsOwn.test(e.getKey())) {
+        if (found != null) {
+            return found;
+        }
+        VirtualServers now = servers.get();
+        for (Map.Entry<String, String> e : now.apiTokens().entrySet()) {
+            if (MessageDigest.isEqual(given, bearer(e.getValue()))) {
                 found = new Scope(e.getKey());
+            }
+        }
+        java.time.Instant time = java.time.Instant.now();
+        for (Map.Entry<String, VirtualServers.PreviousToken> e :
+                now.previousApiTokens().entrySet()) {
+            if (e.getValue().until().isAfter(time)
+                    && MessageDigest.isEqual(given, bearer(e.getValue().token()))) {
+                found = new Scope(e.getKey()); // a rotation's previous token, for its overlap
             }
         }
         return found;

@@ -47,6 +47,9 @@ final class ConfigRowProperties {
      * {@code auth.eap.sim.pseudonym.keys}. A {@code .key} of TLS is the path of a file, not a secret.
      */
     static boolean virtualServerSecret(String key) {
+        if (key.equals("api.token") || key.equals("api.token.previous")) {
+            return true; // its own API token, and the one a rotation replaced (ADR 0074, V4c, amended)
+        }
         if (!key.startsWith("auth.") && !key.startsWith("proxy.") && !key.startsWith("home.")) {
             return false;
         }
@@ -132,9 +135,11 @@ final class ConfigRowProperties {
                 out.put("virtual-server." + r.name() + "." + k, v);
             }
         });
-        if (r.settings().containsKey("api.token")) { // tokens apply at a restart: they live in the file
-            throw new ConfigException("virtual-server." + r.name() + ".api.token: set in the configuration file;"
-                    + " a token in the database would only take effect at the next restart");
+        for (String token : List.of("api.token", "api.token.previous")) {
+            if (r.settings().containsKey(token)) { // a token is a sealed secret, never a plain setting
+                throw new ConfigException("virtual-server." + r.name() + "." + token + ": a secret: rotate it"
+                        + " (api-token/rotate), or give it as a secret");
+            }
         }
         for (Map.Entry<String, String> e : new TreeMap<>(r.secrets()).entrySet()) { // V6e: opened from their seals
             String key = "virtual-server." + r.name() + "." + e.getKey();

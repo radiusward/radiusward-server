@@ -159,6 +159,9 @@ final class ServerAssembly {
         private StoreSweep sweep;
         private CoaApi coaApi;
         private ApiTokens coaTokens;
+        /** The server once built: its virtual servers, as reloads replace them. */
+        private volatile RadiusServer built;
+
         private CoaRelay coaRelay;
 
         Start(
@@ -461,7 +464,11 @@ final class ServerAssembly {
                 sweep.start();
                 started.onFailure(sweep::stop);
             }
-            coaTokens = ApiTokens.of("coa.api.token", coa.token() == null ? "" : coa.token(), virtualServers);
+            VirtualServers atStart = virtualServers;
+            coaTokens = ApiTokens.of(
+                    "coa.api.token",
+                    coa.token() == null ? "" : coa.token(),
+                    () -> built != null ? built.virtualServers() : atStart); // those in use, once it runs
             if (coaTokens.any()) { // coa.api.token, or a virtual server's own (ADR 0074, V4c)
                 coaApi = new CoaApi(coaService, coaTokens);
                 started.onFailure(coaApi::close);
@@ -507,9 +514,7 @@ final class ServerAssembly {
                     ownHandlers,
                     directory,
                     queries));
-            if (coaTokens != null) {
-                coaTokens.validWhile(radiusServer::ofTheFile); // a removed virtual server's own token reaches nothing
-            }
+            built = radiusServer; // the CoA API's tokens follow its virtual servers from now on
             LOG.info(
                     "RADIUS server {} started: {} NAS, cluster {}, {} threads",
                     config.serverId(),

@@ -78,7 +78,7 @@ class ConfigRowPropertiesTest {
         refused(row(Map.of("catch-all.identity", "aps"), secret), "address: required, the source addresses");
         refused(row(Map.of("catch-all.address", "0.0.0.0/0"), secret), "is every address");
         refused(row(Map.of("catch-all.address", "10.1.0.0/16"), null), "no secret yet");
-        refused(row(Map.of("api.token", "a-token-of-sixteen"), null), "api.token: set in the configuration file");
+        refused(row(Map.of("api.token", "a-token-of-sixteen"), null), "api.token: a secret: rotate it");
         refused(
                 new ConfigRow(
                         "harbour",
