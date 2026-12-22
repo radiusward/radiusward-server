@@ -284,6 +284,47 @@ class ProxyApiIT {
                 assertThat(get(client, root + "/pools/vpn/leases").body())
                         .as("still held")
                         .contains("10.20.64.16");
+                com.sun.net.httpserver.HttpServer tacacs =
+                        com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+                tacacs.createContext("/tacacs/", new TacacsApi(tokens, radius));
+                tacacs.createContext("/loaded", new LoadedApi(tokens, radius));
+                tacacs.start();
+                try {
+                    assertThat(get(
+                                            client,
+                                            "http://127.0.0.1:"
+                                                    + tacacs.getAddress().getPort() + "/tacacs/rules")
+                                    .statusCode())
+                            .as("a server without TACACS+ has no rules file to show")
+                            .isEqualTo(404);
+                    String loaded = get(
+                                    client,
+                                    "http://127.0.0.1:" + tacacs.getAddress().getPort() + "/loaded")
+                            .body();
+                    assertThat(loaded)
+                            .as("no configuration database: this server alone; no TACACS+: no rules file to compare")
+                            .startsWith("{\"servers\":[{\"serverId\":1,\"self\":true,\"stale\":false,\"nas\":")
+                            .contains("\"same\":{\"nas\":true}")
+                            .doesNotContain("\"tacacs\"")
+                            .doesNotContain("\"serverId\":2");
+                } finally {
+                    tacacs.stop(0);
+                }
+                assertThat(post(client, root + "/proxy/homes/a/drain").statusCode())
+                        .as("no configuration database: nowhere to keep a drain")
+                        .isEqualTo(409);
+                assertThat(post(client, root + "/pools/vpn/leases/10.20.64.16/release?virtual-server=nowhere")
+                                .statusCode())
+                        .as("a pool no such virtual server uses")
+                        .isEqualTo(404);
+                try (Connection c = postgres.connect();
+                        java.sql.Statement st = c.createStatement()) {
+                    st.execute("DROP TABLE ip_pool");
+                }
+                var unwritable = post(client, root + "/pools/vpn/leases/10.20.64.16/release?virtual-server=pier");
+                assertThat(unwritable.statusCode())
+                        .as("the pools' database cannot be written: " + unwritable.body())
+                        .isEqualTo(503);
             } finally {
                 http.stop(0);
             }

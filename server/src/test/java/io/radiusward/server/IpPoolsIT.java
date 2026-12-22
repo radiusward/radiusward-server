@@ -196,6 +196,13 @@ class IpPoolsIT {
                 .as("ben's lease ran out, ann is online")
                 .isEqualTo(second);
         assertThat(prefixes.allocate(pd, "ann", "a6")).as("ann keeps hers").isEqualTo(first);
+        IpPools again = IpPools.from(Config.of(v6)); // a restart: the prefix pool filled again
+        assertThat(again.allocate(again.pool("pd"), "ann", "a6"))
+                .as("a prefix pool filled again deletes nothing: ann still has hers")
+                .isEqualTo(first);
+        assertThat(again.allocate(again.pool("pd"), "dan", "d6"))
+                .as("and the other is still cat's")
+                .isNull();
 
         IpPools leaseOnly = new IpPools(Map.of("small", small), IpPools.sql(postgres.url(), props(), false));
         assertThat(Await.value(

@@ -193,6 +193,44 @@ class TacacsAuthorizationIT {
     }
 
     @Test
+    void aCheckWhileTheStoresDoNotAnswerSaysSoAndOneWithGroupsGivenDoesNotAskThem() throws Exception {
+        start(Map.of());
+        String token = "a-config-token-of-16";
+        com.sun.net.httpserver.HttpServer http =
+                com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        http.createContext(
+                "/tacacs/",
+                new TacacsApi(ApiTokens.of("config.api.token", token, radiusServer.virtualServers()), radiusServer));
+        http.start();
+        try (java.net.http.HttpClient client = java.net.http.HttpClient.newHttpClient()) {
+            String url = "http://127.0.0.1:" + http.getAddress().getPort() + "/tacacs/check";
+            java.util.function.Function<String, java.net.http.HttpResponse<String>> check = body -> {
+                try {
+                    return client.send(
+                            java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
+                                    .header("Authorization", "Bearer " + token)
+                                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(body))
+                                    .build(),
+                            java.net.http.HttpResponse.BodyHandlers.ofString());
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            };
+            var down = check.apply("{\"user\":\"down\",\"device\":\"local\"}");
+            assertThat(down.statusCode())
+                    .as("groups from the stores, which do not answer")
+                    .isEqualTo(503);
+            assertThat(down.body()).contains("directory unreachable");
+            assertThat(check.apply("{\"user\":\"down\",\"groups\":\"NetOps\",\"device\":\"local\"}")
+                            .statusCode())
+                    .as("groups given: the stores are not asked")
+                    .isEqualTo(200);
+        } finally {
+            http.stop(0);
+        }
+    }
+
+    @Test
     void commandsArePermittedByTheCommandSets() throws Exception {
         start(Map.of());
         try (TacacsClient client = plain()) {

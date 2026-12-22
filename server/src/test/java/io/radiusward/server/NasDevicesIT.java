@@ -107,6 +107,10 @@ class NasDevicesIT {
                     .doesNotContain("\"secret\"")
                     .contains("\"counts\":{\"blocked\":0,\"new\":2,\"registered\":0,\"silent\":0}")
                     .contains("\"max\":4096,\"notListed\":0");
+            assertThat(get(client, TOKEN, devices + "?state=bogus").statusCode())
+                    .as("a state there is none of: said, not an empty list")
+                    .isEqualTo(400);
+            assertThat(get(client, TOKEN, devices + "?state=new").body()).contains("f0:9f:c2:41:7a:03");
             assertThat(get(client, TOKEN, devices + "?q=F0-9F").body())
                     .as("found by part of its MAC, in any notation")
                     .contains("f0:9f:c2:41:7a:03")
@@ -175,6 +179,12 @@ class NasDevicesIT {
                     .containsPattern("\"mac\":\"a4:83:e7:00:11:22\"[^}]*\"secret\":\"previous\"}")
                     .as("not heard from since the rotation: which secret it will send is not known")
                     .containsPattern("\"mac\":\"18:e8:29:5d:0b:41\"[^}]*\"refused\":0}");
+            assertThat(login(harbour, newSecret, "18-e8-29-5d-0b-41:Harbour-Guest", "arctangent"))
+                    .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+            assertThat(get(client, TOKEN, devices).body())
+                    .as("the current secret right after a device on the previous one: said of each its own")
+                    .containsPattern("\"mac\":\"18:e8:29:5d:0b:41\"[^}]*\"secret\":\"current\"}")
+                    .containsPattern("\"mac\":\"a4:83:e7:00:11:22\"[^}]*\"secret\":\"previous\"}");
 
             // a device not heard from for 30 days is removed by the next write
             try (Connection c = postgres.connect()) {
@@ -209,6 +219,46 @@ class NasDevicesIT {
             assertThat(radius.virtualServerStats().nas().devices().rows(1))
                     .as("forgotten by this server")
                     .noneMatch(r -> r.nas().equals("harbour-catch-all"));
+        });
+    }
+
+    @Test
+    void aServerThatStartsAgainGoesOnCountingFromWhatItWrote() throws Exception {
+        String[] secret = {null};
+        java.util.function.LongSupplier written = () -> {
+            try (Connection c = postgres.connect();
+                    var rs = c.createStatement()
+                            .executeQuery("SELECT access FROM radiusward_config.nas_device_activity"
+                                    + " WHERE server_id = 1 AND mac = 'a483e7001122'")) {
+                return rs.next() ? rs.getLong(1) : -1;
+            } catch (java.sql.SQLException e) {
+                return -1;
+            }
+        };
+        run((client, root, radius, db) -> {
+            var vs = send(
+                    client,
+                    TOKEN,
+                    "POST",
+                    root + "/virtual-servers",
+                    "{\"name\": \"harbour\", \"settings\": {\"accounting.port\": 0, \"auth.port\": 0,"
+                            + " \"catch-all.address\": \"127.0.0.0/8\","
+                            + " \"catch-all.identity\": \"called-station-id\"}}");
+            assertThat(vs.statusCode()).as(vs.body()).isEqualTo(201);
+            secret[0] = field(vs.body(), "secret");
+            assertThat(login(radius.authPort("harbour"), secret[0], "A4-83-E7-00-11-22:Harbour-Guest", "arctangent"))
+                    .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+            Await.until(Duration.ofSeconds(10), "the first request written", () -> written.getAsLong() == 1);
+        });
+        run((client, root, radius, db) -> { // the same server started again, its virtual server from the database
+            Await.until(Duration.ofSeconds(10), "harbour's port open", () -> radius.authPort("harbour") > 0);
+            assertThat(login(radius.authPort("harbour"), secret[0], "A4-83-E7-00-11-22:Harbour-Guest", "arctangent"))
+                    .isEqualTo(RadiusCode.ACCESS_ACCEPT);
+            Await.until(Duration.ofSeconds(10), "the second request written", () -> written.getAsLong() == 2);
+            Thread.sleep(600); // a few more writes
+            assertThat(written.getAsLong())
+                    .as("restored, then counted once: not started from zero, not added twice")
+                    .isEqualTo(2);
         });
     }
 
@@ -388,6 +438,23 @@ class NasDevicesIT {
             assertThat(send(client, TOKEN, "DELETE", devices + "/a4-83-e7-00-11-22", null)
                             .statusCode())
                     .isEqualTo(404);
+
+            // the database away: a write says so, a read falls back to the registrations last read
+            try (Connection c = postgres.connect()) {
+                c.createStatement().execute("ALTER TABLE radiusward_config.nas_device RENAME TO nas_device_away");
+            }
+            try {
+                var unwritable = send(client, TOKEN, "PUT", devices + "/a483e7001122", "{\"name\": \"lobby\"}");
+                assertThat(unwritable.statusCode()).as(unwritable.body()).isEqualTo(503);
+                assertThat(get(client, TOKEN, devices).body())
+                        .as("still listed as registered, not as new")
+                        .containsPattern(
+                                "\"mac\":\"70:a7:41:3c:9e:20\",\"state\":\"registered\",\"name\":\"kiosk-ap\"");
+            } finally {
+                try (Connection c = postgres.connect()) {
+                    c.createStatement().execute("ALTER TABLE radiusward_config.nas_device_away RENAME TO nas_device");
+                }
+            }
         });
     }
 
