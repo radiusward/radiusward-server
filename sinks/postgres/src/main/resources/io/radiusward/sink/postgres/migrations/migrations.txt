@@ -6,3 +6,4 @@ V5__tacacs_accounting.sql
 V6__virtual_server.sql
 V7__tacacs_virtual_server.sql
 V8__session_device_online.sql
+V9__sink_settings.sql

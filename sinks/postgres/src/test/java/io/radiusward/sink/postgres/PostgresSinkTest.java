@@ -617,6 +617,34 @@ class PostgresSinkTest extends AccountingSinkContract {
     }
 
     @Test
+    void itsRetentionIsRecordedForReadersOfTheDatabase() throws Exception {
+        open(Map.of("events.retention", "30d", "sessions.retention", "400d")).close();
+        try (Connection c = connect(schema);
+                Statement st = c.createStatement();
+                ResultSet rs =
+                        st.executeQuery("SELECT sink, mode, events_retention_seconds, sessions_retention_seconds,"
+                                + " tacacs_retention_seconds FROM sink_settings")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1)).isEqualTo("pg");
+            assertThat(rs.getString(2)).isEqualTo("sessions+events");
+            assertThat(rs.getLong(3)).isEqualTo(30L * 86_400);
+            assertThat(rs.getLong(4)).isEqualTo(400L * 86_400);
+            assertThat(rs.getLong(5)).as("the default: 90 days").isEqualTo(90L * 86_400);
+            assertThat(rs.next()).as("one row per sink").isFalse();
+        }
+        open(Map.of("mode", "sessions", "tacacs.retention", "0")).close();
+        assertThat(count("SELECT count(*) FROM sink_settings WHERE mode = 'sessions' AND sessions_retention_seconds = 0"
+                        + " AND tacacs_retention_seconds = 0"))
+                .as("opened again with other settings: they replace the row; 0 keeps for good")
+                .isEqualTo(1);
+        try (Connection c = connect(schema);
+                Statement st = c.createStatement()) {
+            st.execute("DROP TABLE sink_settings");
+        }
+        open(Map.of("schema.manage", "none")).close(); // a schema it does not manage, without the table: still opens
+    }
+
+    @Test
     void expiredEventPartitionsAreDropped() throws Exception {
         long old = T - 100L * 86_400_000L;
         try (PostgresSink sink = open(Map.of("events.retention", "90d"))) {
