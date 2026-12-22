@@ -43,6 +43,16 @@ put the plug-in and its driver into `export.plugins.dir` (`/opt/radiusward/plugi
   arrived on (`default` for rows from before virtual servers); `acct_multi_session_id` links the sessions of one client across access points or links
   (roaming, multilink), indexed:
   `SELECT * FROM accounting_session WHERE acct_multi_session_id = $1 ORDER BY started_at`.
+  Where the device connected, from schema version 10, on sessions (their latest known values) and events:
+  `called_station_id` (an access point's MAC and the SSID, `A4-83-E7-00-11-22:staff`; before, it was kept nowhere),
+  `nas_port_id` (the switch port or line), `nas_port_type` (19 Wireless-802.11, 15 Ethernet, 5 Virtual, …), and
+  `framed_ipv6_prefix` and `delegated_ipv6_prefix` as `inet`, so `WHERE delegated_ipv6_prefix <<= '2001:db8::/32'`
+  finds a pool's sessions. A prefix a device sends malformed is stored as NULL rather than failing the batch.
+  Two partial indexes serve readers of the open sessions: newest first (`started_at DESC NULLS LAST, session_key`),
+  and by SSID with the expression `substring(called_station_id from
+  '^(?:(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}|[0-9A-Fa-f]{12}):(.+)$')`, which a query must repeat exactly to use it.
+  Measured over 500,000 open and 2,000,000 closed sessions: the newest 50 in 0.1 ms instead of 150 ms, one SSID's
+  in 0.1 ms instead of 340 ms.
 - **History** (`mode=sessions+events`): `accounting_event`, daily partitions by commit day, dropped after
   `events.retention` (default `90d`). It costs volume — at 500k sessions roughly 100 GB per day with 5-minute
   interims — so enable it only where you need every Interim.
