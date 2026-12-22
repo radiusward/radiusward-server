@@ -56,3 +56,9 @@ The table's existing `reply` column keeps holding `Access-Accept` or `Access-Rej
 An accept also says whether the login gave a one-time code (`one_time_code`, in JSON `oneTimeCode`: true when a TOTP
 code was accepted in that request, false when none was), so the admin logins without a second factor can be counted;
 a reject leaves it empty.
+
+An entry also says where the device connected, as the request named it: the switch port or line (`nas_port_id`, in JSON
+`nasPortId`, from NAS-Port-Id) and the access point and network (`called_station_id`, in JSON `calledStation`, from
+Called-Station-Id, which an access point usually sends as its MAC and the SSID, `A4-83-E7-00-11-22:staff`). For a
+rejected login that is often the first question. A TACACS+ login has no `reply_summary`: it gets no RADIUS reply, and
+what the device then allows comes from the TACACS+ rules ([ADR 0070](0070-tacacs-plus.md)).

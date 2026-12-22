@@ -4,7 +4,9 @@
  */
 package io.radiusward.server;
 
+import static io.radiusward.radius.codec.attributes.Ietf.CALLED_STATION_ID;
 import static io.radiusward.radius.codec.attributes.Ietf.CALLING_STATION_ID;
+import static io.radiusward.radius.codec.attributes.Ietf.NAS_PORT_ID;
 import static io.radiusward.radius.codec.attributes.Ietf.USER_NAME;
 
 import io.radiusward.radius.codec.AccessResponses;
@@ -94,6 +96,7 @@ final class AccessWorker extends SlotWorker {
         }
         AuthLog log = authLog;
         if (log != null && (code == AccessHandler.ACCEPT || code == AccessHandler.REJECT)) {
+            boolean tacacs = TacacsLink.tacacs(slots.route[slot]);
             log.record(new AuthLog.Entry(
                     java.time.Instant.now(),
                     who.name(),
@@ -106,16 +109,19 @@ final class AccessWorker extends SlotWorker {
                                     ? withoutTrailingColon(context.reason())
                                     : "credentials or method rejected")
                             : null,
-                    TacacsLink.tacacs(slots.route[slot]) ? AuthLog.TACACS : AuthLog.RADIUS, // its login, decided here
+                    tacacs ? AuthLog.TACACS : AuthLog.RADIUS, // its login, decided here
                     null,
                     context.method(),
                     nasPortType(context.request()),
                     store(context.found()),
                     groups(context.found()),
-                    code == AccessHandler.ACCEPT
+                    // a TACACS+ login gets no RADIUS reply: what the device allows comes from the TACACS+ rules
+                    code == AccessHandler.ACCEPT && !tacacs
                             ? ReplySummary.of(context.replyBuffer(), context.replyAttributesLength())
                             : null,
-                    code == AccessHandler.ACCEPT ? Boolean.valueOf(context.oneTimeCode()) : null));
+                    code == AccessHandler.ACCEPT ? Boolean.valueOf(context.oneTimeCode()) : null,
+                    context.request().string(NAS_PORT_ID), // where the device connected: the switch port
+                    context.request().string(CALLED_STATION_ID))); // the AP (its MAC) and the SSID
         }
         VirtualServerStats perVirtualServer = virtualServerStats;
         if (perVirtualServer != null) {

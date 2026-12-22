@@ -170,8 +170,26 @@ class UsageCountersIT {
                     "staff,vpn",
                     "VLAN 120",
                     true));
-            Await.until(Duration.ofSeconds(5), "the entries written", () -> log.written() == 6);
-            assertThat(log.written()).isEqualTo(6);
+            log.record(new AuthLog.Entry(
+                    Instant.parse("2027-01-15T08:00:06Z"),
+                    "default",
+                    "edge",
+                    "gina",
+                    "84-63-B0-E4-B2-BA",
+                    false,
+                    "wrong password",
+                    AuthLog.RADIUS,
+                    null,
+                    "PEAP",
+                    "Wireless-802.11",
+                    "sql",
+                    null,
+                    null,
+                    null,
+                    "GigabitEthernet1/0/12",
+                    "A4-83-E7-00-11-22:staff"));
+            Await.until(Duration.ofSeconds(5), "the entries written", () -> log.written() == 7);
+            assertThat(log.written()).isEqualTo(7);
         }
         try (Connection c = postgres.connect();
                 Statement s = c.createStatement();
@@ -190,7 +208,8 @@ class UsageCountersIT {
                             "anna harbour",
                             "dave harbour",
                             "erin default",
-                            "fiona default");
+                            "fiona default",
+                            "gina default");
             try (java.sql.ResultSet p = s.executeQuery(
                     "SELECT username, protocol, coalesce(command, '-') FROM auth_log ORDER BY authdate")) {
                 java.util.List<String> kinds = new java.util.ArrayList<>();
@@ -206,7 +225,8 @@ class UsageCountersIT {
                                 "anna radius -",
                                 "dave tacacs reload",
                                 "erin radius -",
-                                "fiona radius -");
+                                "fiona radius -",
+                                "gina radius -");
             }
             try (java.sql.ResultSet d = s.executeQuery("SELECT coalesce(server_id::text, '-'), coalesce(method, '-'),"
                     + " coalesce(nas_port_type, '-') FROM auth_log WHERE username IN ('earlier', 'erin')"
@@ -232,12 +252,24 @@ class UsageCountersIT {
                         .as("the store, groups and reply summary added to the older table; written when known")
                         .containsExactly("earlier - - - -", "erin - - - -", "fiona sql staff,vpn VLAN 120 true");
             }
+            try (java.sql.ResultSet w = s.executeQuery("SELECT username, coalesce(nas_port_id, '-'),"
+                    + " coalesce(called_station_id, '-') FROM auth_log WHERE username IN ('earlier', 'fiona', 'gina')"
+                    + " ORDER BY authdate")) {
+                java.util.List<String> where = new java.util.ArrayList<>();
+                while (w.next()) {
+                    where.add(w.getString(1) + " " + w.getString(2) + " " + w.getString(3));
+                }
+                assertThat(where)
+                        .as("where the device connected: added to the older table, written when the request named it")
+                        .containsExactly(
+                                "earlier - -", "fiona - -", "gina GigabitEthernet1/0/12 A4-83-E7-00-11-22:staff");
+            }
             try (java.sql.ResultSet x = s.executeQuery(
                     "SELECT count(*) FROM pg_indexes WHERE tablename = 'auth_log' AND indexname = 'auth_log_authdate'")) {
                 x.next();
                 assertThat(x.getInt(1)).as("searched by time: indexed").isEqualTo(1);
             }
-            s.execute("DELETE FROM auth_log WHERE username IN ('earlier', 'anna', 'dave', 'erin', 'fiona')");
+            s.execute("DELETE FROM auth_log WHERE username IN ('earlier', 'anna', 'dave', 'erin', 'fiona', 'gina')");
         }
         try (Connection c = postgres.connect();
                 Statement s = c.createStatement();
