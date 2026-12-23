@@ -55,12 +55,34 @@ final class Tracer {
      * What to trace, until when; {@code virtualServer} limits it to requests on that virtual server's ports (set with
      * its own token, ADR 0074 V4c), {@code null} for any.
      */
-    record Condition(Kind kind, String value, long until, String virtualServer) {
+    record Condition(Kind kind, String value, long until, String virtualServer, String id, String by, String reason) {
+
+        Condition(Kind kind, String value, long until, String virtualServer) {
+            this(kind, value, until, virtualServer, null, null, null);
+        }
 
         Condition(Kind kind, String value, long until) {
             this(kind, value, until, null);
         }
     }
+
+    /**
+     * A finished trace as it is kept (ADR 0052, amended): when, where, under which condition, whose, the decision, how
+     * long it took, the request's and reply's attributes (secrets as their length) and the steps as {@code [stage,
+     * text]} pairs in JSON.
+     */
+    record Row(
+            Instant time,
+            String virtualServer,
+            String conditionId,
+            String user,
+            String station,
+            String nas,
+            String decision,
+            long micros,
+            String request,
+            String steps,
+            String reply) {}
 
     /** The steps of one traced request. */
     static final class Trace {
@@ -70,16 +92,89 @@ final class Tracer {
         final StringBuilder steps = new StringBuilder();
         final long started = System.nanoTime();
         boolean reason;
+        /** The condition that matched, whose request, from where: kept with the trace. */
+        String conditionId;
+
+        String user;
+        String station;
+        String nas;
+        String request;
+        String reply;
+        /** Each step with its stage, in order: what a page lays out. */
+        final List<String[]> stages = new ArrayList<>();
 
         void note(String step) {
             steps.append("\n  ").append(step);
+            stages.add(new String[] {stage(step), step});
         }
 
         /** A step that explains a reject or a missing answer. */
         void because(String step) {
-            note(step);
+            steps.append("\n  ").append(step);
+            stages.add(new String[] {"decision", step});
             reason = true;
         }
+
+        /** The stage a step belongs to, from how the steps begin: request, store, group, check, pool, reply. */
+        static String stage(String step) {
+            if (step.startsWith("request: ")) {
+                return "request";
+            }
+            if (step.startsWith("reply: ")) {
+                return "reply";
+            }
+            if (step.startsWith("group ")) {
+                return "group";
+            }
+            if (step.startsWith("store ")
+                    || step.startsWith("found in ")
+                    || step.startsWith("user not in any store")
+                    || step.startsWith("identity store")) {
+                return "store";
+            }
+            if (step.contains("pool")) {
+                return "pool";
+            }
+            if (step.startsWith("EAP") || step.startsWith("TLS") || step.startsWith("tunnel")) {
+                return "eap";
+            }
+            return "check";
+        }
+    }
+
+    /** Traces a second this server keeps at most ({@code trace.max.per.second}): a broad condition traces a sample. */
+    static final int MAX_PER_SECOND = 50;
+
+    private final int maxPerSecond;
+    private long second;
+    private int inSecond;
+    private final java.util.concurrent.atomic.AtomicLong capped = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong ids = new java.util.concurrent.atomic.AtomicLong();
+    private volatile java.util.function.Consumer<Row> store;
+
+    /** Where finished traces are kept besides the log line: the authentication log's database (ADR 0052, amended). */
+    void store(java.util.function.Consumer<Row> store) {
+        this.store = store;
+    }
+
+    /** Traces left out since the start because their second was full. */
+    long capped() {
+        return capped.get();
+    }
+
+    /** Whether one more trace fits this second; only matching requests ask, so this is off the common path. */
+    private synchronized boolean room(long nowMillis) {
+        long s = nowMillis / 1000;
+        if (s != second) {
+            second = s;
+            inSecond = 0;
+        }
+        if (inSecond >= maxPerSecond) {
+            capped.incrementAndGet();
+            return false;
+        }
+        inSecond++;
+        return true;
     }
 
     private final Dictionary dictionary;
@@ -89,6 +184,11 @@ final class Tracer {
     private volatile List<Condition> conditions;
 
     Tracer(Dictionary dictionary, List<Condition> configured, LongSupplier clockMillis) {
+        this(dictionary, configured, clockMillis, MAX_PER_SECOND);
+    }
+
+    Tracer(Dictionary dictionary, List<Condition> configured, LongSupplier clockMillis, int maxPerSecond) {
+        this.maxPerSecond = maxPerSecond;
         this.dictionary = dictionary;
         this.formats = VendorFormats.from(dictionary);
         this.clockMillis = clockMillis;
@@ -98,7 +198,11 @@ final class Tracer {
 
     /** {@code trace.users}, {@code trace.nas}, {@code trace.stations}. */
     static Tracer from(Config config, Dictionary dictionary) {
-        return new Tracer(dictionary, configured(config), System::currentTimeMillis);
+        return new Tracer(
+                dictionary,
+                configured(config),
+                System::currentTimeMillis,
+                config.integer("trace.max.per.second", MAX_PER_SECOND, 1, 10_000));
     }
 
     /** Takes the configured conditions of a reloaded configuration (ADR 0054); those from the API stay. */
@@ -162,12 +266,19 @@ final class Tracer {
                 }
             };
             if (match) {
+                if (!room(now)) {
+                    return null; // this second's traces are taken: a sample, not every request of a busy NAS
+                }
                 Trace trace = new Trace();
-                trace.note("request: "
-                        + attributes(
-                                request.buffer(),
-                                request.offset() + RadiusPacket.HEADER_LENGTH,
-                                request.offset() + request.length()));
+                trace.conditionId = c.id();
+                trace.user = user != null ? user : request.string(USER_NAME);
+                trace.station = request.string(CALLING_STATION_ID);
+                trace.nas = nas.name();
+                trace.request = attributes(
+                        request.buffer(),
+                        request.offset() + RadiusPacket.HEADER_LENGTH,
+                        request.offset() + request.length());
+                trace.note("request: " + trace.request);
                 return trace;
             }
         }
@@ -177,6 +288,31 @@ final class Tracer {
     /** Logs the trace with the decision and the reply attributes ({@code replyLength} bytes after the header). */
     void finish(Trace trace, RadiusPacket request, NasClient nas, int code, DirectBuffer reply, int replyLength) {
         TRACE.info("{}", render(trace, request, nas, code, reply, replyLength));
+        java.util.function.Consumer<Row> s = store;
+        if (s != null) {
+            s.accept(row(trace, code));
+        }
+    }
+
+    /** The trace as it is kept, after {@link #render} filled in its last steps. */
+    Row row(Trace trace, int code) {
+        JsonWriter steps = new JsonWriter().array("steps");
+        for (String[] st : trace.stages) {
+            steps.object().field("stage", st[0]).field("text", st[1]).end();
+        }
+        String json = steps.end().finish();
+        return new Row(
+                Instant.ofEpochMilli(clockMillis.getAsLong()),
+                trace.virtualServer == null ? VirtualServers.DEFAULT : trace.virtualServer,
+                trace.conditionId,
+                trace.user,
+                trace.station,
+                trace.nas,
+                code == AccessHandler.DROP ? "no answer" : RadiusCode.name(code),
+                (System.nanoTime() - trace.started) / 1000,
+                trace.request,
+                json.substring(json.indexOf('['), json.lastIndexOf(']') + 1),
+                trace.reply);
     }
 
     String render(Trace trace, RadiusPacket request, NasClient nas, int code, DirectBuffer reply, int replyLength) {
@@ -184,8 +320,8 @@ final class Tracer {
             trace.note(code == AccessHandler.DROP ? "no answer" : "credentials or method rejected");
         }
         if (code != AccessHandler.DROP && replyLength > 0) {
-            trace.note("reply: "
-                    + attributes(reply, RadiusPacket.HEADER_LENGTH, RadiusPacket.HEADER_LENGTH + replyLength));
+            trace.reply = attributes(reply, RadiusPacket.HEADER_LENGTH, RadiusPacket.HEADER_LENGTH + replyLength);
+            trace.note("reply: " + trace.reply);
         }
         long micros = (System.nanoTime() - trace.started) / 1000;
         return "trace: Access-Request id " + request.identifier() + " from NAS " + nas.name()
@@ -255,20 +391,54 @@ final class Tracer {
 
     /** As above, limited to virtual server {@code virtualServer} ({@code null}: any). */
     synchronized void add(Kind kind, String value, Duration duration, String virtualServer) {
+        add(kind, value, duration, virtualServer, null, null);
+    }
+
+    /** As above, saying who asked for it and why; returns its id. */
+    synchronized String add(
+            Kind kind, String value, Duration duration, String virtualServer, String by, String reason) {
         long now = clockMillis.getAsLong();
         List<Condition> next = new ArrayList<>(conditions());
+        String id = "t" + Long.toString(now, 36) + Long.toString(ids.incrementAndGet(), 36);
         next.add(new Condition(
                 kind,
                 kind == Kind.STATION ? normalized(value) : value.trim(),
                 now + duration.toMillis(),
-                virtualServer));
+                virtualServer,
+                id,
+                blankToNull(by),
+                blankToNull(reason)));
         conditions = List.copyOf(next);
         TRACE.info(
-                "trace: {} {} for {}{}",
+                "trace: {} {} {} for {}{}{}",
+                id,
                 kind.name().toLowerCase(Locale.ROOT),
                 value,
                 duration,
-                virtualServer == null ? "" : " on virtual server " + virtualServer);
+                virtualServer == null ? "" : " on virtual server " + virtualServer,
+                by == null || by.isBlank() ? "" : ", asked by " + by.trim());
+        return id;
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank()
+                ? null
+                : s.trim().length() > 200 ? s.trim().substring(0, 200) : s.trim();
+    }
+
+    /**
+     * Drops the condition {@code id}, if {@code virtualServer} ({@code null}: any) may: a virtual server's token only
+     * its own. {@code false} when there is no such condition for it.
+     */
+    synchronized boolean remove(String id, String virtualServer) {
+        List<Condition> next = new ArrayList<>(conditions);
+        boolean removed = next.removeIf(
+                c -> id.equals(c.id()) && (virtualServer == null || virtualServer.equals(c.virtualServer())));
+        if (removed) {
+            conditions = List.copyOf(next);
+            TRACE.info("trace: condition {} removed", id);
+        }
+        return removed;
     }
 
     /** Drops the conditions from the API; the configured ones stay. */
@@ -319,6 +489,17 @@ final class Tracer {
             switch (exchange.getRequestMethod()) {
                 case "GET" -> HttpJson.respond(exchange, 200, json(conditions(scope)));
                 case "DELETE" -> {
+                    String path = exchange.getRequestURI().getPath();
+                    if (path.startsWith("/trace/") && path.length() > "/trace/".length()) { // one condition
+                        if (remove(
+                                path.substring("/trace/".length()),
+                                scope.unrestricted() ? null : scope.virtualServer())) {
+                            HttpJson.respond(exchange, 200, json(conditions(scope)));
+                        } else {
+                            HttpJson.error(exchange, 404, "no such trace condition");
+                        }
+                        return;
+                    }
                     if (scope.unrestricted()) {
                         clear();
                     } else {
@@ -349,7 +530,13 @@ final class Tracer {
                         HttpJson.error(exchange, 400, "user=, nas= or station=");
                         return;
                     }
-                    add(kind, q.get(kind.name().toLowerCase(Locale.ROOT)), duration, scope.virtualServer());
+                    add(
+                            kind,
+                            q.get(kind.name().toLowerCase(Locale.ROOT)),
+                            duration,
+                            scope.virtualServer(),
+                            q.get("by"),
+                            q.get("reason"));
                     HttpJson.respond(exchange, 200, json(conditions(scope)));
                 }
                 default -> HttpJson.error(exchange, 405, "GET, POST or DELETE");
@@ -358,10 +545,25 @@ final class Tracer {
     }
 
     private String json(List<Condition> list) {
-        JsonWriter json = new JsonWriter().array("conditions");
+        JsonWriter json = new JsonWriter()
+                .field("maxPerSecond", maxPerSecond)
+                .field("capped", capped.get())
+                .array("conditions");
         for (Condition c : list) {
-            json.object()
-                    .field(c.kind().name().toLowerCase(Locale.ROOT), c.value())
+            json.object();
+            if (c.id() != null) {
+                json.field("id", c.id());
+            }
+            if (c.by() != null) {
+                json.field("by", c.by());
+            }
+            if (c.reason() != null) {
+                json.field("reason", c.reason());
+            }
+            if (c.virtualServer() != null) {
+                json.field("virtualServer", c.virtualServer());
+            }
+            json.field(c.kind().name().toLowerCase(Locale.ROOT), c.value())
                     .field(
                             "until",
                             c.until() == Long.MAX_VALUE

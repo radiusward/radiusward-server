@@ -152,11 +152,78 @@ class TracerTest {
             assertThat(call.apply("POST", "?user=x&for=soon").statusCode()).isEqualTo(400);
             assertThat(call.apply("POST", "?for=1m").statusCode()).isEqualTo(400);
             assertThat(call.apply("PUT", "").statusCode()).isEqualTo(405);
-            assertThat(call.apply("DELETE", "").body()).isEqualTo("{\"conditions\":[]}");
+            assertThat(call.apply("DELETE", "").body()).endsWith("\"conditions\":[]}");
             assertThat(tracer.start(request("alice", "x"), NAS)).isNull();
         } finally {
             server.stop(0);
         }
+    }
+
+    /** ADR 0052, amended: a trace kept as a row, with its stages; who asked and why; one stopped; a busy NAS sampled. */
+    @Test
+    void aTraceIsKeptAsARowWithItsStagesAndABusyConditionIsSampled() throws Exception {
+        long[] now = {5_000};
+        Tracer tracer = new Tracer(HandlerFixture.DICTIONARY, List.of(), () -> now[0], 2);
+        List<Tracer.Row> kept = new java.util.ArrayList<>();
+        tracer.store(kept::add);
+        String id = tracer.add(Tracer.Kind.USER, "alice", Duration.ofMinutes(15), null, "ada", "ticket 4711");
+        RadiusPacket request = request("alice", "AA-BB-CC-00-00-01");
+        Tracer.Trace trace = tracer.start(request, NAS, "harbour");
+        trace.virtualServer = "harbour";
+        trace.note("group applies: staff");
+        trace.because("outside Login-Time Wk0800-1700");
+        tracer.finish(trace, request, NAS, AccessHandler.REJECT, new UnsafeBuffer(new byte[20]), 0);
+        assertThat(kept).hasSize(1);
+        Tracer.Row row = kept.getFirst();
+        assertThat(row.conditionId()).isEqualTo(id);
+        assertThat(row.user()).isEqualTo("alice");
+        assertThat(row.station()).isEqualTo("AA-BB-CC-00-00-01");
+        assertThat(row.nas()).isEqualTo(NAS.name());
+        assertThat(row.virtualServer()).isEqualTo("harbour");
+        assertThat(row.decision()).isEqualTo("Access-Reject");
+        assertThat(row.request())
+                .contains("User-Name = alice", "User-Password = <")
+                .doesNotContain("very-secret");
+        assertThat(row.steps())
+                .startsWith("[")
+                .contains("{\"stage\":\"request\",\"text\":\"request: ")
+                .contains("{\"stage\":\"group\",\"text\":\"group applies: staff\"}")
+                .contains("{\"stage\":\"decision\",\"text\":\"outside Login-Time Wk0800-1700\"}");
+
+        assertThat(tracer.start(request, NAS, "harbour"))
+                .as("the second of this second")
+                .isNotNull();
+        assertThat(tracer.start(request, NAS, "harbour"))
+                .as("over the cap: a sample, not every request")
+                .isNull();
+        assertThat(tracer.capped()).isEqualTo(1);
+        now[0] += 1_000;
+        assertThat(tracer.start(request, NAS, "harbour")).as("a new second").isNotNull();
+
+        com.sun.net.httpserver.HttpHandler api = tracer.api("the-trace-token-of-16");
+        String listed = call(api, "GET", "/trace", "the-trace-token-of-16").body();
+        assertThat(listed)
+                .contains(
+                        "\"id\":\"" + id + "\"",
+                        "\"by\":\"ada\"",
+                        "\"reason\":\"ticket 4711\"",
+                        "\"maxPerSecond\":2",
+                        "\"capped\":1");
+        assertThat(call(api, "POST", "/trace?user=bob&for=1h&by=otto&reason=wifi", "the-trace-token-of-16")
+                        .body())
+                .contains("\"by\":\"otto\"");
+        assertThat(call(api, "DELETE", "/trace/nope", "the-trace-token-of-16").status())
+                .isEqualTo(404);
+        assertThat(call(api, "DELETE", "/trace/" + id, "the-trace-token-of-16").body())
+                .as("only that one stopped")
+                .doesNotContain(id)
+                .contains("\"user\":\"bob\"");
+        assertThat(tracer.start(request, NAS, "harbour"))
+                .as("alice's trace stopped")
+                .isNull();
+        assertThat(Tracer.Trace.stage("reply: Reply-Message = x")).isEqualTo("reply");
+        assertThat(Tracer.Trace.stage("user not in any store: alice")).isEqualTo("store");
+        assertThat(Tracer.Trace.stage("address from pool vpn")).isEqualTo("pool");
     }
 
     /** ADR 0074, V4c: a virtual server's token traces requests on its ports only, and sees only its conditions. */

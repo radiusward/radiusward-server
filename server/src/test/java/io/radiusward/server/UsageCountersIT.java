@@ -190,6 +190,47 @@ class UsageCountersIT {
                     "A4-83-E7-00-11-22:staff"));
             Await.until(Duration.ofSeconds(5), "the entries written", () -> log.written() == 7);
             assertThat(log.written()).isEqualTo(7);
+
+            // traces beside the log (ADR 0052, amended): kept 7 days, the older ones removed by the writer
+            assertThat(log.keepsTraces()).isTrue();
+            String steps = "[{\"stage\":\"request\",\"text\":\"request: User-Name = gina\"},"
+                    + "{\"stage\":\"decision\",\"text\":\"wrong password\"}]";
+            assertThat(log.trace(new Tracer.Row(
+                            Instant.now().minus(Duration.ofDays(8)),
+                            "default",
+                            "t1",
+                            "old",
+                            null,
+                            "edge",
+                            "Access-Reject",
+                            10,
+                            "User-Name = old",
+                            steps,
+                            null)))
+                    .isTrue();
+            assertThat(log.trace(new Tracer.Row(
+                            Instant.now(),
+                            "harbour",
+                            "t2",
+                            "gina",
+                            "84-63-B0-E4-B2-BA",
+                            "edge",
+                            "Access-Reject",
+                            1234,
+                            "User-Name = gina",
+                            steps,
+                            null)))
+                    .isTrue();
+            Await.until(Duration.ofSeconds(10), "the recent trace kept, the old one removed", () -> {
+                try (Connection c = postgres.connect();
+                        Statement s = c.createStatement();
+                        java.sql.ResultSet r =
+                                s.executeQuery("SELECT string_agg(username, ',' ORDER BY id) FROM" + " auth_trace")) {
+                    return r.next() && "gina".equals(r.getString(1));
+                } catch (java.sql.SQLException e) {
+                    return false;
+                }
+            });
         }
         try (Connection c = postgres.connect();
                 Statement s = c.createStatement();
@@ -263,6 +304,18 @@ class UsageCountersIT {
                         .as("where the device connected: added to the older table, written when the request named it")
                         .containsExactly(
                                 "earlier - -", "fiona - -", "gina GigabitEthernet1/0/12 A4-83-E7-00-11-22:staff");
+            }
+            try (java.sql.ResultSet t =
+                    s.executeQuery("SELECT server_id, virtual_server, condition_id, decision, micros,"
+                            + " calling_station_id, steps->1->>'stage', steps->1->>'text' FROM auth_trace")) {
+                t.next();
+                assertThat(t.getInt(1)).as("which server traced it").isEqualTo(1);
+                assertThat(t.getString(2) + " " + t.getString(3) + " " + t.getString(4) + " " + t.getLong(5) + " "
+                                + t.getString(6))
+                        .isEqualTo("harbour t2 Access-Reject 1234 84-63-B0-E4-B2-BA");
+                assertThat(t.getString(7) + ": " + t.getString(8))
+                        .as("the steps as JSON a reader takes apart")
+                        .isEqualTo("decision: wrong password");
             }
             try (java.sql.ResultSet x = s.executeQuery(
                     "SELECT count(*) FROM pg_indexes WHERE tablename = 'auth_log' AND indexname = 'auth_log_authdate'")) {
