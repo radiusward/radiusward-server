@@ -540,6 +540,9 @@ public final class RadiusServer implements AutoCloseable {
         for (AccessWorker worker : workers) {
             worker.tracer(tracer);
         }
+        if (tacacsAgent != null) {
+            tacacsAgent.authorizations().tracer(tracer); // TACACS+ authorizations traced too
+        }
         ApiTokens tokens = ApiTokens.of("trace.api.token", raw.string("trace.api.token", ""), this::virtualServers);
         return tokens.any() ? tracer.api(tokens) : null; // or a virtual server's own token (ADR 0074, V4c)
     }
@@ -990,6 +993,11 @@ public final class RadiusServer implements AutoCloseable {
     }
 
     /** TACACS+ command authorization: its rules file and how groups are looked up; {@code null} without it. */
+    /** The per-request traces (ADR 0052) since {@link #trace}; {@code null} before (for tests). */
+    Tracer tracer() {
+        return tracer;
+    }
+
     TacacsAuthorizations tacacsAuthorizations() {
         return tacacsAgent == null ? null : tacacsAgent.authorizations();
     }

@@ -82,6 +82,12 @@ final class AccessWorker extends SlotWorker {
         Tracer.Trace trace = t == null ? null : t.start(context.request(), nas, who.name());
         if (trace != null) {
             trace.virtualServer = who.name();
+            if (TacacsLink.tacacs(slots.route[slot])) { // a TACACS+ login, decided here as an Access-Request
+                trace.protocol = AuthLog.TACACS;
+                trace.note("TACACS+ login from device " + nas.name() + ": the identity stores decide it as they decide"
+                        + " a RADIUS login; the device gets PASS or FAIL, and what the user may run comes from the"
+                        + " TACACS+ rules");
+            }
         }
         context.trace(trace);
         int code;

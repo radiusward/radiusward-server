@@ -228,6 +228,15 @@ class TracerTest {
                 .isEqualTo("tls");
         assertThat(Tracer.Trace.stage("tunnel up: inner identity alice")).isEqualTo("tunnel");
         assertThat(Tracer.Trace.stage("user found in store main")).isEqualTo("store");
+        assertThat(Tracer.Trace.stage("TACACS+ login from device sw-3: ...")).isEqualTo("tacacs");
+        assertThat(Tracer.Trace.stage("rule at line 7 of the TACACS+ rules matches dave on sw-3"))
+                .isEqualTo("rule");
+        assertThat(Tracer.Trace.stage("group membership of dave: helpdesk")).isEqualTo("group");
+        assertThat(Tracer.Trace.stage("rule at line 16 of the TACACS+ rules matches pool-guest on local"))
+                .as("a user named pool-… is not a pool")
+                .isEqualTo("rule");
+        assertThat(Tracer.Trace.stage("IP pool has no free address: vpn")).isEqualTo("pool");
+        assertThat(Tracer.Trace.stage("no such pool: vpn")).isEqualTo("pool");
         assertThat(Tracer.Trace.stage("inner MS-CHAPv2 for alice: right")).isEqualTo("tunnel");
         assertThat(Tracer.Trace.stage("EAP: PEAP succeeded in 9 rounds")).isEqualTo("eap");
     }

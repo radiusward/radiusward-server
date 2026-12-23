@@ -127,13 +127,38 @@ final class TacacsAuthorizer extends SlotWorker {
                 cmdArgs.add(value);
             }
         }
+        String remote = text(b, request.remoteAddressOffset(), request.remoteAddressLength());
+        Tracer tracer = slots.tracer();
+        Tracer.Trace trace = tracer == null
+                ? null
+                : tracer.startTacacs(
+                        user,
+                        device,
+                        remote,
+                        virtualServers.apply(slots.device[slot]),
+                        "TACACS+ authorization of "
+                                + (cmd == null || cmd.isEmpty() ? "a shell" : TacacsRules.commandLine(cmd, cmdArgs))
+                                + (service == null ? "" : ", service " + service)
+                                + ", privilege " + request.privilegeLevel()
+                                + (remote.isEmpty() ? "" : ", from " + remote));
         List<String> userGroups;
         try {
             userGroups = groups.of(device, user);
         } catch (StoreUnavailableException e) {
+            if (trace != null) {
+                trace.because("identity stores unavailable (" + e.getMessage() + "): ERROR, so the device goes on to"
+                        + " its next authorization method");
+                tracer.finishTacacs(trace, false, true);
+            }
             return error(slot, UNAVAILABLE);
         }
         TacacsRules.Decision d = rules.current().decide(user, userGroups, device, service, cmd, cmdArgs);
+        if (trace != null) {
+            trace.note("group membership of " + user + ": "
+                    + (userGroups.isEmpty() ? "none (in no store, or no groups)" : String.join(", ", userGroups)));
+            explain(trace, d, user, device);
+            tracer.finishTacacs(trace, d.permitted(), false);
+        }
         AuthLog log = slots.authLog();
         if (log != null) {
             String what = cmd == null || cmd.isEmpty() ? "shell" : TacacsRules.commandLine(cmd, cmdArgs);
@@ -161,6 +186,24 @@ final class TacacsAuthorizer extends SlotWorker {
                 grants.length,
                 d.permitted() ? null : NOT_AUTHORIZED,
                 null);
+    }
+
+    /** The rules' decision as steps, as {@code POST /tacacs/check} tells it: the rule, the command set, the pattern. */
+    static void explain(Tracer.Trace trace, TacacsRules.Decision d, String user, String device) {
+        if (d.line() == 0) {
+            trace.because("rule: none of the TACACS+ rules matches " + user + " on " + device);
+            return;
+        }
+        trace.note("rule at line " + d.line() + " of the TACACS+ rules matches " + user + " on " + device);
+        if (d.permitted()) {
+            trace.note(
+                    d.pattern() != null
+                            ? "rule permits it: command set " + d.commandSet() + ", pattern " + d.pattern()
+                            : "rule permits it: " + d.reason()
+                                    + (d.arguments().isEmpty() ? "" : ", granting " + String.join(" ", d.arguments())));
+        } else {
+            trace.because(d.pattern() != null ? d.reason() + ", pattern " + d.pattern() : d.reason());
+        }
     }
 
     /** An ERROR RESPONSE: the device goes on to its next authorization method (RFC 8907 §4.4). */

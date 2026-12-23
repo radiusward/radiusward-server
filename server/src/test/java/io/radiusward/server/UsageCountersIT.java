@@ -221,7 +221,8 @@ class UsageCountersIT {
                             steps,
                             null,
                             "eq7f2",
-                            3)))
+                            3,
+                            "tacacs")))
                     .isTrue();
             Await.until(Duration.ofSeconds(10), "the recent trace kept, the old one removed", () -> {
                 try (Connection c = postgres.connect();
@@ -309,8 +310,8 @@ class UsageCountersIT {
             }
             try (java.sql.ResultSet t =
                     s.executeQuery("SELECT server_id, virtual_server, condition_id, decision, micros,"
-                            + " calling_station_id, steps->1->>'stage', steps->1->>'text', conversation, round"
-                            + " FROM auth_trace")) {
+                            + " calling_station_id, steps->1->>'stage', steps->1->>'text', conversation, round,"
+                            + " protocol FROM auth_trace")) {
                 t.next();
                 assertThat(t.getInt(1)).as("which server traced it").isEqualTo(1);
                 assertThat(t.getString(2) + " " + t.getString(3) + " " + t.getString(4) + " " + t.getLong(5) + " "
@@ -322,6 +323,7 @@ class UsageCountersIT {
                 assertThat(t.getString(9) + " round " + t.getInt(10))
                         .as("an EAP login's rounds read together")
                         .isEqualTo("eq7f2 round 3");
+                assertThat(t.getString(11)).as("RADIUS or TACACS+").isEqualTo("tacacs");
             }
             try (java.sql.ResultSet x = s.executeQuery(
                     "SELECT count(*) FROM pg_indexes WHERE tablename = 'auth_log' AND indexname = 'auth_log_authdate'")) {
