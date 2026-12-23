@@ -534,6 +534,9 @@ public final class RadiusServer implements AutoCloseable {
         }
         Tracer tracer = Tracer.from(raw, dictionary);
         this.tracer = tracer;
+        if (authLog != null && authLog.keepsTraces()) { // kept where the console reads them (ADR 0052, amended)
+            tracer.store(authLog::trace);
+        }
         for (AccessWorker worker : workers) {
             worker.tracer(tracer);
         }

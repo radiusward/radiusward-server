@@ -253,6 +253,119 @@ final class AuthLog implements AutoCloseable {
     private volatile boolean running = true;
     private boolean tableReady;
 
+    // ---- traces (ADR 0052, amended): kept beside the log, read by whoever reads the log
+    // ------------------------------
+
+    /** The traces table, created if missing; a trace is for troubleshooting now, so it is kept a short while. */
+    static final String CREATE_TRACES = "CREATE TABLE IF NOT EXISTS %1$s (id bigserial PRIMARY KEY,"
+            + " traced_at timestamptz NOT NULL, server_id integer NOT NULL, virtual_server text NOT NULL,"
+            + " condition_id text, username text, calling_station_id text, nas text, decision text NOT NULL,"
+            + " micros bigint NOT NULL, request text, steps jsonb NOT NULL, reply text);"
+            + " CREATE INDEX IF NOT EXISTS %2$s_traced_at ON %1$s (traced_at);"
+            + " CREATE INDEX IF NOT EXISTS %2$s_user ON %1$s (username, traced_at)";
+
+    private final ArrayBlockingQueue<Tracer.Row> traces = new ArrayBlockingQueue<>(1_000);
+    private final AtomicLong tracesDropped = new AtomicLong();
+    private java.time.Duration traceRetention = java.time.Duration.ofDays(7);
+    private boolean tracesReady;
+    private long tracesSweptAt;
+
+    /** Keeps traces in {@code table} for {@code retention}; only with a database ({@code auth.log.sql.url}). */
+    void traces(String table, java.time.Duration retention) {
+        this.traceRetention = retention;
+        tracesStatements(table);
+    }
+
+    /** The traces table's statements, built once from its name, which {@link #from} accepts only as an identifier. */
+    private String tracesCreate;
+
+    private String tracesInsert;
+    private String tracesDelete;
+
+    {
+        tracesStatements("auth_trace"); // until from() names the table
+    }
+
+    private void tracesStatements(String table) {
+        tracesCreate = CREATE_TRACES.formatted(table, table.replace('.', '_'));
+        tracesInsert = "INSERT INTO " + table + " (traced_at, server_id, virtual_server, condition_id, username,"
+                + " calling_station_id, nas, decision, micros, request, steps, reply)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?)";
+        tracesDelete = "DELETE FROM " + table + " WHERE traced_at < ?";
+    }
+
+    /** Whether traces can be kept: the log writes to a database. */
+    boolean keepsTraces() {
+        return url != null;
+    }
+
+    /** Offers a finished trace; {@code false} (and counted) when the queue is full: tracing never waits. */
+    boolean trace(Tracer.Row row) {
+        if (url == null) {
+            return false;
+        }
+        if (traces.offer(row)) {
+            return true;
+        }
+        tracesDropped.incrementAndGet();
+        return false;
+    }
+
+    long tracesDropped() {
+        return tracesDropped.get();
+    }
+
+    /** The waiting traces into their table, and once an hour those older than the retention out of it. */
+    private void writeTraces() {
+        List<Tracer.Row> batch = new ArrayList<>();
+        traces.drainTo(batch, 1_000);
+        long now = System.currentTimeMillis();
+        boolean sweep = now - tracesSweptAt > 3_600_000L;
+        if (batch.isEmpty() && !(sweep && tracesReady)) {
+            return;
+        }
+        try (Connection c = DriverManager.getConnection(url, properties)) {
+            if (!tracesReady) {
+                try (Statement s = c.createStatement()) {
+                    s.execute(tracesCreate);
+                }
+                tracesReady = true;
+            }
+            if (!batch.isEmpty()) {
+                try (PreparedStatement s = c.prepareStatement(tracesInsert)) {
+                    for (Tracer.Row r : batch) {
+                        s.setTimestamp(1, Timestamp.from(r.time()));
+                        s.setInt(2, serverId);
+                        s.setString(3, r.virtualServer());
+                        s.setString(4, r.conditionId());
+                        s.setString(5, r.user());
+                        s.setString(6, r.station());
+                        s.setString(7, r.nas());
+                        s.setString(8, r.decision());
+                        s.setLong(9, r.micros());
+                        s.setString(10, r.request());
+                        s.setString(11, r.steps());
+                        s.setString(12, r.reply());
+                        s.addBatch();
+                    }
+                    s.executeBatch();
+                }
+            }
+            if (sweep) {
+                try (PreparedStatement s = c.prepareStatement(tracesDelete)) {
+                    s.setTimestamp(
+                            1,
+                            Timestamp.from(java.time.Instant.ofEpochMilli(now).minus(traceRetention)));
+                    s.executeUpdate();
+                }
+                tracesSweptAt = now;
+            }
+        } catch (SQLException e) {
+            tracesDropped.addAndGet(batch.size());
+            LOG.warn("auth log: the database failed, {} traces lost: {}", batch.size(), e.toString());
+        }
+    }
+
     AuthLog(int capacity, Path dir, String url, Properties properties, String table) {
         this(capacity, dir, url, properties, table, 0);
     }
@@ -290,8 +403,19 @@ final class AuthLog implements AutoCloseable {
         Properties properties = new Properties();
         properties.setProperty("user", config.string("auth.log.sql.user", ""));
         properties.setProperty("password", config.string("auth.log.sql.password", ""));
-        return new AuthLog(
+        AuthLog log = new AuthLog(
                 capacity, dir, url.isEmpty() ? null : url, properties, table, config.integer("server.id", 1));
+        String traceTable =
+                config.string("auth.log.sql.trace.table", "auth_trace").trim();
+        if (!traceTable.matches("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)?")) {
+            throw new ConfigException("auth.log.sql.trace.table: a table name ([schema.]name)");
+        }
+        java.time.Duration retention = config.positive("trace.retention", java.time.Duration.ofDays(7));
+        if (retention.compareTo(java.time.Duration.ofHours(1)) < 0) {
+            throw new ConfigException("trace.retention: at least 1h");
+        }
+        log.traces(traceTable, retention);
+        return log;
     }
 
     /** Offers an entry; {@code false} (and counted) if the queue is full. */
@@ -308,6 +432,9 @@ final class AuthLog implements AutoCloseable {
         while (running || !queue.isEmpty()) {
             try {
                 Entry first = queue.poll(200, TimeUnit.MILLISECONDS);
+                if (url != null) {
+                    writeTraces(); // on the same thread: one writer, never on a worker
+                }
                 if (first == null) {
                     continue;
                 }
