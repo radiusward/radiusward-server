@@ -593,6 +593,45 @@ class PostgresSinkTest extends AccountingSinkContract {
         }
     }
 
+    /** Schema version 12: each user's use per month, kept equal to their sessions as the sink writes them. */
+    @Test
+    void theUsePerMonthFollowsTheSessionsAsTheyChange() throws Exception {
+        byte[] carol = {1, 7, 'c', 'a', 'r', 'o', 'l'};
+        String summary =
+                "SELECT sessions || ' ' || seconds || ' ' || input_octets || ' ' || output_octets || ' ' || month"
+                        + " FROM accounting_usage_month WHERE user_name = 'carol'";
+        String sessions = "SELECT count(*) || ' ' || sum(session_seconds) || ' ' || sum(input_octets) || ' '"
+                + " || sum(output_octets) || ' ' || date_trunc('month', min(started_at) AT TIME ZONE 'UTC')::date"
+                + " FROM accounting_session WHERE user_name = 'carol'";
+        try (PostgresSink sink = open(Map.of("mode", "sessions"))) {
+            sink.write(
+                    batch(1, 0, 50, List.of(), List.of(session(50, 60, SessionSnapshot.State.ACTIVE, carol, "c-1"))));
+            assertThat(value(summary)).as("no start yet: in no month").isNull();
+            sink.write(batch(
+                    1, 50, 100, List.of(), List.of(session(100, 300, SessionSnapshot.State.ACTIVE, carol, "c-1"))));
+            assertThat(value(summary))
+                    .as("its Start arrived: counted in its month")
+                    .isEqualTo(value(sessions))
+                    .startsWith("1 300 3000 6000 ");
+            sink.write(batch(
+                    1, 100, 200, List.of(), List.of(session(200, 900, SessionSnapshot.State.STOPPED, carol, "c-1"))));
+            sink.write(batch(
+                    1, 200, 210, List.of(), List.of(session(150, 400, SessionSnapshot.State.ACTIVE, carol, "c-1"))));
+            assertThat(value(summary))
+                    .as("stopped: its last values; an older change, not applied, changes nothing")
+                    .isEqualTo(value(sessions))
+                    .startsWith("1 900 9000 18000 ");
+        }
+        assertThat(count("SELECT count(*) FROM accounting_usage_month")).isEqualTo(1);
+        try (Connection c = connect(schema);
+                Statement st = c.createStatement()) {
+            st.execute("DELETE FROM accounting_session WHERE user_name = 'carol'");
+        }
+        assertThat(value(summary))
+                .as("the purge of kept sessions leaves the use of their month")
+                .startsWith("1 900 9000 18000 ");
+    }
+
     private static String plan(Statement st, String query) throws Exception {
         StringBuilder out = new StringBuilder();
         try (ResultSet r = st.executeQuery("EXPLAIN " + query)) {
