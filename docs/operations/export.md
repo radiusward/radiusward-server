@@ -53,6 +53,16 @@ put the plug-in and its driver into `export.plugins.dir` (`/opt/radiusward/plugi
   '^(?:(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}|[0-9A-Fa-f]{12}):(.+)$')`, which a query must repeat exactly to use it.
   Measured over 500,000 open and 2,000,000 closed sessions: the newest 50 in 0.1 ms instead of 150 ms, one SSID's
   in 0.1 ms instead of 340 ms.
+- **Use per month** (schema version 12): `accounting_usage_month` holds each user's sessions, time online and data each
+  way per month (UTC) of the sessions that started in it, one row per month, virtual server and user. A trigger on
+  `accounting_session` keeps it: once per statement that writes a batch, with what the statement inserted or changed
+  (the new values added, the old ones taken away), so it always equals the sessions summed. The purge of old
+  sessions leaves it, so a past month's use stays after its sessions are gone. A reader that wants a month in another
+  time zone takes the UTC month from it and the few hours at each end from `accounting_session` (`started_at` is
+  indexed). Measured on 5 million sessions, 3 million of them this month from 100,000 users: a month's use per user,
+  the top 100 by data, in 110–160 ms instead of 960–1,210 ms; a batch of 5,000 sessions written in about 395 ms
+  instead of 285 ms (+40 %, still some 12,500 session updates a second). Upgrading to version 12 sums the sessions
+  kept so far once (8 s for 5 million).
 - **History** (`mode=sessions+events`): `accounting_event`, daily partitions by commit day, dropped after
   `events.retention` (default `90d`). It costs volume — at 500k sessions roughly 100 GB per day with 5-minute
   interims — so enable it only where you need every Interim.

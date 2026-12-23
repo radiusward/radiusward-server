@@ -188,13 +188,17 @@ public final class SqlMigrations {
     static List<String> statements(String sql) {
         List<String> statements = new ArrayList<>();
         StringBuilder current = new StringBuilder();
+        boolean quoted = false; // inside a $$ … $$ body (a function's): its semicolons end nothing
         for (String line : sql.lines().toList()) {
             String trimmed = line.strip();
             if (trimmed.startsWith("--") && current.isEmpty()) {
                 continue;
             }
             current.append(line).append('\n');
-            if (trimmed.endsWith(";")) {
+            for (int at = line.indexOf("$$"); at >= 0; at = line.indexOf("$$", at + 2)) {
+                quoted = !quoted;
+            }
+            if (!quoted && trimmed.endsWith(";")) {
                 String statement = current.toString().strip();
                 statements.add(statement.substring(0, statement.length() - 1));
                 current.setLength(0);

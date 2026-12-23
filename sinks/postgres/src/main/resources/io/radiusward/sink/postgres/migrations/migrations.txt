@@ -9,3 +9,4 @@ V8__session_device_online.sql
 V9__sink_settings.sql
 V10__where_sessions_connected.sql
 V11__reading_indexes.sql
+V12__usage_per_month.sql
