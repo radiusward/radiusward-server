@@ -48,6 +48,9 @@ abstract class TlsTunnel implements EapMethod {
     private byte[] msk;
     private byte[] retryData; // a message whose inner check could not be answered: only its retransmission may come
     private long startedAt; // wall clock: a session created before it was resumed (ADR 0035)
+    /** The trace of the round running (ADR 0052); {@code null} when it is not traced. */
+    private Tracer.Trace trace;
+
     private static final String INNER = "radiusward.inner";
 
     TlsTunnel(EapTlsConfig config) {
@@ -175,6 +178,11 @@ abstract class TlsTunnel implements EapMethod {
     }
 
     @Override
+    public void trace(Tracer.Trace trace) {
+        this.trace = trace;
+    }
+
+    @Override
     public Step start(int identifier, Credentials credentials) {
         startedAt = System.currentTimeMillis();
         engine = config.context().current().createSSLEngine();
@@ -184,6 +192,9 @@ abstract class TlsTunnel implements EapMethod {
         try {
             engine.beginHandshake();
         } catch (SSLException e) {
+            if (trace != null) {
+                trace.because("TLS could not begin: " + e.getMessage());
+            }
             return Step.FAILED;
         }
         return Step.next(startMessage());
@@ -282,6 +293,9 @@ abstract class TlsTunnel implements EapMethod {
             if (!wasFinished && finished) {
                 boolean tls13 = engine.getSession().getProtocol().equals(EapTlsFormat.TLS13);
                 boolean resumed = resumed();
+                if (trace != null) {
+                    traceHandshake(trace, resumed);
+                }
                 if (resumed) {
                     config.context().resumed();
                     if (succeedsOnResumption()) {
@@ -300,6 +314,14 @@ abstract class TlsTunnel implements EapMethod {
             }
         } catch (SSLException e) {
             LOG.debug("EAP TLS failed: {}", e.getMessage());
+            if (trace != null) { // the JDK's words: the alert, or why the client's certificate was refused
+                trace.because("TLS handshake failed: " + e.getMessage()
+                        + (e.getCause() != null
+                                        && e.getCause().getMessage() != null
+                                        && !e.getMessage().contains(e.getCause().getMessage())
+                                ? " (" + e.getCause().getMessage() + ")"
+                                : ""));
+            }
             return Step.FAILED;
         }
         if (finished && application.size() > 0) { // also data sent together with the client's Finished (TLS 1.3)
@@ -525,5 +547,51 @@ abstract class TlsTunnel implements EapMethod {
             }
             return app.clear();
         }
+    }
+
+    /**
+     * The handshake as a trace tells it: the version and cipher, a new or a resumed session, the certificate this
+     * server sent and, when the method asks for one, the client's and how its revocation was checked.
+     */
+    private void traceHandshake(Tracer.Trace t, boolean resumed) {
+        javax.net.ssl.SSLSession s = engine.getSession();
+        t.note("TLS " + s.getProtocol() + ", " + s.getCipherSuite()
+                + (resumed ? ", a session resumed from an earlier login" : ", a new session"));
+        if (resumed) {
+            return; // no certificates were sent this time
+        }
+        java.security.cert.Certificate[] sent = s.getLocalCertificates();
+        if (sent != null && sent.length > 0 && sent[0] instanceof java.security.cert.X509Certificate x) {
+            t.note("TLS server certificate sent: " + describe(x)
+                    + (sent.length > 1
+                            ? ", with " + (sent.length - 1) + (sent.length == 2 ? " issuer" : " issuers")
+                                    + " in its chain"
+                            : ""));
+        }
+        if (clientCertificate()) {
+            try {
+                java.security.cert.Certificate[] peer = s.getPeerCertificates();
+                if (peer.length > 0 && peer[0] instanceof java.security.cert.X509Certificate x) {
+                    t.note("TLS client certificate: " + describe(x) + "; revocation "
+                            + switch (config.context().revocation()) {
+                                case NONE -> "not checked";
+                                case CRL -> "checked by CRL";
+                                case OCSP -> "checked by OCSP";
+                            });
+                }
+            } catch (javax.net.ssl.SSLPeerUnverifiedException e) {
+                t.note("TLS client certificate: none sent");
+            }
+        }
+    }
+
+    /** A certificate in words: its subject, issuer and last day, with the days left (a trace never shows keys). */
+    static String describe(java.security.cert.X509Certificate x) {
+        java.time.Instant until = x.getNotAfter().toInstant();
+        long days = java.time.Duration.between(java.time.Instant.now(), until).toDays();
+        return x.getSubjectX500Principal().getName() + ", issued by "
+                + x.getIssuerX500Principal().getName()
+                + ", valid until " + until.atZone(java.time.ZoneOffset.UTC).toLocalDate()
+                + (days < 0 ? " (expired)" : " (" + days + (days == 1 ? " day" : " days") + " left)");
     }
 }

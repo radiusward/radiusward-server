@@ -158,7 +158,12 @@ final class StoreAccessHandler implements AccessHandler, AutoCloseable {
                 return ACCEPT; // the inner user's home server decided and authorized it (ADR 0044)
             }
             if (a.code() == REJECT) {
-                because(context, "EAP method failed", ""); // its own cause first, when it gave one
+                Tracer.Trace trace = context.trace();
+                if (trace != null && trace.reason) {
+                    context.reason("EAP method failed"); // the trace already says why (the TLS handshake's reason)
+                } else {
+                    because(context, "EAP method failed", ""); // its own cause first, when it gave one
+                }
             }
             if (a.code() != ACCEPT) {
                 return a.code(); // CHALLENGE (another round trip), REJECT or DROP

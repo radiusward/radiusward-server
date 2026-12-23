@@ -154,6 +154,12 @@ interface EapMethod {
      */
     Step process(int identifier, byte[] data, Credentials credentials);
 
+    /**
+     * The trace of the round about to run (ADR 0052), or {@code null} after it: a method that has steps worth telling
+     * (the TLS handshake) notes them there. Nothing is kept or allocated for a round that is not traced.
+     */
+    default void trace(Tracer.Trace trace) {}
+
     /** For a tunneled method, the inner identity once the peer authenticated with it; {@code null} otherwise. */
     default String innerIdentity() {
         return null;

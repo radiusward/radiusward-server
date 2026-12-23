@@ -104,12 +104,15 @@ final class EapAuthenticator {
         int at = request.findAttribute(STATE);
         if (at < 0) {
             if (eap.type() != EapPacket.TYPE_IDENTITY) {
+                traceBecause(
+                        context, "EAP response without State that is not an Identity: no conversation to continue");
                 return AccessHandler.REJECT;
             }
             String identity = new String(eap.data(), StandardCharsets.UTF_8)
                     .replace("\0", "")
                     .trim();
             if (identity.isEmpty()) {
+                traceBecause(context, "EAP Identity response is empty");
                 return AccessHandler.REJECT;
             }
             round.conversation = new EapConversations.Conversation(context.nas().name(), identity);
@@ -122,7 +125,14 @@ final class EapAuthenticator {
         round.state = state;
         round.conversation = conversations.take(state, context.nas().name(), clockMillis.getAsLong());
         sweepAbandoned(context); // every round sweeps too: a quiet network still logs the ones given up
-        return round.conversation == null ? AccessHandler.REJECT : AccessHandler.ACCEPT;
+        if (round.conversation == null) {
+            traceBecause(
+                    context,
+                    "EAP State unknown, already used or expired: the conversation is gone"
+                            + " (timed out, or continued on another RADIUS server)");
+            return AccessHandler.REJECT;
+        }
+        return AccessHandler.ACCEPT;
     }
 
     /**
@@ -136,7 +146,18 @@ final class EapAuthenticator {
         AuthRequest.EapRound round = auth.eap;
         EapPacket eap = round.packet;
         EapConversations.Conversation c = round.conversation;
+        Tracer.Trace trace = context.trace();
+        if (trace != null) { // the rounds of one conversation share an id, numbered from 1
+            if (c.traceId == null) {
+                c.traceId = Tracer.conversationId(clockMillis.getAsLong());
+            }
+            trace.conversation = c.traceId;
+            trace.round = c.rounds + 1;
+        }
         if (authType.equalsIgnoreCase("Accept")) {
+            if (trace != null) {
+                trace.note("EAP not run: the user's Auth-Type is Accept");
+            }
             return AccessHandler.ACCEPT; // no credential to check: EAP-Success right away
         }
         AuthStores stores = this.stores.get();
@@ -144,22 +165,24 @@ final class EapAuthenticator {
                 passwords, stores.chap().getOrDefault(found.store(), false), new EapMethod.InnerAuth() {
                     @Override
                     public EapMethod.Inner msChapV2(String user, EapMethod.MsChapV2 exchange) {
-                        return inner.msChapV2(auth, user, exchange);
+                        return traceInner(context, "MS-CHAPv2", user, inner.msChapV2(auth, user, exchange));
                     }
 
                     @Override
                     public EapMethod.Inner password(String user, byte[] password) {
-                        return inner.password(auth, user, password);
+                        return traceInner(context, "password (PAP)", user, inner.password(auth, user, password));
                     }
 
                     @Override
                     public EapMethod.Inner chap(String user, int identifier, byte[] challenge, byte[] response) {
-                        return inner.chap(auth, user, identifier, challenge, response);
+                        return traceInner(
+                                context, "CHAP", user, inner.chap(auth, user, identifier, challenge, response));
                     }
 
                     @Override
                     public EapMethod.Inner msChapV1(String user, byte[] challenge, byte[] ntResponse) {
-                        return inner.msChap(auth, user, challenge, ntResponse, false);
+                        return traceInner(
+                                context, "MS-CHAP", user, inner.msChap(auth, user, challenge, ntResponse, false));
                     }
 
                     @Override
@@ -175,13 +198,23 @@ final class EapAuthenticator {
                     }
                 });
         EapMethod.Step step;
+        String innerBefore = c.method == null ? null : c.method.innerIdentity();
         if (c.method == null) {
             c.method = stores.eap().create(EapConfig.type(stores.eap().methods().get(0)), c.identity);
             if (c.method == null) {
                 return AccessHandler.REJECT; // not reached: configuration refuses TLS methods without a certificate
             }
+            if (trace != null) {
+                trace.note("EAP identity " + c.identity + ": a new conversation, "
+                        + StoreAccessHandler.eapName(c.method.type()) + " offered first");
+                c.method.trace(trace);
+            }
             step = c.method.start(eap.identifier() + 1, credentials);
         } else if (eap.identifier() != c.identifier) {
+            if (trace != null) {
+                trace.note("EAP response to an earlier request (identifier " + eap.identifier() + ", expected "
+                        + c.identifier + "): not answered");
+            }
             return AccessHandler.DROP; // a response to an earlier request
         } else if (eap.type() == EapPacket.TYPE_NAK) {
             EapMethod offered = null;
@@ -194,14 +227,43 @@ final class EapAuthenticator {
                 }
             }
             if (offered == null || c.rounds > 1) {
+                if (trace != null) {
+                    trace.because(
+                            offered == null
+                                    ? "EAP Nak: the device wants " + nakText(eap.data())
+                                            + ", none of which this server offers"
+                                    : "EAP Nak after " + StoreAccessHandler.eapName(c.method.type()) + " had begun");
+                }
                 return AccessHandler.REJECT; // nothing both sides support, or a Nak after the method began
+            }
+            if (trace != null) {
+                trace.note("EAP Nak: the device does not do " + StoreAccessHandler.eapName(c.method.type())
+                        + " and asks for " + nakText(eap.data()) + "; " + StoreAccessHandler.eapName(offered.type())
+                        + " started");
+                offered.trace(trace);
             }
             c.method = offered;
             step = c.method.start(eap.identifier() + 1, credentials);
         } else if (eap.type() != c.method.type()) {
+            if (trace != null) {
+                trace.because("EAP response of " + StoreAccessHandler.eapName(eap.type()) + " in a conversation of "
+                        + StoreAccessHandler.eapName(c.method.type()));
+            }
             return AccessHandler.REJECT;
         } else {
-            step = c.method.process(eap.identifier(), eap.data(), credentials);
+            c.method.trace(trace);
+            try {
+                step = c.method.process(eap.identifier(), eap.data(), credentials);
+            } finally {
+                c.method.trace(null);
+            }
+        }
+        c.method.trace(null);
+        if (trace != null) {
+            String innerNow = c.method.innerIdentity();
+            if (innerBefore == null && innerNow != null) {
+                trace.note("tunnel up: inner identity " + innerNow);
+            }
         }
         if (step.unavailable()) {
             metrics.eapOutcome(c.method.type(), AuthMetrics.STORE_UNAVAILABLE);
@@ -213,11 +275,23 @@ final class EapAuthenticator {
         }
         if (++c.rounds > stores.eap().maxRounds()) {
             metrics.eapOutcome(c.method.type(), AuthMetrics.TOO_MANY_ROUNDS);
+            if (trace != null) {
+                trace.because("EAP: " + StoreAccessHandler.eapName(c.method.type()) + " took more than "
+                        + stores.eap().maxRounds() + " rounds (auth.eap.max.rounds)");
+            }
             return AccessHandler.REJECT;
         }
         if (step.done()) {
             round.msk = step.msk();
             metrics.eapOutcome(c.method.type(), step.success() ? AuthMetrics.SUCCEEDED : AuthMetrics.FAILED);
+            if (trace != null) {
+                String name = StoreAccessHandler.eapName(c.method.type());
+                if (step.success()) {
+                    trace.note("EAP: " + name + " succeeded in " + c.rounds + (c.rounds == 1 ? " round" : " rounds"));
+                } else if (!trace.reason) {
+                    trace.because("EAP: " + name + " failed in round " + c.rounds);
+                }
+            }
             return step.success() ? AccessHandler.ACCEPT : AccessHandler.REJECT;
         }
         long now = clockMillis.getAsLong();
@@ -231,6 +305,11 @@ final class EapAuthenticator {
         }
         EapPacket.request(c.identifier, c.method.type(), step.request()).writeTo(context.reply());
         context.reply().attribute(STATE, state);
+        if (trace != null) {
+            int bytes = step.request().length;
+            trace.note("EAP round " + c.rounds + " of " + StoreAccessHandler.eapName(c.method.type()) + ": " + bytes
+                    + (bytes == 1 ? " byte" : " bytes") + " to the device, waiting for its answer");
+        }
         return AccessHandler.CHALLENGE;
     }
 
@@ -322,6 +401,9 @@ final class EapAuthenticator {
             if (c.method != null) {
                 metrics.eapOutcome(c.method.type(), AuthMetrics.ABANDONED);
             }
+            if (log != null && c.traceId != null && log.keepsTraces()) { // its traced rounds get their ending
+                log.trace(abandonedTrace(c, now));
+            }
             if (log != null) {
                 log.record(new AuthLog.Entry(
                         java.time.Instant.ofEpochMilli(c.lastRound),
@@ -339,6 +421,27 @@ final class EapAuthenticator {
         });
     }
 
+    /** The ending of a traced conversation its device gave up: one more row with the rounds it closes. */
+    static Tracer.Row abandonedTrace(EapConversations.Conversation c, long now) {
+        return new Tracer.Row(
+                java.time.Instant.ofEpochMilli(now),
+                c.virtualServer,
+                null,
+                c.identity,
+                c.station,
+                c.nas,
+                "abandoned",
+                0,
+                null,
+                Tracer.stepsJson(List.<String[]>of(new String[] {
+                    "eap",
+                    "EAP " + abandoned(c) + "; the device's last answer was " + (now - c.lastRound) / 1000 + " s before"
+                })),
+                null,
+                c.traceId,
+                c.rounds + 1);
+    }
+
     /** Where the device stopped answering, in words. */
     static String abandoned(EapConversations.Conversation c) {
         if (c.method == null) {
@@ -352,5 +455,37 @@ final class EapAuthenticator {
             case 13, 21, 25, 55 -> "abandoned in the TLS handshake (did the device trust the server certificate?)";
             default -> "abandoned during " + StoreAccessHandler.eapName(c.method.type());
         };
+    }
+
+    /** A step that explains a reject, when the request is traced; nothing allocated otherwise. */
+    private static void traceBecause(AccessContext context, String step) {
+        Tracer.Trace trace = context.trace();
+        if (trace != null) {
+            trace.because(step);
+        }
+    }
+
+    /** The inner method's result, noted when the request is traced, then returned as it was. */
+    private static EapMethod.Inner traceInner(AccessContext context, String method, String user, EapMethod.Inner r) {
+        Tracer.Trace trace = context.trace();
+        if (trace != null && r != null) {
+            trace.note("inner " + method + " for " + user + ": "
+                    + switch (r.code()) {
+                        case AccessHandler.ACCEPT -> "right";
+                        case AccessHandler.REJECT -> "wrong";
+                        case AccessHandler.DROP -> "not checked now (a store or its verifier unavailable)";
+                        default -> "answered " + r.code();
+                    });
+        }
+        return r;
+    }
+
+    /** The methods a Nak asks for, by name. */
+    private static String nakText(byte[] types) {
+        StringBuilder out = new StringBuilder();
+        for (byte t : types) {
+            out.append(out.isEmpty() ? "" : ", ").append(StoreAccessHandler.eapName(t & 0xFF));
+        }
+        return out.isEmpty() ? "nothing" : out.toString();
     }
 }
