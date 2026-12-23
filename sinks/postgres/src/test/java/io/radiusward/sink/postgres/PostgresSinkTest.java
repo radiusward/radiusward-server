@@ -556,6 +556,53 @@ class PostgresSinkTest extends AccountingSinkContract {
                         "accounting_session_online,accounting_session_online_ssid,accounting_session_online_started");
     }
 
+    /** Schema version 11: the indexes readers of a large history use, and the queries that reach them. */
+    @Test
+    void readersOfALargeHistoryHaveTheirIndexes() throws Exception {
+        try (PostgresSink sink = open(Map.of("mode", "sessions+events"))) {
+            sink.write(
+                    batch(1, 0, 100, List.of(), List.of(session(100, 600, SessionSnapshot.State.ACTIVE, null, "s-1"))));
+        }
+        assertThat(value("SELECT string_agg(indexname, ',' ORDER BY indexname) FROM pg_indexes WHERE schemaname ="
+                        + " current_schema() AND indexname IN ('accounting_event_position', 'accounting_session_stopped',"
+                        + " 'accounting_session_started', 'accounting_session_mac')"))
+                .isEqualTo("accounting_event_position,accounting_session_mac,accounting_session_started,"
+                        + "accounting_session_stopped");
+        try (Connection c = connect(schema);
+                Statement st = c.createStatement()) {
+            st.execute("SET enable_seqscan = off"); // a few rows: show that the index can serve the query
+            assertThat(plan(
+                            st,
+                            "SELECT session_key FROM accounting_session WHERE stopped_at >= now() - interval '1 day'"
+                                    + " ORDER BY stopped_at DESC, session_key LIMIT 100"))
+                    .contains("accounting_session_stopped");
+            assertThat(plan(
+                            st,
+                            "SELECT session_key FROM accounting_session WHERE lower(regexp_replace(calling_station_id,"
+                                    + " '[^0-9A-Fa-f]', '', 'g')) = '8463b0e4b2ba'"))
+                    .contains("accounting_session_mac");
+            assertThat(plan(
+                            st,
+                            "SELECT count(*) FROM accounting_session WHERE started_at >= now() - interval '30 days'"))
+                    .contains("accounting_session_started");
+            assertThat(plan(st, "SELECT log_position FROM accounting_event ORDER BY log_position DESC LIMIT 50"))
+                    .as("each day partition's copy of the index, read backwards and merged: no sort")
+                    .contains("Index Only Scan Backward using accounting_event_")
+                    .contains("_log_position_idx")
+                    .doesNotContain("Sort  (");
+        }
+    }
+
+    private static String plan(Statement st, String query) throws Exception {
+        StringBuilder out = new StringBuilder();
+        try (ResultSet r = st.executeQuery("EXPLAIN " + query)) {
+            while (r.next()) {
+                out.append(r.getString(1)).append('\n');
+            }
+        }
+        return out.toString();
+    }
+
     private static SessionSnapshot withDevice(SessionSnapshot s, int nasId, String device) {
         return new SessionSnapshot(
                 s.sessionKey(),

@@ -56,6 +56,31 @@ put the plug-in and its driver into `export.plugins.dir` (`/opt/radiusward/plugi
 - **History** (`mode=sessions+events`): `accounting_event`, daily partitions by commit day, dropped after
   `events.retention` (default `90d`). It costs volume — at 500k sessions roughly 100 GB per day with 5-minute
   interims — so enable it only where you need every Interim.
+- **Reading a large history** (schema version 11): indexes for readers that list the newest rows of a large table,
+  so a page costs the rows it shows, not the whole range: events by `log_position` (newest first), ended sessions by
+  `stopped_at DESC, session_key` (partial: only closed sessions), sessions by `started_at`, and sessions by the device's
+  MAC as `lower(regexp_replace(calling_station_id, '[^0-9A-Fa-f]', '', 'g'))`, which a query must repeat exactly to
+  use it. A user's or a device's events are found through their sessions, `session_key IN (SELECT session_key FROM
+  accounting_session WHERE user_name = $1)`, since `session_key` is indexed on events: the events table keeps one
+  more index only, the cheap one. Matching part of a name (`ILIKE '%…%'`) can use no index and reads every event of the
+  time range.
+  Measured on 10 million events over 30 days and 2 million sessions (one small PostgreSQL 17, 128 MB of shared
+  buffers):
+
+  | Reading | Without | With |
+  |---|---|---|
+  | the newest 50 events of 7 days | 196 ms | 9 ms |
+  | one user's events of 7 days | 393 ms (`ILIKE`) | 1–5 ms (through their sessions) |
+  | one MAC's events of 7 days | a scan of the range | 1–8 ms (through their sessions) |
+  | the newest 100 sessions ended today, and their count | 61 ms | under 1 ms |
+  | the sessions started in a month, summed per user | 254 ms | 100 ms |
+
+  The times without the indexes grow with the table (ten times the events, about ten times as long); with them they
+  stay where they are. What they cost the sink: an event insert about 11 % more (`log_position` only grows, so each
+  insert lands at the index's end), an Interim's session update nothing measurable (no indexed column changes, so
+  PostgreSQL updates the row in place), a Stop about 17 % more. An index on events by user name was left out: it made
+  event inserts 70 % slower. Upgrading to version 11 builds the indexes on the existing rows, each partition locked
+  against writes while its index is built (about 2 s per 10 million events); the exporter catches up afterwards.
 - **Attributes:** typed columns for the common ones; the rest as JSON (`attributes=json`), raw bytes (`raw`) or
   not at all (`none`). Query JSON with `attributes->'Cisco.AVPair'->>0` (every attribute is an array).
 - **Examples:** [deploy/compose/sql/examples.sql](../../deploy/compose/sql/examples.sql).
