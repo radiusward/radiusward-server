@@ -236,6 +236,29 @@ class CopyTextTest {
     }
 
     @Test
+    void ipv6PrefixesAreWrittenAsInetReadsThemAndBadOnesAsNull() {
+        byte[] p = {9, 0, 48, 0x20, 0x01, 0x0d, (byte) 0xb8, 0x00, 0x0a};
+        assertThat(one(t -> t.ipv6Prefix(p, 1, 8)))
+                .as("RFC 3162: reserved, length, the prefix's six bytes")
+                .isEqualTo("2001:db8:a:0:0:0:0:0/48");
+        byte[] full = new byte[18];
+        full[1] = (byte) 128;
+        full[2] = (byte) 0xfe;
+        full[3] = (byte) 0x80;
+        full[17] = 1;
+        assertThat(one(t -> t.ipv6Prefix(full, 0, 18))).isEqualTo("fe80:0:0:0:0:0:0:1/128");
+        assertThat(one(t -> t.ipv6Prefix(new byte[] {0, 0}, 0, 2))).as("a /0").isEqualTo("0:0:0:0:0:0:0:0/0");
+        assertThat(one(t -> t.ipv6Prefix(p, -1, 0))).as("absent").isEqualTo("\\N");
+        assertThat(one(t -> t.ipv6Prefix(new byte[] {0, 64, 0x20, 0x01}, 0, 4)))
+                .as("a /64 with two bytes: not well formed, NULL rather than a failed batch")
+                .isEqualTo("\\N");
+        assertThat(one(t -> t.ipv6Prefix(new byte[] {0, (byte) 129}, 0, 2))).isEqualTo("\\N");
+        assertThat(one(t -> t.ipv6Prefix(new byte[19], 0, 19)))
+                .as("more than 16 bytes")
+                .isEqualTo("\\N");
+    }
+
+    @Test
     void aHugeBatchDoesNotKeepItsBuffer() {
         CopyText t = new CopyText().reset();
         String big = "x".repeat(1 << 20);

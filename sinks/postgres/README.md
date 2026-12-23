@@ -19,11 +19,11 @@ below. In the embedded server, `setting("export.sinks", "pg")` runs it beside th
 |---|---|
 | `PostgresSinkProvider` | the `SinkProvider` for `type = postgres`, registered in `META-INF/services` |
 | `PostgresSink` | one transaction per batch: `COPY` into staging tables, then `INSERT … ON CONFLICT`, with an epoch-fenced checkpoint ([ADR 0018](../../docs/adr/0018-storage-model.md)) |
-| `accounting_session` | one row per session, open and closed; update only if newer (`projection_version`) |
+| `accounting_session` | one row per session, open and closed; update only if newer (`projection_version`); where the device connected (`called_station_id`, `nas_port_id`, `nas_port_type`, the IPv6 prefixes) from schema version 10 |
 | `accounting_event` | the history with `mode = sessions+events`: insert if absent, daily partitions by commit day, dropped after `events.retention` |
 | `tacacs_accounting` | TACACS+ accounting records ([ADR 0070](../../docs/adr/0070-tacacs-plus.md)), every mode: insert if absent by the record key, with `task_id`, `service`, `cmd` and every argument (`text[]`); deleted after `tacacs.retention` |
 | `sink_settings` | what each sink keeps and for how long, written when it opens: `mode`, `events_retention_seconds`, `sessions_retention_seconds`, `tacacs_retention_seconds` (`0`: kept for good), for readers of the database (the console says "records kept 90 days" from it); not written where the sink does not manage the schema and the table is missing |
-| `radacct` view | the radcheck/radreply schema's `radacct` column names over `accounting_session`, read-only (`radacct.view = true`) |
+| `radacct` view | the radcheck/radreply schema's `radacct` column names over `accounting_session`, read-only (`radacct.view = true`), with `calledstationid` and `nasportid` |
 | `sink_checkpoint`, `quarantine`, `schema_version` | position and epoch per sink; rows that failed on their own; applied migrations with checksums |
 
 One batch, one transaction:

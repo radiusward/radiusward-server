@@ -511,6 +511,51 @@ class PostgresSinkTest extends AccountingSinkContract {
                 .contains("acct_multi_session_id");
     }
 
+    @Test
+    void whereTheDeviceConnectedIsKeptOnTheSessionAndTheRadacctView() throws Exception {
+        java.io.ByteArrayOutputStream a = new java.io.ByteArrayOutputStream();
+        a.writeBytes(new byte[] {1, 7, 'c', 'a', 'r', 'o', 'l'});
+        byte[] called = "A4-83-E7-00-11-22:staff".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        a.write(30); // Called-Station-Id
+        a.write(called.length + 2);
+        a.writeBytes(called);
+        a.writeBytes(new byte[] {87, 7, 'w', 'l', 'a', 'n', '1'}); // NAS-Port-Id
+        a.writeBytes(new byte[] {61, 6, 0, 0, 0, 19}); // NAS-Port-Type Wireless-802.11
+        a.writeBytes(new byte[] {123, 11, 0, 56, 0x20, 0x01, 0x0d, (byte) 0xb8, 0x00, 0x0a, 0x0b}); // Delegated /56
+        a.writeBytes(new byte[] {97, 12, 0, 64, 0x20, 0x01, 0x0d, (byte) 0xb8, 0, 1, 0, 2}); // Framed /64
+        byte[] raw = a.toByteArray();
+        try (PostgresSink sink = open(Map.of("radacct.view", "true"))) {
+            sink.write(
+                    batch(1, 0, 100, List.of(), List.of(session(100, 600, SessionSnapshot.State.ACTIVE, raw, "s-9"))));
+            // a closure carries no attributes: what the session's events said stays
+            sink.write(batch(
+                    1,
+                    100,
+                    200,
+                    List.of(),
+                    List.of(withDevice(session(200, 900, SessionSnapshot.State.STOPPED, null, null), 7, null))));
+        }
+        assertThat(value("SELECT called_station_id || ' ' || nas_port_id || ' ' || nas_port_type || ' '"
+                        + " || host(framed_ipv6_prefix) || '/' || masklen(framed_ipv6_prefix) || ' '"
+                        + " || delegated_ipv6_prefix::text FROM accounting_session"))
+                .isEqualTo("A4-83-E7-00-11-22:staff wlan1 19 2001:db8:1:2::/64 2001:db8:a:b00::/56");
+        assertThat(count("SELECT count(*) FROM accounting_session WHERE delegated_ipv6_prefix <<= '2001:db8::/32'"))
+                .as("searchable as addresses")
+                .isEqualTo(1);
+        assertThat(value("SELECT calledstationid || ' ' || nasportid FROM radacct"))
+                .isEqualTo("A4-83-E7-00-11-22:staff wlan1");
+        assertThat(
+                        count(
+                                "SELECT count(*) FROM accounting_session WHERE stopped_at IS NULL AND substring(called_station_id"
+                                        + " from '^(?:(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}|[0-9A-Fa-f]{12}):(.+)$') = 'staff'"))
+                .as("the SSID as readers take it")
+                .isZero(); // closed by then
+        assertThat(value("SELECT string_agg(indexname, ',' ORDER BY indexname) FROM pg_indexes WHERE schemaname ="
+                        + " current_schema() AND indexname LIKE 'accounting_session_online%'"))
+                .isEqualTo(
+                        "accounting_session_online,accounting_session_online_ssid,accounting_session_online_started");
+    }
+
     private static SessionSnapshot withDevice(SessionSnapshot s, int nasId, String device) {
         return new SessionSnapshot(
                 s.sessionKey(),

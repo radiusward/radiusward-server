@@ -178,6 +178,18 @@ public final class Attributes {
                 AccountingFields.MULTI_SESSION_ID,
                 fields.multiSessionIdOffset(),
                 fields.multiSessionIdLength());
+        f.set(Fields.NAS_PORT_ID, AccountingFields.NAS_PORT_ID, fields.nasPortIdOffset(), fields.nasPortIdLength());
+        f.set(
+                Fields.FRAMED_IPV6_PREFIX,
+                AccountingFields.FRAMED_IPV6_PREFIX,
+                fields.framedIpv6PrefixOffset(),
+                fields.framedIpv6PrefixLength());
+        f.set(
+                Fields.DELEGATED_IPV6_PREFIX,
+                AccountingFields.DELEGATED_IPV6_PREFIX,
+                fields.delegatedIpv6PrefixOffset(),
+                fields.delegatedIpv6PrefixLength());
+        f.nasPortType = fields.has(AccountingFields.NAS_PORT_TYPE) ? fields.nasPortType() : -1;
         f.framedIp = fields.has(AccountingFields.FRAMED_IP_ADDRESS) ? fields.framedIpAddress() : -1;
         f.nasIp = fields.has(AccountingFields.NAS_IP_ADDRESS) ? fields.nasIpAddress() : -1;
         f.hasTerminateCause = fields.has(AccountingFields.TERMINATE_CAUSE);
@@ -194,9 +206,16 @@ public final class Attributes {
         public static final int CALLING_STATION_ID = 2;
         public static final int CALLED_STATION_ID = 3;
         public static final int MULTI_SESSION_ID = 4;
+        /** NAS-Port-Id: the switch port or line. */
+        public static final int NAS_PORT_ID = 5;
+        /** Framed-IPv6-Prefix, its raw value (RFC 3162: reserved, prefix length, prefix bytes). */
+        public static final int FRAMED_IPV6_PREFIX = 6;
+        /** Delegated-IPv6-Prefix, its raw value, as {@link #FRAMED_IPV6_PREFIX}. */
+        public static final int DELEGATED_IPV6_PREFIX = 7;
 
-        private final int[] offset = new int[5];
-        private final int[] length = new int[5];
+        private final int[] offset = new int[8];
+        private final int[] length = new int[8];
+        private long nasPortType = -1;
         private long framedIp = -1;
         private long nasIp = -1;
         private boolean hasTerminateCause;
@@ -211,6 +230,7 @@ public final class Attributes {
             java.util.Arrays.fill(length, 0);
             framedIp = -1;
             nasIp = -1;
+            nasPortType = -1;
             hasTerminateCause = false;
             terminateCause = 0;
         }
@@ -229,6 +249,11 @@ public final class Attributes {
         /** Its length in bytes; 0 when absent. */
         public int length(int text) {
             return length[text];
+        }
+
+        /** NAS-Port-Type as its number (Wireless-802.11 19, Ethernet 15, Virtual 5, …); -1 when absent. */
+        public long nasPortType() {
+            return nasPortType;
         }
 
         /** Framed-IP-Address as an unsigned 32-bit number; -1 when absent. */

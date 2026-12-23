@@ -247,6 +247,43 @@ final class CopyText extends ByteText {
         digits(address & 0xFF);
     }
 
+    /**
+     * An IPv6 prefix attribute's raw value (RFC 3162: a reserved byte, the prefix length, then the prefix's bytes, at
+     * most 16) as {@code inet} reads it, {@code 2001:db8:0:0:0:0:0:0/48}; NULL when absent or not well formed, so a
+     * device's mistake never fails the batch. Written from the bytes, nothing allocated.
+     */
+    void ipv6Prefix(byte[] source, int offset, int count) {
+        next();
+        int bytes = count - 2;
+        int bits = count >= 2 ? source[offset + 1] & 0xFF : -1;
+        if (offset < 0 || count < 2 || bytes > 16 || bits > 128 || bytes * 8 < bits) {
+            nul();
+            return;
+        }
+        for (int group = 0; group < 8; group++) {
+            if (group > 0) {
+                put((byte) ':');
+            }
+            int hi = 2 * group < bytes ? source[offset + 2 + 2 * group] & 0xFF : 0;
+            int lo = 2 * group + 1 < bytes ? source[offset + 3 + 2 * group] & 0xFF : 0;
+            hex((hi << 8) | lo);
+        }
+        put((byte) '/');
+        digits(bits);
+    }
+
+    /** A 16-bit group in lowercase hex without leading zeros, as IPv6 text writes it. */
+    private void hex(int value) {
+        boolean started = false;
+        for (int shift = 12; shift >= 0; shift -= 4) {
+            int d = (value >> shift) & 0xF;
+            if (d != 0 || started || shift == 0) {
+                put((byte) (d < 10 ? '0' + d : 'a' + d - 10));
+                started = true;
+            }
+        }
+    }
+
     /** A UUID in its canonical form, as {@link UUID#toString()} writes it. */
     void uuid(UUID value) {
         next();

@@ -496,6 +496,7 @@ public final class PostgresSink implements AccountingSink {
             t.text(e.nasDevice());
             text(t, raw, c, Attributes.Fields.MULTI_SESSION_ID);
             t.text(e.virtualServer()); // V6, ADR 0074
+            where(t, raw, c); // V10
             t.endRow();
         }
         return t;
@@ -529,9 +530,30 @@ public final class PostgresSink implements AccountingSink {
             t.text(s.nasDevice());
             text(t, raw, c, Attributes.Fields.MULTI_SESSION_ID);
             t.text(s.virtualServer()); // V6, ADR 0074: null when this change does not know it
+            where(t, raw, c); // V10: null when this change does not carry them
             t.endRow();
         }
         return t;
+    }
+
+    /**
+     * Where the device connected (schema version 10): Called-Station-Id, NAS-Port-Id, NAS-Port-Type and the IPv6
+     * prefixes, in the columns' order.
+     */
+    private static void where(CopyText t, byte[] raw, Attributes.Fields c) {
+        text(t, raw, c, Attributes.Fields.CALLED_STATION_ID);
+        text(t, raw, c, Attributes.Fields.NAS_PORT_ID);
+        if (c.nasPortType() < 0) {
+            t.number((Long) null);
+        } else {
+            t.number(c.nasPortType());
+        }
+        t.ipv6Prefix(
+                raw, c.offset(Attributes.Fields.FRAMED_IPV6_PREFIX), c.length(Attributes.Fields.FRAMED_IPV6_PREFIX));
+        t.ipv6Prefix(
+                raw,
+                c.offset(Attributes.Fields.DELEGATED_IPV6_PREFIX),
+                c.length(Attributes.Fields.DELEGATED_IPV6_PREFIX));
     }
 
     /** A common text attribute straight from the raw bytes (the {@code Fields} view is valid for this row only). */
@@ -595,7 +617,12 @@ public final class PostgresSink implements AccountingSink {
                 projection_version = EXCLUDED.projection_version,
                 nas_device = COALESCE(EXCLUDED.nas_device, accounting_session.nas_device),
                 acct_multi_session_id = COALESCE(EXCLUDED.acct_multi_session_id, accounting_session.acct_multi_session_id),
-                virtual_server = COALESCE(EXCLUDED.virtual_server, accounting_session.virtual_server)
+                virtual_server = COALESCE(EXCLUDED.virtual_server, accounting_session.virtual_server),
+                called_station_id = COALESCE(EXCLUDED.called_station_id, accounting_session.called_station_id),
+                nas_port_id = COALESCE(EXCLUDED.nas_port_id, accounting_session.nas_port_id),
+                nas_port_type = COALESCE(EXCLUDED.nas_port_type, accounting_session.nas_port_type),
+                framed_ipv6_prefix = COALESCE(EXCLUDED.framed_ipv6_prefix, accounting_session.framed_ipv6_prefix),
+                delegated_ipv6_prefix = COALESCE(EXCLUDED.delegated_ipv6_prefix, accounting_session.delegated_ipv6_prefix)
             WHERE accounting_session.projection_version < EXCLUDED.projection_version""";
 
     /** FreeRADIUS {@code radacct} column names over {@code accounting_session} (read-only). */
@@ -615,6 +642,8 @@ public final class PostgresSink implements AccountingSink {
                 framed_ip AS framedipaddress,
                 CASE close_cause WHEN 2 THEN 'NAS-Reboot' WHEN 3 THEN 'Session-Timeout'
                     ELSE terminate_cause::text END AS acctterminatecause,
-                nas_device AS nasidentifier
+                nas_device AS nasidentifier,
+                called_station_id AS calledstationid,
+                nas_port_id AS nasportid
             FROM accounting_session""";
 }
