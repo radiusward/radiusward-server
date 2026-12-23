@@ -34,6 +34,9 @@ final class EapConversations {
         int identifier;
         int rounds;
         long expires;
+        /** The id its traced rounds share (ADR 0052), given at its first traced round; {@code null}: none traced. */
+        String traceId;
+
         /** The reply attributes of the home server that accepted the inner user (ADR 0044), for our Accept. */
         byte[] proxiedReply;
 

@@ -224,6 +224,12 @@ class TracerTest {
         assertThat(Tracer.Trace.stage("reply: Reply-Message = x")).isEqualTo("reply");
         assertThat(Tracer.Trace.stage("user not in any store: alice")).isEqualTo("store");
         assertThat(Tracer.Trace.stage("address from pool vpn")).isEqualTo("pool");
+        assertThat(Tracer.Trace.stage("TLS TLSv1.3, TLS_AES_128_GCM_SHA256, a new session"))
+                .isEqualTo("tls");
+        assertThat(Tracer.Trace.stage("tunnel up: inner identity alice")).isEqualTo("tunnel");
+        assertThat(Tracer.Trace.stage("user found in store main")).isEqualTo("store");
+        assertThat(Tracer.Trace.stage("inner MS-CHAPv2 for alice: right")).isEqualTo("tunnel");
+        assertThat(Tracer.Trace.stage("EAP: PEAP succeeded in 9 rounds")).isEqualTo("eap");
     }
 
     /** ADR 0074, V4c: a virtual server's token traces requests on its ports only, and sees only its conditions. */

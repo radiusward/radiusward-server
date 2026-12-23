@@ -262,7 +262,11 @@ final class AuthLog implements AutoCloseable {
             + " condition_id text, username text, calling_station_id text, nas text, decision text NOT NULL,"
             + " micros bigint NOT NULL, request text, steps jsonb NOT NULL, reply text);"
             + " CREATE INDEX IF NOT EXISTS %2$s_traced_at ON %1$s (traced_at);"
-            + " CREATE INDEX IF NOT EXISTS %2$s_user ON %1$s (username, traced_at)";
+            + " CREATE INDEX IF NOT EXISTS %2$s_user ON %1$s (username, traced_at);"
+            // an EAP conversation's rounds, read together (ADR 0052, amended): which conversation, which round
+            + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS conversation text;"
+            + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS round integer;"
+            + " CREATE INDEX IF NOT EXISTS %2$s_conversation ON %1$s (conversation) WHERE conversation IS NOT NULL";
 
     private final ArrayBlockingQueue<Tracer.Row> traces = new ArrayBlockingQueue<>(1_000);
     private final AtomicLong tracesDropped = new AtomicLong();
@@ -289,8 +293,8 @@ final class AuthLog implements AutoCloseable {
     private void tracesStatements(String table) {
         tracesCreate = CREATE_TRACES.formatted(table, table.replace('.', '_'));
         tracesInsert = "INSERT INTO " + table + " (traced_at, server_id, virtual_server, condition_id, username,"
-                + " calling_station_id, nas, decision, micros, request, steps, reply)"
-                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?)";
+                + " calling_station_id, nas, decision, micros, request, steps, reply, conversation, round)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?)";
         tracesDelete = "DELETE FROM " + table + " WHERE traced_at < ?";
     }
 
@@ -346,6 +350,12 @@ final class AuthLog implements AutoCloseable {
                         s.setString(10, r.request());
                         s.setString(11, r.steps());
                         s.setString(12, r.reply());
+                        s.setString(13, r.conversation());
+                        if (r.conversation() == null) {
+                            s.setNull(14, java.sql.Types.INTEGER);
+                        } else {
+                            s.setInt(14, r.round());
+                        }
                         s.addBatch();
                     }
                     s.executeBatch();

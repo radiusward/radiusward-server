@@ -44,3 +44,23 @@ which a tool reading the database cannot see. With the authentication log in a d
   sample rather than every request; `GET /trace` says how many were left out.
 - Without a database, traces stay in the log only.
 
+## Amendment (2026-12-23): an EAP login read as one
+
+An EAP login is many Access-Requests, one per round, and its trace was as many unrelated entries; the TLS handshake,
+where most failed logins end, said nothing beyond "EAP method failed".
+
+- **Rounds together.** A conversation gets an id at its first traced round; each traced round keeps it and its round
+  number (`auth_trace.conversation`, `round`), so the rounds of one login are read in order. A traced conversation
+  its device gives up gets one more row, `abandoned`, saying where it stopped (in the handshake, inside the tunnel as
+  whom), as the authentication log says it.
+- **EAP:** the identity, the method offered, a Nak and what the device asked for, each round's request, the method's
+  success "in N rounds" or why it failed (a State unknown or used, too many rounds, a response of another method).
+- **TLS** (stage `tls`): the version and cipher and whether the session was resumed; the certificate this server sent
+  (subject, issuer, last day, days left); for EAP-TLS and a method that asks for one, the client's certificate and
+  how its revocation is checked; a failed handshake with the JDK's reason (the alert, or why the client's
+  certificate path was refused).
+- **Tunnel** (stage `tunnel`): the tunnel up with the inner identity, and the inner method's result (MS-CHAPv2,
+  MS-CHAP, CHAP or a password: right, wrong, or not checked because a store was unavailable).
+- As before, nothing is kept or allocated for a request that is not traced, and keys, the TLS secrets and the EAP
+  payloads stay out: a round says how many bytes it sent, not what they were.
+

@@ -82,7 +82,39 @@ final class Tracer {
             long micros,
             String request,
             String steps,
-            String reply) {}
+            String reply,
+            String conversation,
+            int round) {
+
+        /** A request that is not one round of an EAP conversation. */
+        Row(
+                Instant time,
+                String virtualServer,
+                String conditionId,
+                String user,
+                String station,
+                String nas,
+                String decision,
+                long micros,
+                String request,
+                String steps,
+                String reply) {
+            this(
+                    time,
+                    virtualServer,
+                    conditionId,
+                    user,
+                    station,
+                    nas,
+                    decision,
+                    micros,
+                    request,
+                    steps,
+                    reply,
+                    null,
+                    0);
+        }
+    }
 
     /** The steps of one traced request. */
     static final class Trace {
@@ -102,6 +134,10 @@ final class Tracer {
         String reply;
         /** Each step with its stage, in order: what a page lays out. */
         final List<String[]> stages = new ArrayList<>();
+        /** The EAP conversation this request is a round of, and which round (from 1); {@code null} and 0 otherwise. */
+        String conversation;
+
+        int round;
 
         void note(String step) {
             steps.append("\n  ").append(step);
@@ -128,6 +164,7 @@ final class Tracer {
             }
             if (step.startsWith("store ")
                     || step.startsWith("found in ")
+                    || step.startsWith("user found in ")
                     || step.startsWith("user not in any store")
                     || step.startsWith("identity store")) {
                 return "store";
@@ -135,11 +172,35 @@ final class Tracer {
             if (step.contains("pool")) {
                 return "pool";
             }
-            if (step.startsWith("EAP") || step.startsWith("TLS") || step.startsWith("tunnel")) {
+            if (step.startsWith("TLS")) {
+                return "tls";
+            }
+            if (step.startsWith("tunnel") || step.startsWith("inner ")) {
+                return "tunnel";
+            }
+            if (step.startsWith("EAP")) {
                 return "eap";
             }
             return "check";
         }
+    }
+
+    private static final java.util.concurrent.atomic.AtomicLong CONVERSATIONS =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** A new id for an EAP conversation's traces: unique on this server, short enough to read. */
+    static String conversationId(long nowMillis) {
+        return "e" + Long.toString(nowMillis, 36) + Long.toString(CONVERSATIONS.incrementAndGet(), 36);
+    }
+
+    /** The steps of {@code stages} as the JSON a row keeps. */
+    static String stepsJson(List<String[]> stages) {
+        JsonWriter steps = new JsonWriter().array("steps");
+        for (String[] st : stages) {
+            steps.object().field("stage", st[0]).field("text", st[1]).end();
+        }
+        String json = steps.end().finish();
+        return json.substring(json.indexOf('['), json.lastIndexOf(']') + 1);
     }
 
     /** Traces a second this server keeps at most ({@code trace.max.per.second}): a broad condition traces a sample. */
@@ -296,11 +357,6 @@ final class Tracer {
 
     /** The trace as it is kept, after {@link #render} filled in its last steps. */
     Row row(Trace trace, int code) {
-        JsonWriter steps = new JsonWriter().array("steps");
-        for (String[] st : trace.stages) {
-            steps.object().field("stage", st[0]).field("text", st[1]).end();
-        }
-        String json = steps.end().finish();
         return new Row(
                 Instant.ofEpochMilli(clockMillis.getAsLong()),
                 trace.virtualServer == null ? VirtualServers.DEFAULT : trace.virtualServer,
@@ -311,8 +367,10 @@ final class Tracer {
                 code == AccessHandler.DROP ? "no answer" : RadiusCode.name(code),
                 (System.nanoTime() - trace.started) / 1000,
                 trace.request,
-                json.substring(json.indexOf('['), json.lastIndexOf(']') + 1),
-                trace.reply);
+                stepsJson(trace.stages),
+                trace.reply,
+                trace.conversation,
+                trace.round);
     }
 
     String render(Trace trace, RadiusPacket request, NasClient nas, int code, DirectBuffer reply, int replyLength) {
