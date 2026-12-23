@@ -448,7 +448,7 @@ class TacacsAuthorizationIT {
     @Test
     void aTracedUsersCommandsAndLoginsSayWhichRuleDecided() throws Exception {
         start(Map.of());
-        radiusServer.trace(Config.of(Map.of("trace.users", "dave, alice, eve")));
+        radiusServer.trace(Config.of(Map.of("trace.users", "dave, alice, eve, down")));
         List<Tracer.Row> rows = new java.util.concurrent.CopyOnWriteArrayList<>();
         radiusServer.tracer().store(rows::add);
         try (TacacsClient client = plain()) {
@@ -466,8 +466,17 @@ class TacacsAuthorizationIT {
                     .as("not traced: no condition for bob")
                     .isFalse();
             assertThat(client.pap("alice", "no-password-stored").passed()).isFalse();
+            assertThat(client.authorize("down", "service=shell", "cmd=").passed())
+                    .as("its store cannot answer")
+                    .isFalse();
         }
-        Await.until(Duration.ofSeconds(10), "every traced request kept", () -> rows.size() == 5);
+        Await.until(Duration.ofSeconds(10), "every traced request kept", () -> rows.size() == 6);
+        Tracer.Row down =
+                rows.stream().filter(r -> "down".equals(r.user())).findFirst().orElseThrow();
+        assertThat(down.decision()).as("ERROR: no decision").isEqualTo("no answer");
+        assertThat(down.steps())
+                .contains("{\"stage\":\"decision\",\"text\":\"identity stores unavailable (directory"
+                        + " unreachable): ERROR, so the device goes on to its next authorization method\"}");
         assertThat(rows).extracting(Tracer.Row::protocol).containsOnly("tacacs");
         assertThat(rows).extracting(Tracer.Row::user).doesNotContain("bob");
 
@@ -514,5 +523,20 @@ class TacacsAuthorizationIT {
         assertThat(login.steps())
                 .contains("{\"stage\":\"tacacs\",\"text\":\"TACACS+ login from device local:")
                 .doesNotContain("\"stage\":\"reply\"");
+    }
+
+    /** TACACS+ without rules has no authorizations to trace: traces still start, and its logins are traced. */
+    @Test
+    void tracesStartOnAServerWhoseTacacsHasNoRules() throws Exception {
+        start(Map.of("tacacs.rules", ""));
+        assertThat(agent.authorizations()).as("no rules: no authorization").isNull();
+        radiusServer.trace(Config.of(Map.of("trace.users", "alice")));
+        List<Tracer.Row> rows = new java.util.concurrent.CopyOnWriteArrayList<>();
+        radiusServer.tracer().store(rows::add);
+        try (TacacsClient client = plain()) {
+            assertThat(client.pap("alice", "no-password-stored").passed()).isFalse();
+        }
+        Await.until(Duration.ofSeconds(10), "the login traced", () -> rows.size() == 1);
+        assertThat(rows.getFirst().protocol()).isEqualTo("tacacs");
     }
 }

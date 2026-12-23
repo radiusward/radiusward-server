@@ -540,7 +540,7 @@ public final class RadiusServer implements AutoCloseable {
         for (AccessWorker worker : workers) {
             worker.tracer(tracer);
         }
-        if (tacacsAgent != null) {
+        if (tacacsAgent != null && tacacsAgent.authorizations() != null) { // none without tacacs.rules
             tacacsAgent.authorizations().tracer(tracer); // TACACS+ authorizations traced too
         }
         ApiTokens tokens = ApiTokens.of("trace.api.token", raw.string("trace.api.token", ""), this::virtualServers);
