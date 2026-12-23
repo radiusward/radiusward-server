@@ -266,15 +266,32 @@ final class AuthLog implements AutoCloseable {
 
     private final ArrayBlockingQueue<Tracer.Row> traces = new ArrayBlockingQueue<>(1_000);
     private final AtomicLong tracesDropped = new AtomicLong();
-    private String traceTable = "auth_trace";
     private java.time.Duration traceRetention = java.time.Duration.ofDays(7);
     private boolean tracesReady;
     private long tracesSweptAt;
 
     /** Keeps traces in {@code table} for {@code retention}; only with a database ({@code auth.log.sql.url}). */
     void traces(String table, java.time.Duration retention) {
-        this.traceTable = table;
         this.traceRetention = retention;
+        tracesStatements(table);
+    }
+
+    /** The traces table's statements, built once from its name, which {@link #from} accepts only as an identifier. */
+    private String tracesCreate;
+
+    private String tracesInsert;
+    private String tracesDelete;
+
+    {
+        tracesStatements("auth_trace"); // until from() names the table
+    }
+
+    private void tracesStatements(String table) {
+        tracesCreate = CREATE_TRACES.formatted(table, table.replace('.', '_'));
+        tracesInsert = "INSERT INTO " + table + " (traced_at, server_id, virtual_server, condition_id, username,"
+                + " calling_station_id, nas, decision, micros, request, steps, reply)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?)";
+        tracesDelete = "DELETE FROM " + table + " WHERE traced_at < ?";
     }
 
     /** Whether traces can be kept: the log writes to a database. */
@@ -310,14 +327,12 @@ final class AuthLog implements AutoCloseable {
         try (Connection c = DriverManager.getConnection(url, properties)) {
             if (!tracesReady) {
                 try (Statement s = c.createStatement()) {
-                    s.execute(CREATE_TRACES.formatted(traceTable, traceTable.replace('.', '_')));
+                    s.execute(tracesCreate);
                 }
                 tracesReady = true;
             }
             if (!batch.isEmpty()) {
-                try (PreparedStatement s = c.prepareStatement("INSERT INTO " + traceTable + " (traced_at, server_id,"
-                        + " virtual_server, condition_id, username, calling_station_id, nas, decision, micros, request,"
-                        + " steps, reply) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?)")) {
+                try (PreparedStatement s = c.prepareStatement(tracesInsert)) {
                     for (Tracer.Row r : batch) {
                         s.setTimestamp(1, Timestamp.from(r.time()));
                         s.setInt(2, serverId);
@@ -337,7 +352,7 @@ final class AuthLog implements AutoCloseable {
                 }
             }
             if (sweep) {
-                try (PreparedStatement s = c.prepareStatement("DELETE FROM " + traceTable + " WHERE traced_at < ?")) {
+                try (PreparedStatement s = c.prepareStatement(tracesDelete)) {
                     s.setTimestamp(
                             1,
                             Timestamp.from(java.time.Instant.ofEpochMilli(now).minus(traceRetention)));
