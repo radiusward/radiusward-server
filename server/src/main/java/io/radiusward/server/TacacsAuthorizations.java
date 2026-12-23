@@ -41,6 +41,9 @@ final class TacacsAuthorizations {
     private final int[] free;
     private int freeCount;
     private volatile AuthLog authLog;
+    /** Per-request traces (ADR 0052), for the authorizers; {@code null}: none. */
+    private volatile Tracer tracer;
+
     private TacacsRulesFile rules;
 
     /** @param maxBody the longest body a request may have ({@code tacacs.max.body}), at most 64k kept per slot */
@@ -113,6 +116,14 @@ final class TacacsAuthorizations {
     /** The authentication log (ADR 0058) the workers write decisions to; {@code null}: none. */
     void authLog(AuthLog log) {
         this.authLog = log;
+    }
+
+    void tracer(Tracer tracer) {
+        this.tracer = tracer;
+    }
+
+    Tracer tracer() {
+        return tracer;
     }
 
     AuthLog authLog() {

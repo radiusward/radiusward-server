@@ -64,3 +64,17 @@ where most failed logins end, said nothing beyond "EAP method failed".
 - As before, nothing is kept or allocated for a request that is not traced, and keys, the TLS secrets and the EAP
   payloads stay out: a round says how many bytes it sent, not what they were.
 
+## Amendment (2026-12-23): TACACS+ traced too
+
+A device administrator's TACACS+ logins and command authorizations (ADR 0070) are traced by the same conditions:
+`trace.users` and `POST /trace?user=` by the user, `trace.nas` by the device's NAS entry, `trace.stations` by its
+remote address. A trace keeps `protocol` `tacacs` (`auth_trace.protocol`, `radius` otherwise).
+
+- **A login** is decided by the identity stores as an Access-Request, so its trace is that request's: the store, the
+  password check, a one-time code asked and checked. It says it is a TACACS+ login and shows no RADIUS reply
+  attributes, which a TACACS+ device never receives.
+- **An authorization** (a shell's start or a command) is traced where the rules decide it: what was asked (the command
+  line, service and privilege, from where), the user's groups, the rule's line that matched, and the command set and
+  pattern that permitted or denied it, or that no rule matched; a store that cannot answer is traced as the ERROR the
+  device gets. It is the same explanation `POST /tacacs/check` gives for a dry run, here for the real request.
+

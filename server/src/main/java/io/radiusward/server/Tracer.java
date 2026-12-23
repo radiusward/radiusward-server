@@ -84,7 +84,40 @@ final class Tracer {
             String steps,
             String reply,
             String conversation,
-            int round) {
+            int round,
+            String protocol) {
+
+        /** A RADIUS request, of an EAP conversation or not. */
+        Row(
+                Instant time,
+                String virtualServer,
+                String conditionId,
+                String user,
+                String station,
+                String nas,
+                String decision,
+                long micros,
+                String request,
+                String steps,
+                String reply,
+                String conversation,
+                int round) {
+            this(
+                    time,
+                    virtualServer,
+                    conditionId,
+                    user,
+                    station,
+                    nas,
+                    decision,
+                    micros,
+                    request,
+                    steps,
+                    reply,
+                    conversation,
+                    round,
+                    AuthLog.RADIUS);
+        }
 
         /** A request that is not one round of an EAP conversation. */
         Row(
@@ -137,6 +170,9 @@ final class Tracer {
         /** The EAP conversation this request is a round of, and which round (from 1); {@code null} and 0 otherwise. */
         String conversation;
 
+        /** {@code tacacs} for a TACACS+ login or authorization (ADR 0070), else RADIUS. */
+        String protocol = AuthLog.RADIUS;
+
         int round;
 
         void note(String step) {
@@ -169,11 +205,19 @@ final class Tracer {
                     || step.startsWith("identity store")) {
                 return "store";
             }
-            if (step.contains("pool")) {
-                return "pool";
+            if (step.startsWith("address from pool ")
+                    || step.startsWith("IP pool ")
+                    || step.startsWith("no such pool: ")) {
+                return "pool"; // by how a pool's steps begin: a user or NAS named pool-… is not a pool
             }
             if (step.startsWith("TLS")) {
                 return "tls";
+            }
+            if (step.startsWith("TACACS+")) {
+                return "tacacs";
+            }
+            if (step.startsWith("rule ")) {
+                return "rule";
             }
             if (step.startsWith("tunnel") || step.startsWith("inner ")) {
                 return "tunnel";
@@ -346,6 +390,67 @@ final class Tracer {
         return null;
     }
 
+    /**
+     * A trace for a TACACS+ authorization (ADR 0070) if a condition matches: by its user, its device's NAS entry
+     * ({@code trace.nas}) or its remote address ({@code trace.stations}); else {@code null}.
+     *
+     * @param request what was asked, as the trace's request
+     */
+    Trace startTacacs(String user, String device, String remote, String virtualServer, String request) {
+        List<Condition> current = conditions;
+        if (current.isEmpty()) {
+            return null;
+        }
+        long now = clockMillis.getAsLong();
+        String station = remote == null ? "" : normalized(remote);
+        for (Condition c : current) {
+            if (c.until() <= now
+                    || (c.virtualServer() != null && !c.virtualServer().equals(virtualServer))) {
+                continue;
+            }
+            boolean match = switch (c.kind()) {
+                case NAS -> c.value().equals(device);
+                case USER -> c.value().equals(user);
+                case STATION -> !station.isEmpty() && c.value().equals(station);
+            };
+            if (match) {
+                if (!room(now)) {
+                    return null;
+                }
+                Trace trace = new Trace();
+                trace.protocol = AuthLog.TACACS;
+                trace.virtualServer = virtualServer;
+                trace.conditionId = c.id();
+                trace.user = user;
+                trace.station = remote == null || remote.isEmpty() ? null : remote;
+                trace.nas = device;
+                trace.request = request;
+                trace.note("request: " + request);
+                return trace;
+            }
+        }
+        return null;
+    }
+
+    /** Logs and keeps a TACACS+ authorization's trace: {@code permitted}, or not, or {@code error} (none decided). */
+    void finishTacacs(Trace trace, boolean permitted, boolean error) {
+        int code = error ? AccessHandler.DROP : permitted ? AccessHandler.ACCEPT : AccessHandler.REJECT;
+        long micros = (System.nanoTime() - trace.started) / 1000;
+        TRACE.info(
+                "trace: TACACS+ authorization from device {}{} -> {} in {} µs{}",
+                trace.nas,
+                trace.virtualServer == null || VirtualServers.DEFAULT.equals(trace.virtualServer)
+                        ? ""
+                        : " of virtual server " + trace.virtualServer,
+                error ? "ERROR" : permitted ? "PASS" : "FAIL",
+                micros,
+                trace.steps);
+        java.util.function.Consumer<Row> s = store;
+        if (s != null) {
+            s.accept(row(trace, code));
+        }
+    }
+
     /** Logs the trace with the decision and the reply attributes ({@code replyLength} bytes after the header). */
     void finish(Trace trace, RadiusPacket request, NasClient nas, int code, DirectBuffer reply, int replyLength) {
         TRACE.info("{}", render(trace, request, nas, code, reply, replyLength));
@@ -370,14 +475,15 @@ final class Tracer {
                 stepsJson(trace.stages),
                 trace.reply,
                 trace.conversation,
-                trace.round);
+                trace.round,
+                trace.protocol);
     }
 
     String render(Trace trace, RadiusPacket request, NasClient nas, int code, DirectBuffer reply, int replyLength) {
         if (code != AccessHandler.ACCEPT && code != AccessHandler.CHALLENGE && !trace.reason) {
             trace.note(code == AccessHandler.DROP ? "no answer" : "credentials or method rejected");
         }
-        if (code != AccessHandler.DROP && replyLength > 0) {
+        if (code != AccessHandler.DROP && replyLength > 0 && !AuthLog.TACACS.equals(trace.protocol)) {
             trace.reply = attributes(reply, RadiusPacket.HEADER_LENGTH, RadiusPacket.HEADER_LENGTH + replyLength);
             trace.note("reply: " + trace.reply);
         }

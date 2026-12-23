@@ -266,6 +266,8 @@ final class AuthLog implements AutoCloseable {
             // an EAP conversation's rounds, read together (ADR 0052, amended): which conversation, which round
             + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS conversation text;"
             + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS round integer;"
+            // RADIUS or TACACS+ (ADR 0070): a TACACS+ login or command authorization traced
+            + " ALTER TABLE %1$s ADD COLUMN IF NOT EXISTS protocol text NOT NULL DEFAULT 'radius';"
             + " CREATE INDEX IF NOT EXISTS %2$s_conversation ON %1$s (conversation) WHERE conversation IS NOT NULL";
 
     private final ArrayBlockingQueue<Tracer.Row> traces = new ArrayBlockingQueue<>(1_000);
@@ -293,8 +295,8 @@ final class AuthLog implements AutoCloseable {
     private void tracesStatements(String table) {
         tracesCreate = CREATE_TRACES.formatted(table, table.replace('.', '_'));
         tracesInsert = "INSERT INTO " + table + " (traced_at, server_id, virtual_server, condition_id, username,"
-                + " calling_station_id, nas, decision, micros, request, steps, reply, conversation, round)"
-                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?)";
+                + " calling_station_id, nas, decision, micros, request, steps, reply, conversation, round, protocol)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?)";
         tracesDelete = "DELETE FROM " + table + " WHERE traced_at < ?";
     }
 
@@ -356,6 +358,7 @@ final class AuthLog implements AutoCloseable {
                         } else {
                             s.setInt(14, r.round());
                         }
+                        s.setString(15, r.protocol());
                         s.addBatch();
                     }
                     s.executeBatch();

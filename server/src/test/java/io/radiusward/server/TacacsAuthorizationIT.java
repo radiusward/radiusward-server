@@ -443,4 +443,100 @@ class TacacsAuthorizationIT {
         assertThat(agent.get(false, Counter.AUTH_TIMEOUTS)).isEqualTo(1);
         assertThat(radiusServer.metrics()).contains("radiusward_server_tacacs_replies_stale_total{server=\"1\"} 1");
     }
+
+    /** ADR 0052, amended: TACACS+ traced too: a command's rule, command set and pattern; a login decided by the stores. */
+    @Test
+    void aTracedUsersCommandsAndLoginsSayWhichRuleDecided() throws Exception {
+        start(Map.of());
+        radiusServer.trace(Config.of(Map.of("trace.users", "dave, alice, eve, down")));
+        List<Tracer.Row> rows = new java.util.concurrent.CopyOnWriteArrayList<>();
+        radiusServer.tracer().store(rows::add);
+        try (TacacsClient client = plain()) {
+            assertThat(client.authorize("dave", "service=shell", "cmd=show", "cmd-arg=running-config", "cmd-arg=<cr>")
+                            .passed())
+                    .isTrue();
+            assertThat(client.authorize("dave", "service=shell", "cmd=configure", "cmd-arg=terminal")
+                            .passed())
+                    .isFalse();
+            assertThat(client.authorize("eve", "service=shell", "cmd=").passed())
+                    .isFalse();
+            assertThat(client.authorize("alice", "service=shell", "cmd=").passed())
+                    .isTrue();
+            assertThat(client.authorize("bob", "service=shell", "cmd=").passed())
+                    .as("not traced: no condition for bob")
+                    .isFalse();
+            assertThat(client.pap("alice", "no-password-stored").passed()).isFalse();
+            assertThat(client.authorize("down", "service=shell", "cmd=").passed())
+                    .as("its store cannot answer")
+                    .isFalse();
+        }
+        Await.until(Duration.ofSeconds(10), "every traced request kept", () -> rows.size() == 6);
+        Tracer.Row down =
+                rows.stream().filter(r -> "down".equals(r.user())).findFirst().orElseThrow();
+        assertThat(down.decision()).as("ERROR: no decision").isEqualTo("no answer");
+        assertThat(down.steps())
+                .contains("{\"stage\":\"decision\",\"text\":\"identity stores unavailable (directory"
+                        + " unreachable): ERROR, so the device goes on to its next authorization method\"}");
+        assertThat(rows).extracting(Tracer.Row::protocol).containsOnly("tacacs");
+        assertThat(rows).extracting(Tracer.Row::user).doesNotContain("bob");
+
+        Tracer.Row show = rows.stream()
+                .filter(r -> r.request() != null && r.request().contains("show running-config"))
+                .findFirst()
+                .orElseThrow();
+        assertThat(show.decision()).isEqualTo("Access-Accept");
+        assertThat(show.nas()).isEqualTo("local");
+        assertThat(show.steps())
+                .contains("{\"stage\":\"request\",\"text\":\"request: TACACS+ authorization of show running-config,"
+                        + " service shell, privilege")
+                .contains("{\"stage\":\"group\",\"text\":\"group membership of dave: helpdesk\"}")
+                .contains("{\"stage\":\"rule\",\"text\":\"rule at line 7 of the TACACS+ rules matches dave on local\"}")
+                .contains("rule permits it: command set show-only, pattern show .*");
+
+        Tracer.Row configure = rows.stream()
+                .filter(r -> r.request() != null && r.request().contains("configure terminal"))
+                .findFirst()
+                .orElseThrow();
+        assertThat(configure.decision()).isEqualTo("Access-Reject");
+        assertThat(configure.steps())
+                .contains("{\"stage\":\"decision\",\"text\":\"denied by show-only of line 7," + " pattern .*\"}");
+
+        Tracer.Row eve =
+                rows.stream().filter(r -> "eve".equals(r.user())).findFirst().orElseThrow();
+        assertThat(eve.steps())
+                .contains("group membership of eve: none (in no store, or no groups)")
+                .contains("{\"stage\":\"decision\",\"text\":\"rule: none of the TACACS+ rules matches eve on local\"}");
+
+        Tracer.Row shell = rows.stream()
+                .filter(r -> "alice".equals(r.user())
+                        && r.request() != null
+                        && r.request().contains("a shell"))
+                .findFirst()
+                .orElseThrow();
+        assertThat(shell.steps()).contains("rule permits it: shell by line 6, granting priv-lvl=15");
+
+        Tracer.Row login = rows.stream()
+                .filter(r -> "alice".equals(r.user()) && r.steps().contains("TACACS+ login"))
+                .findFirst()
+                .orElseThrow();
+        assertThat(login.decision()).isEqualTo("Access-Reject");
+        assertThat(login.steps())
+                .contains("{\"stage\":\"tacacs\",\"text\":\"TACACS+ login from device local:")
+                .doesNotContain("\"stage\":\"reply\"");
+    }
+
+    /** TACACS+ without rules has no authorizations to trace: traces still start, and its logins are traced. */
+    @Test
+    void tracesStartOnAServerWhoseTacacsHasNoRules() throws Exception {
+        start(Map.of("tacacs.rules", ""));
+        assertThat(agent.authorizations()).as("no rules: no authorization").isNull();
+        radiusServer.trace(Config.of(Map.of("trace.users", "alice")));
+        List<Tracer.Row> rows = new java.util.concurrent.CopyOnWriteArrayList<>();
+        radiusServer.tracer().store(rows::add);
+        try (TacacsClient client = plain()) {
+            assertThat(client.pap("alice", "no-password-stored").passed()).isFalse();
+        }
+        Await.until(Duration.ofSeconds(10), "the login traced", () -> rows.size() == 1);
+        assertThat(rows.getFirst().protocol()).isEqualTo("tacacs");
+    }
 }
