@@ -1718,4 +1718,90 @@ class EapTlsTest {
         return new EapTlsConfig(
                 EapTlsConfig.context(pki.serverPem, pki.serverKey, pki.caPem), List.of("TLSv1.3"), 1024, 65_536, false);
     }
+
+    /** The conversation's own turns, traced: a Nak either way, a response of another method or to an older request. */
+    @Test
+    void naksAndOutOfTurnResponsesAreTraced() throws Exception {
+        StoreAccessHandler h = handler(1024, false, 65_536, List.of("tls", "peap"), Map.of(), Map.of(), Map.of());
+        traced = new java.util.ArrayList<>();
+        assertThat(handle(h, HandlerFixture.identity(1, "anonymous"), null)).isEqualTo(AccessHandler.CHALLENGE);
+        EapPacket offered = EapPacket.from(reply());
+        assertThat(handle(
+                        h,
+                        new EapPacket(
+                                EapPacket.CODE_RESPONSE, offered.identifier(), EapPacket.TYPE_NAK, new byte[] {25}),
+                        state()))
+                .isEqualTo(AccessHandler.CHALLENGE);
+        EapPacket peap = EapPacket.from(reply());
+        assertThat(handle(h, new EapPacket(EapPacket.CODE_RESPONSE, peap.identifier(), 21, new byte[] {0}), state()))
+                .as("a response of another method")
+                .isEqualTo(AccessHandler.REJECT);
+        assertThat(handle(h, HandlerFixture.identity(1, "anonymous"), null)).isEqualTo(AccessHandler.CHALLENGE);
+        EapPacket tls = EapPacket.from(reply());
+        assertThat(handle(
+                        h,
+                        new EapPacket(
+                                EapPacket.CODE_RESPONSE, tls.identifier() - 1 & 0xFF, EapTls.TYPE, new byte[] {0}),
+                        state()))
+                .as("a response to an earlier request is not answered")
+                .isEqualTo(AccessHandler.DROP);
+        assertThat(steps(traced))
+                .contains("eap | EAP Nak: the device does not do EAP-TLS and asks for PEAP; PEAP started")
+                .contains("eap | EAP response to an earlier request (identifier " + (tls.identifier() - 1 & 0xFF))
+                .contains("decision | EAP response of EAP-TTLS in a conversation of PEAP");
+
+        traced = new java.util.ArrayList<>();
+        assertThat(handle(h, HandlerFixture.identity(1, "anonymous"), null)).isEqualTo(AccessHandler.CHALLENGE);
+        assertThat(handle(
+                        h,
+                        new EapPacket(
+                                EapPacket.CODE_RESPONSE,
+                                EapPacket.from(reply()).identifier(),
+                                EapPacket.TYPE_NAK,
+                                new byte[] {4, 6}),
+                        state()))
+                .isEqualTo(AccessHandler.REJECT);
+        assertThat(steps(traced))
+                .containsPattern(
+                        "decision \\| EAP Nak: the device wants .+, .+, none of which this" + " server offers");
+    }
+
+    @Test
+    void anEapResponseThatStartsNothingSaysWhy() throws Exception {
+        StoreAccessHandler h = handler(1024, false, 65_536);
+        traced = new java.util.ArrayList<>();
+        assertThat(handle(h, new EapPacket(EapPacket.CODE_RESPONSE, 1, EapTls.TYPE, new byte[] {0}), null))
+                .isEqualTo(AccessHandler.REJECT);
+        assertThat(handle(h, HandlerFixture.identity(1, ""), null)).isEqualTo(AccessHandler.REJECT);
+        assertThat(steps(traced))
+                .contains("decision | EAP response without State that is not an Identity: no conversation to continue")
+                .contains("decision | EAP Identity response is empty");
+    }
+
+    @Test
+    void aResumedHandshakeIsTracedAsResumed() throws Exception {
+        StoreAccessHandler h = tlsWith(
+                server("resume", pki.ca, TestPki.KeyType.EC, Duration.ofMinutes(5)), CertificateIdentity.Check.MATCH);
+        javax.net.ssl.SSLContext device = TestPki.clientContext(pki.client("laptop-9"), pki.ca);
+        assertThat(tls(h, "laptop-9", device, "TLSv1.2")).isEqualTo(AccessHandler.ACCEPT);
+        Thread.sleep(20); // the session must be older than the next conversation
+        traced = new java.util.ArrayList<>();
+        assertThat(tls(h, "laptop-9", device, "TLSv1.2")).isEqualTo(AccessHandler.ACCEPT);
+        assertThat(steps(traced))
+                .containsPattern("tls \\| TLS TLSv1\\.2, \\w+, a session resumed from an earlier login")
+                .as("no certificates are sent on a resumption")
+                .doesNotContain("TLS server certificate sent");
+        java.time.Instant now = java.time.Instant.now();
+        assertThat(TlsTunnel.describe(pki.issue(
+                                "gone",
+                                pki.ca,
+                                TestPki.KeyType.EC,
+                                false,
+                                now.minus(30, java.time.temporal.ChronoUnit.DAYS),
+                                now.minus(1, java.time.temporal.ChronoUnit.DAYS))
+                        .certificate()))
+                .as("a certificate past its last day says so")
+                .startsWith("CN=gone, issued by ")
+                .endsWith(" (expired)");
+    }
 }
