@@ -225,6 +225,13 @@ class TacacsAuthorizationIT {
                             .statusCode())
                     .as("groups given: the stores are not asked")
                     .isEqualTo(200);
+            assertThat(check.apply("{\"user\":\"alice\",\"device\":\"local\"}").body())
+                    .as("the store that knows her")
+                    .contains("\"groupsFrom\":\"stores\",\"knownIn\":\"dir\",\"groups\":[\"NetOps\"]");
+            assertThat(check.apply("{\"user\":\"nobody\",\"device\":\"local\"}").body())
+                    .as("no store knows the user: no knownIn")
+                    .contains("\"groupsFrom\":\"stores\",\"groups\":[]")
+                    .doesNotContain("knownIn");
         } finally {
             http.stop(0);
         }

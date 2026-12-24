@@ -176,7 +176,7 @@ class TacacsApiIT {
                                 .body())
                         .as("groups from the stores when not given: nemo's rule by name")
                         .contains("\"permitted\":true,\"line\":10")
-                        .contains("\"groupsFrom\":\"stores\",\"groups\":[]");
+                        .contains("\"groupsFrom\":\"stores\",\"knownIn\":\"local\",\"groups\":[]");
                 assertThat(send(client, TOKEN, "POST", api + "/check", "{\"user\":\"nemo\",\"device\":\"fw-edge-1\"}")
                                 .body())
                         .contains("\"permitted\":false,\"line\":0,\"reason\":\"no rule matches\"");

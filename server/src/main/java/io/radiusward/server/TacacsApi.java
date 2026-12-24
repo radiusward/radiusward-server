@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * The TACACS+ rules on the management port, with {@code config.api.token} (ADR 0080): read-only, the rules file stays
@@ -189,6 +190,7 @@ final class TacacsApi extends EveryVirtualServerApi {
             throw new ConfigWrites.Refused(422, problems);
         }
         List<String> groups;
+        Optional<String> knownIn = Optional.empty();
         boolean given = body.containsKey("groups");
         if (given) { // comma-separated, as the admin tool's --groups
             groups = java.util.Arrays.stream(text(body, "groups").split(","))
@@ -198,6 +200,7 @@ final class TacacsApi extends EveryVirtualServerApi {
         } else {
             try {
                 groups = authorizations.groups().of(device, user);
+                knownIn = authorizations.groups().knownIn(device, user);
             } catch (StoreUnavailableException e) {
                 throw new ConfigWrites.Refused(503, "the identity stores do not answer: " + e.getMessage());
             }
@@ -210,8 +213,11 @@ final class TacacsApi extends EveryVirtualServerApi {
                 .field("permitted", d.permitted())
                 .field("line", d.line())
                 .field("reason", d.reason())
-                .field("groupsFrom", given ? "given" : "stores")
-                .array("groups");
+                .field("groupsFrom", given ? "given" : "stores");
+        if (knownIn.isPresent()) { // the store that knows the user; none said: no store does (or none was asked)
+            json.field("knownIn", knownIn.get());
+        }
+        json.array("groups");
         groups.forEach(json::value);
         json.end();
         if (d.commandSet() != null) {

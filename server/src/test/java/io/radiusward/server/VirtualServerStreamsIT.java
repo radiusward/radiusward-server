@@ -506,6 +506,16 @@ class VirtualServerStreamsIT {
 
             assertThat(radius.stateJson())
                     .contains("\"tacacs\":{\"tlsPort\":" + harbourTls + ",\"plainPort\":" + harbourPlain);
+            assertThat(api(radius, "/default"))
+                    .as("default's listeners of tacacs.*: listed with its ports, though no peer ports of its own")
+                    .contains("{\"socket\":\"tacacs\",\"transport\":\"tls\",\"port\":" + radius.tacacsPort(true)
+                            + ",\"state\":\"listening\"")
+                    .contains("{\"socket\":\"tacacs\",\"transport\":\"tcp\",\"port\":" + radius.tacacsPort(false)
+                            + ",\"state\":\"listening\"");
+            assertThat(api(radius, "/harbour"))
+                    .as("harbour's own, never default's")
+                    .doesNotContain("\"port\":" + radius.tacacsPort(true) + ",")
+                    .doesNotContain("\"port\":" + radius.tacacsPort(false) + ",");
             // S4b: a reload changes hotel's key and adds dock: hotel's open connection closes and comes back with the
             // new key, dock connects by its certificate
             assertThat(accounted(TacacsTestClient.tls(
