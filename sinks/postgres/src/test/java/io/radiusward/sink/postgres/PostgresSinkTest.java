@@ -593,43 +593,30 @@ class PostgresSinkTest extends AccountingSinkContract {
         }
     }
 
-    /** Schema version 12: each user's use per month, kept equal to their sessions as the sink writes them. */
+    /**
+     * Schema version 13: the use per month of version 12 is gone again, its triggers with it, so writing a batch of
+     * sessions costs no more than before it.
+     */
     @Test
-    void theUsePerMonthFollowsTheSessionsAsTheyChange() throws Exception {
-        byte[] carol = {1, 7, 'c', 'a', 'r', 'o', 'l'};
-        String summary =
-                "SELECT sessions || ' ' || seconds || ' ' || input_octets || ' ' || output_octets || ' ' || month"
-                        + " FROM accounting_usage_month WHERE user_name = 'carol'";
-        String sessions = "SELECT count(*) || ' ' || sum(session_seconds) || ' ' || sum(input_octets) || ' '"
-                + " || sum(output_octets) || ' ' || date_trunc('month', min(started_at) AT TIME ZONE 'UTC')::date"
-                + " FROM accounting_session WHERE user_name = 'carol'";
+    void theUsePerMonthIsGoneAndNoTriggerSlowsTheSessions() throws Exception {
         try (PostgresSink sink = open(Map.of("mode", "sessions"))) {
             sink.write(
-                    batch(1, 0, 50, List.of(), List.of(session(50, 60, SessionSnapshot.State.ACTIVE, carol, "c-1"))));
-            assertThat(value(summary)).as("no start yet: in no month").isNull();
-            sink.write(batch(
-                    1, 50, 100, List.of(), List.of(session(100, 300, SessionSnapshot.State.ACTIVE, carol, "c-1"))));
-            assertThat(value(summary))
-                    .as("its Start arrived: counted in its month")
-                    .isEqualTo(value(sessions))
-                    .startsWith("1 300 3000 6000 ");
-            sink.write(batch(
-                    1, 100, 200, List.of(), List.of(session(200, 900, SessionSnapshot.State.STOPPED, carol, "c-1"))));
-            sink.write(batch(
-                    1, 200, 210, List.of(), List.of(session(150, 400, SessionSnapshot.State.ACTIVE, carol, "c-1"))));
-            assertThat(value(summary))
-                    .as("stopped: its last values; an older change, not applied, changes nothing")
-                    .isEqualTo(value(sessions))
-                    .startsWith("1 900 9000 18000 ");
+                    batch(1, 0, 50, List.of(), List.of(session(100, 300, SessionSnapshot.State.ACTIVE, ALICE, "a-1"))));
         }
-        assertThat(count("SELECT count(*) FROM accounting_usage_month")).isEqualTo(1);
-        try (Connection c = connect(schema);
-                Statement st = c.createStatement()) {
-            st.execute("DELETE FROM accounting_session WHERE user_name = 'carol'");
-        }
-        assertThat(value(summary))
-                .as("the purge of kept sessions leaves the use of their month")
-                .startsWith("1 900 9000 18000 ");
+        assertThat(value("SELECT to_regclass('accounting_usage_month')"))
+                .as("the table")
+                .isNull();
+        assertThat(count("SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid"
+                        + " WHERE c.relname = 'accounting_session' AND c.relnamespace = current_schema()::regnamespace"
+                        + " AND NOT t.tgisinternal"))
+                .as("no trigger on the sessions")
+                .isZero();
+        assertThat(count("SELECT count(*) FROM pg_proc WHERE proname = 'accounting_usage_month_apply'"
+                        + " AND pronamespace = current_schema()::regnamespace"))
+                .as("its function")
+                .isZero();
+        assertThat(count("SELECT count(*) FROM accounting_session WHERE session_seconds = 300"))
+                .isEqualTo(1);
     }
 
     private static String plan(Statement st, String query) throws Exception {
