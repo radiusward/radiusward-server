@@ -657,7 +657,14 @@ final class VirtualServersApi implements HttpHandler {
             port(json, "auth", server.authPort(v.name()), stats.access(v.index()));
             others(json, PortKind.AUTH, reports, v.index());
         }
-        for (PortKind kind : v.peerPorts().keySet()) { // RadSec, DTLS, TACACS+, TCP (V5b–V5d), in kind order
+        // RadSec, DTLS, TACACS+, TCP (V5b–V5d), in kind order: its own, and default's from radsec.* and tacacs.*,
+        // which are no peer ports of its own but listen for it all the same
+        java.util.Set<PortKind> streams = java.util.EnumSet.noneOf(PortKind.class);
+        streams.addAll(v.peerPorts().keySet());
+        server.listening(v).values().stream()
+                .filter(k -> k != PortKind.ACCOUNTING && k != PortKind.AUTH)
+                .forEach(streams::add);
+        for (PortKind kind : streams) {
             stream(
                     json,
                     kind.apiSocket,
