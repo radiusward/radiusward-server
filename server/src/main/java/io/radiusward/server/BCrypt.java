@@ -257,6 +257,45 @@ final class BCrypt {
         }
     }
 
+    /**
+     * A new {@code $2b$} hash of {@code password} at {@code cost}, with a random salt (ADR 0083: the users API writes
+     * it); verified by {@link #verify} like any other.
+     */
+    static String create(byte[] password, int cost, java.security.SecureRandom random) {
+        if (cost < MIN_COST || cost > MAX_COST) {
+            throw new IllegalArgumentException("bcrypt cost " + cost + ": 4 to 31");
+        }
+        byte[] salt = new byte[16];
+        random.nextBytes(salt);
+        byte[] key = new byte[Math.min(password.length + 1, MAX_KEY)];
+        System.arraycopy(password, 0, key, 0, Math.min(password.length, MAX_KEY));
+        try {
+            byte[] hash = new BCrypt().hash(key, salt, cost);
+            return "$2b$" + (cost < 10 ? "0" : "") + cost + "$" + encode(salt, 22) + encode(hash, 31);
+        } finally {
+            Arrays.fill(key, (byte) 0);
+        }
+    }
+
+    /** {@code data} in bcrypt's base64 (own alphabet, no padding), {@code chars} long: the inverse of {@link #decode}. */
+    static String encode(byte[] data, int chars) {
+        StringBuilder out = new StringBuilder(chars);
+        int bits = 0;
+        int count = 0;
+        for (byte b : data) {
+            bits = (bits << 8) | (b & 0xff);
+            count += 8;
+            while (count >= 6 && out.length() < chars) {
+                count -= 6;
+                out.append(ALPHABET.charAt((bits >>> count) & 0x3f));
+            }
+        }
+        if (count > 0 && out.length() < chars) {
+            out.append(ALPHABET.charAt((bits << (6 - count)) & 0x3f));
+        }
+        return out.toString();
+    }
+
     private byte[] hash(byte[] key, byte[] salt, int cost) {
         expensiveKey(salt, key);
         long rounds = 1L << cost;

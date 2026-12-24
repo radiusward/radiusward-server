@@ -118,6 +118,52 @@ final class Directory implements AutoCloseable {
         }
     }
 
+    /** Up to {@code limit} entries; {@code more}: the directory has more that match. */
+    record Some(List<Entry> entries, boolean more) {}
+
+    /** As {@link #search}, but more matches than {@code limit} are no error: the first ones, and that there are more. */
+    Some searchSome(String filter, Object[] args, String[] attributes, int limit) throws StoreUnavailableException {
+        LdapContext context = borrow();
+        boolean broken = true;
+        List<Entry> entries = new ArrayList<>();
+        try {
+            SearchControls controls = new SearchControls(
+                    SearchControls.SUBTREE_SCOPE,
+                    limit + 1, // one more: whether there are more
+                    (int) settings.timeout().toMillis(),
+                    attributes,
+                    false,
+                    false);
+            NamingEnumeration<SearchResult> results = context.search(settings.baseDn(), filter, args, controls);
+            boolean more = false;
+            try {
+                while (results.hasMore()) {
+                    SearchResult r = results.next();
+                    if (entries.size() == limit) { // a directory that ignores the size limit: stopped here all the same
+                        more = true;
+                        break;
+                    }
+                    entries.add(new Entry(r.getNameInNamespace(), r.getAttributes()));
+                }
+            } catch (javax.naming.SizeLimitExceededException e) {
+                more = true; // the first limit entries were read
+            } catch (PartialResultException e) {
+                // Active Directory ends a search below the domain with referrals, which are ignored
+            } finally {
+                results.close();
+            }
+            broken = false;
+            return new Some(entries, more);
+        } catch (javax.naming.SizeLimitExceededException e) {
+            broken = false;
+            return new Some(entries, true);
+        } catch (NamingException e) {
+            throw unavailable(e);
+        } finally {
+            release(context, broken);
+        }
+    }
+
     /**
      * Whether {@code password} is the password of the entry {@code dn}, by binding as it. An empty password is never
      * tried: many directories accept it as an anonymous bind.

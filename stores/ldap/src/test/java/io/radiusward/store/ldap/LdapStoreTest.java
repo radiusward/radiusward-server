@@ -94,6 +94,37 @@ class LdapStoreTest {
         }
     }
 
+    /** Users found by part of their name, read-only (ADR 0083): as a login would find them, with account and groups. */
+    @Test
+    void usersAreFoundByPartOfTheirNameWithTheirAccountAndGroups() throws Exception {
+        try (LdapStore store = store(settings())) {
+            io.radiusward.auth.SearchableStore.Result al = store.search("lic", 10);
+            assertThat(al.found())
+                    .extracting(io.radiusward.auth.SearchableStore.Found::name)
+                    .containsExactly("alice");
+            assertThat(al.more()).isFalse();
+            io.radiusward.auth.SearchableStore.Found alice = al.found().getFirst();
+            assertThat(alice.dn()).isEqualToIgnoringCase("CN=alice,CN=Users," + SambaAd.BASE);
+            assertThat(alice.groups()).contains("Staff", "VPN Users");
+            assertThat(alice.enabled()).isTrue();
+            assertThat(store.describe("carol").orElseThrow().enabled())
+                    .as("disabled in the directory")
+                    .isFalse();
+            assertThat(store.describe("nobody")).isEmpty();
+            assertThat(store.search("*", 10).found())
+                    .as("a * is searched for, not a wildcard")
+                    .isEmpty();
+            io.radiusward.auth.SearchableStore.Result two = store.search("", 2);
+            assertThat(two.found()).hasSize(2);
+            assertThat(two.more()).as("more users than asked for").isTrue();
+            assertThat(store.search("", 50).found())
+                    .extracting(io.radiusward.auth.SearchableStore.Found::name)
+                    .as("people, not computers")
+                    .noneMatch(n -> n.endsWith("$"))
+                    .contains("alice", "bob", "carol");
+        }
+    }
+
     @Test
     void domainPrefixesAndRealmsAreStrippedForTheLookup() throws Exception {
         try (LdapStore store = store(settings())) {

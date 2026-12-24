@@ -18,6 +18,6 @@ public final class SqlStoreProvider implements IdentityStoreProvider {
 
     @Override
     public IdentityStore create(StoreContext context) {
-        return new SqlStore(context);
+        return context.bool("writable", false) ? new WritableSqlStore(context) : new SqlStore(context);
     }
 }

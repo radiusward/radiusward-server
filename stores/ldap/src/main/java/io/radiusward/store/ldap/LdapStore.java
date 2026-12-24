@@ -38,7 +38,7 @@ import javax.naming.ldap.Rdn;
  *       accounts get {@code Auth-Type := Reject}.
  * </ul>
  */
-final class LdapStore implements IdentityStore {
+final class LdapStore implements IdentityStore, io.radiusward.auth.SearchableStore {
 
     static final String IN_CHAIN = "1.2.840.113556.1.4.1941"; // LDAP_MATCHING_RULE_IN_CHAIN
     private static final int ACCOUNT_DISABLED = 0x2;
@@ -102,6 +102,67 @@ final class LdapStore implements IdentityStore {
         } catch (NamingException e) {
             throw new StoreUnavailableException("ldap store " + settings.name() + ": " + e.getMessage());
         }
+    }
+
+    /**
+     * Users whose login name holds {@code query} (ADR 0083): the user filter with the name as a substring, so it finds
+     * the people a login would; their full name, principal name, groups and whether their account may log in.
+     */
+    @Override
+    public Result search(String query, int limit) throws StoreUnavailableException {
+        String filter = settings.userFilter().replace("={0}", "=*{0}*");
+        String q = query == null ? "" : query.strip();
+        // people only: machine accounts (a computer's name ends in $) are left out
+        String people = "(&" + (q.isEmpty() ? settings.userFilter().replace("={0}", "=*") : filter) + "(!("
+                + nameAttribute() + "=*$)))";
+        Directory.Some some =
+                directory.searchSome(people, q.isEmpty() ? new Object[0] : new Object[] {q}, shown(), limit);
+        List<Found> out = new ArrayList<>();
+        for (Directory.Entry e : some.entries()) {
+            out.add(found(e));
+        }
+        out.sort(java.util.Comparator.comparing(Found::name, String.CASE_INSENSITIVE_ORDER));
+        return new Result(out, some.more());
+    }
+
+    @Override
+    public Optional<Found> describe(String userName) throws StoreUnavailableException {
+        List<Directory.Entry> found =
+                directory.search(settings.userFilter(), new Object[] {settings.lookupName(userName)}, shown(), 2);
+        return found.size() == 1 ? Optional.of(found(found.getFirst())) : Optional.empty();
+    }
+
+    /** The attribute the user filter names a user by: {@code sAMAccountName} in {@code (sAMAccountName={0})}. */
+    private String nameAttribute() {
+        java.util.regex.Matcher m =
+                java.util.regex.Pattern.compile("\\(([A-Za-z0-9-]+)=\\{0\\}\\)").matcher(settings.userFilter());
+        return m.find() ? m.group(1) : "sAMAccountName";
+    }
+
+    private String[] shown() {
+        Set<String> wanted = new LinkedHashSet<>(List.of(attributes));
+        wanted.addAll(List.of(nameAttribute(), "displayName", "userPrincipalName", "cn"));
+        return wanted.toArray(String[]::new);
+    }
+
+    private Found found(Directory.Entry e) throws StoreUnavailableException {
+        try {
+            Attributes a = e.attributes();
+            return new Found(
+                    text(a, nameAttribute(), firstRdn(e.dn())),
+                    text(a, "displayName", text(a, "cn", "")),
+                    text(a, "userPrincipalName", ""),
+                    e.dn(),
+                    groups(e),
+                    enabled(a));
+        } catch (NamingException x) {
+            throw new StoreUnavailableException("ldap store " + settings.name() + ": " + x.getMessage());
+        }
+    }
+
+    private static String text(Attributes a, String name, String fallback) throws NamingException {
+        Attribute v = a.get(name);
+        return v == null || v.get() == null ? fallback : v.get().toString();
     }
 
     /** Active Directory: not disabled and not expired; entries without these attributes are enabled. */

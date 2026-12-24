@@ -328,6 +328,80 @@ public final class RadiusServer implements AutoCloseable {
         return server;
     }
 
+    /**
+     * A store the users API reaches (ADR 0083): its id (default's by its name, a virtual server's own as {@code
+     * <virtual server>:<name>}), its name, the store when it is writable, the store when it can be searched (a
+     * directory, read-only), the virtual servers that ask it, and for a directory the writable store asked before it on
+     * every one of them ({@code blockIn}: where a user can be refused here while the directory still lets it in), or
+     * {@code null}.
+     */
+    public record UserStore(
+            String id,
+            String name,
+            io.radiusward.auth.EditableStore store,
+            io.radiusward.auth.SearchableStore directory,
+            java.util.List<String> virtualServers,
+            String blockIn) {}
+
+    /** The writable and the searchable stores of every virtual server, each once, in the order they come. */
+    public java.util.List<UserStore> userStores() {
+        java.util.Map<String, UserStore> out = new java.util.LinkedHashMap<>();
+        java.util.Map<String, java.util.Set<String>> before =
+                new java.util.HashMap<>(); // directory → writable before it
+        for (VirtualServers.VirtualServer v : virtualServers.all()) {
+            AccessHandler h = handlerOf(v.index());
+            if (!(h instanceof StoreAccessHandler s)) {
+                continue;
+            }
+            boolean own = v.index() > 0 && h != handler;
+            java.util.List<String> writableSoFar = new java.util.ArrayList<>();
+            for (String name : s.stores().order()) {
+                Object store = s.stores().stores().get(name);
+                String id = own ? v.name() + ":" + name : name;
+                io.radiusward.auth.EditableStore e = store instanceof io.radiusward.auth.EditableStore x ? x : null;
+                io.radiusward.auth.SearchableStore d = store instanceof io.radiusward.auth.SearchableStore x ? x : null;
+                if (e == null && d == null) {
+                    continue;
+                }
+                UserStore was = out.get(id);
+                java.util.List<String> vs =
+                        new java.util.ArrayList<>(was == null ? java.util.List.<String>of() : was.virtualServers());
+                vs.add(v.name());
+                out.put(id, new UserStore(id, name, e, d, java.util.List.copyOf(vs), null));
+                if (d != null && e == null) {
+                    java.util.Set<String> here = new java.util.LinkedHashSet<>(writableSoFar);
+                    before.merge(id, here, (x, y) -> {
+                        x.retainAll(y);
+                        return x;
+                    });
+                }
+                if (e != null) {
+                    writableSoFar.add(id);
+                }
+            }
+        }
+        java.util.List<UserStore> list = new java.util.ArrayList<>();
+        for (UserStore u : out.values()) {
+            java.util.Set<String> w = before.get(u.id());
+            list.add(
+                    w == null || w.isEmpty()
+                            ? u
+                            : new UserStore(
+                                    u.id(),
+                                    u.name(),
+                                    u.store(),
+                                    u.directory(),
+                                    u.virtualServers(),
+                                    w.iterator().next()));
+        }
+        return java.util.List.copyOf(list);
+    }
+
+    /** The dictionary the server encodes with: the users API checks reply items' names against it. */
+    io.radiusward.radius.dictionary.Dictionary dictionary() {
+        return dictionary;
+    }
+
     /** Virtual server {@code index}'s access handler; for tests. */
     AccessHandler handlerOf(int index) {
         return virtualServerHandlers == null ? handler : virtualServerHandlers.forVirtualServer(index);

@@ -26,7 +26,8 @@ the NAS must never become Accept because of it.
   bounded connection pool — no pool library, no ORM).
 - **Credentials**: `Cleartext-Password`, `Crypt-Password` (`$5$`/`$6$` SHA-crypt, `$2a$`/`$2b$`/`$2y$` bcrypt),
   `SSHA-Password`, `SSHA2-224/256/384/512-Password`, `PBKDF2-Password`, `NT-Password` (also for MS-CHAP, ADR 0024). All are verified by our own code on JDK
-  primitives — no runtime dependency; radiusward only verifies, never creates hashes. bcrypt is checked against
+  primitives — no runtime dependency; radiusward only verifies, never creates hashes (except `NT-Password` and
+  bcrypt for a writable SQL store, [ADR 0083](0083-users-of-an-sql-store-through-the-api.md)). bcrypt is checked against
   the published vectors and, in tests only, against Bouncy Castle over random passwords and salts. A bcrypt cost
   above `auth.bcrypt.max.cost` (14) is rejected without hashing, so one bad row cannot occupy a worker for minutes.
   argon2 is not supported (yescrypt, MD5-crypt and the legacy digests followed in [ADR 0048](0048-password-formats.md)); a user with only such a hash is rejected. CHAP uses `Cleartext-Password` and only for stores with
