@@ -202,15 +202,48 @@ jobs:
             "https://github.com/yannh/kubeconform/releases/download/$KUBECONFORM/kubeconform-linux-amd64.tar.gz"
           echo "$KUBECONFORM_SHA256  kubeconform.tar.gz" | sha256sum -c -
           tar xzf kubeconform.tar.gz kubeconform && sudo mv kubeconform /usr/local/bin/
+      # the schemas kubeconform reads, kept between runs: a failed download from GitHub fails no run once they are
+      # cached; a change to the chart (a resource kind it did not have) adds its schemas to a new cache
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/kubeconform
+          key: kubeconform-schemas-${{ env.KUBECONFORM }}-${{ hashFiles('deploy/helm/radiusward/**') }}
+          restore-keys: kubeconform-schemas-${{ env.KUBECONFORM }}-
+      - name: Schemas of the chart's custom resources (Prometheus Operator)
+        # read from the cache folder first: kubeconform asks the Kubernetes schemas first and does not cache their
+        # "not found", so without these it would ask GitHub on every run
+        run: |
+          crds=~/.cache/kubeconform/crds
+          for crd in monitoring.coreos.com/podmonitor_v1 monitoring.coreos.com/prometheusrule_v1; do
+            mkdir -p "$crds/$(dirname $crd)"
+            [ -s "$crds/$crd.json" ] || curl --proto "=https" --tlsv1.2 -fsSL --retry 5 --retry-all-errors \
+              -o "$crds/$crd.json" "https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/$crd.json"
+          done
       - name: Lint and validate (defaults, everything on; Kubernetes 1.31 and 1.35)
         run: |
           chart=deploy/helm/radiusward
+          cache=~/.cache/kubeconform
           for values in "" "-f $chart/ci/all-on-values.yaml"; do
             helm lint $chart $values
             for k8s in 1.31.0 1.35.0; do
-              helm template radiusward $chart $values | kubeconform -strict -summary -kubernetes-version $k8s \
-                -schema-location default \
-                -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+              # a schema not cached yet is downloaded; a failed download is tried again, a resource that is not
+              # valid fails at once
+              for attempt in 1 2 3; do
+                if helm template radiusward $chart $values | kubeconform -strict -summary -kubernetes-version $k8s \
+                    -cache $cache -schema-location "$cache/crds/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
+                    -schema-location default \
+                    -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+                    > kubeconform.out 2>&1; then
+                  cat kubeconform.out
+                  break
+                fi
+                cat kubeconform.out
+                if [ $attempt = 3 ] || ! grep -q 'failed downloading schema' kubeconform.out; then
+                  exit 1
+                fi
+                echo "a schema could not be downloaded: trying again in $((attempt * 10)) s"
+                sleep $((attempt * 10))
+              done
             done
           done
 
