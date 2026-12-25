@@ -141,6 +141,7 @@ public final class ServerMain {
                 management.handle("/pools", proxyApi);
                 management.handle("/loaded", new LoadedApi(configTokens, radiusServer)); // ADR 0080: read-only
                 management.handle("/tacacs/", new TacacsApi(configTokens, radiusServer)); // ADR 0080: rules, check
+                management.handle("/users", new UsersApi(configTokens, radiusServer)); // ADR 0083: SQL users
                 management.handle("/sinks", new SinksApi(configTokens, radiusServer)); // the sinks' state: read-only
             }
             radiusServer.authLog(config); // ADR 0058

@@ -2,7 +2,8 @@
 
 A built-in identity store that reads users from a database over plain JDBC, in the radcheck/radreply schema: per-user
 check and reply items, group membership, per-group check and reply items. It lets radiusward take over existing user
-tables without changing them. `radiusward-store-sql` is enabled with `auth.store.<name>.type = sql`; operators set it
+tables without changing them. With `auth.store.<name>.writable = true` (PostgreSQL), the RADIUS servers' `/users`
+API lists and changes its users as well ([ADR 0083](../../docs/adr/0083-users-of-an-sql-store-through-the-api.md)). `radiusward-store-sql` is enabled with `auth.store.<name>.type = sql`; operators set it
 up in a RADIUS server's settings, no code needed.
 
 **Stability:** Internal: published as a dependency of the distribution (`radiusward.jar`); it may change in any release.
@@ -19,6 +20,7 @@ with the keys below. To write an identity store of your own, use [`radiusward-au
 |---|---|
 | `SqlStoreProvider` | the `IdentityStoreProvider` for `type = sql`, registered in `META-INF/services` |
 | `SqlStore` | four parameterised queries per look-up on one pooled connection: the user's check and reply items, and the check and reply items of their groups (joined through `radusergroup`) |
+| `WritableSqlStore` | the store with `writable = true`: also an `EditableStore` (auth-api) — users listed, added, changed and deleted, one user's rows in one transaction after its version is checked under a row lock; `radiusward_user` created when missing |
 | `ConnectionPool` | a small bounded JDBC pool without dependencies: opened on demand, idle connections validated before use, failed ones closed |
 
 Tables (column names fixed, table names configurable with `table.<table>`):
@@ -38,6 +40,12 @@ CREATE TABLE radgroupreply (LIKE radgroupcheck INCLUDING ALL);
 CREATE INDEX ON radcheck (username);
 CREATE INDEX ON radreply (username);
 CREATE INDEX ON radusergroup (username);
+-- writable = true only: what the tables above have no place for (created by the store when missing)
+CREATE TABLE radiusward_group (groupname text PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now(),
+                               changed_at timestamptz NOT NULL DEFAULT now(), version bigint NOT NULL DEFAULT 0);
+CREATE TABLE radiusward_user (username text PRIMARY KEY, full_name text NOT NULL DEFAULT '',
+                              password_set_at timestamptz, created_at timestamptz NOT NULL DEFAULT now(),
+                              changed_at timestamptz NOT NULL DEFAULT now(), version bigint NOT NULL DEFAULT 0);
 ```
 
 - Four queries per look-up (items ordered by `id`, groups by `priority`), all parameterised; table names start with a letter or `_` and

@@ -30,13 +30,13 @@ import org.apache.logging.log4j.Logger;
  * existing FreeRADIUS setup), radiusward never creates or changes them. Four queries per look-up on one pooled
  * connection, each with the query timeout; table names can be changed ({@code table.radcheck}, …).
  */
-final class SqlStore implements IdentityStore {
+class SqlStore implements IdentityStore {
 
     private static final Logger LOG = LogManager.getLogger(SqlStore.class);
 
-    private final String name;
-    private final ConnectionPool pool;
-    private final int queryTimeoutSeconds;
+    final String name;
+    final ConnectionPool pool;
+    final int queryTimeoutSeconds;
     private final String checkSql;
     private final String replySql;
     private final String groupCheckSql;
@@ -71,7 +71,7 @@ final class SqlStore implements IdentityStore {
         LOG.info("identity store {}: SQL ({} tables), pool {}, timeout {} ms", name, schema, size, timeout.toMillis());
     }
 
-    private static String table(StoreContext context, String table) {
+    static String table(StoreContext context, String table) {
         String value = context.setting("table." + table, table);
         if (!value.matches("[A-Za-z_][A-Za-z0-9_.]*")) {
             throw new IllegalArgumentException(

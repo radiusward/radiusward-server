@@ -84,5 +84,6 @@
 | [0080](0080-what-each-server-loaded.md) | What each server loaded: its TACACS+ rules file (count, SHA-256, when, the last refused change and why) and its NAS entries (a checksum without secrets), reported to the configuration database and compared by `GET /loaded` | Accepted |
 | [0081](0081-tacacs-rules-read-and-checked.md) | TACACS+ rules read and checked through the API: `GET /tacacs/rules` as written with lines, the NAS entries nobody may log in to; `POST /tacacs/check` with the groups from the stores; the file stays their source | Accepted |
 | [0082](0082-closing-a-session-its-nas-no-longer-has.md) | Closing a session its NAS no longer has: `SessionClose` in the log, closed as the idle timeout would (state version 13), exported with `close_cause` operator; `POST /coa/close?session-key=` |
+| [0083](0083-users-of-an-sql-store-through-the-api.md) | Users of an SQL store changed through the API: `auth.store.<name>.writable`, the FreeRADIUS tables plus `radiusward_user`, NT-Password or bcrypt written by the server, versions with `If-Match`, `/users` on the management port | Accepted |
 
 Format: context, decision, consequences. A superseded ADR stays and links to its replacement.

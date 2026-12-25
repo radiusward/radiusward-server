@@ -26,6 +26,7 @@ Gradle: `compileOnly("io.radiusward:radiusward-auth-api")` for a plug-in (versio
 | Type | Role |
 |---|---|
 | `IdentityStore` | `lookup(userName)`: the user, empty if unknown, `StoreUnavailableException` if it cannot tell now (the request is then left unanswered, so an outage never becomes an Accept or a Reject); called from several worker threads at once |
+| `EditableStore` | optional, next to `IdentityStore`: a store whose users the RADIUS servers' `/users` API lists and changes (`list`, `get`, `groups`, `create`, `replace` with the version read, `delete`; `Refused` with 404, 409 or 412) — the SQL store with `writable = true` ([ADR 0083](../docs/adr/0083-users-of-an-sql-store-through-the-api.md)) |
 | `IdentityStoreProvider` | `type()` (what `auth.store.<name>.type` names) and `create(StoreContext)`; settings errors as `IllegalArgumentException`; `IdentityStoreProvider.of(type, factory)` makes one in code |
 | `StoreContext` | the store's name, its `auth.store.<name>.*` settings, the number of worker threads (size pools to it), `replyCheck` (what is wrong with a reply item, for a store that loads its users up front); the checked readers `setting`, `duration`, `bool`, `integer` and `required`, which report a bad value with its key |
 | `UserRecord`, `AttributeItem` | check items, reply items and groups, each as attribute name, operator and text value |

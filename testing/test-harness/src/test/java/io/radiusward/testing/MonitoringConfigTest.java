@@ -31,8 +31,10 @@ class MonitoringConfigTest {
     private static final Pattern EXPORTED = Pattern.compile("\"(radiusward_[a-z0-9_]+)\"");
 
     /** Quoted names in the code that look like metrics but are not. */
-    private static final Set<String> NOT_METRICS =
-            Set.of("radiusward_config"); // the configuration database's PostgreSQL schema (ADR 0074, V6a)
+    private static final Set<String> NOT_METRICS = Set.of(
+            "radiusward_config", // the configuration database's PostgreSQL schema (ADR 0074, V6a)
+            "radiusward_user", // a writable SQL store's tables of radiusward's own (ADR 0083)
+            "radiusward_group");
 
     private static final Pattern EXPR = Pattern.compile("\"expr\": \"((?:[^\"\\\\]|\\\\.)*)\"");
 
