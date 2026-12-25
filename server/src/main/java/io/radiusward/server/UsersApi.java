@@ -179,7 +179,7 @@ final class UsersApi implements HttpHandler {
                     case "POST" -> {
                         Map<String, Object> body = JsonApi.body(exchange);
                         String name = text(body, "name");
-                        long v = store.createGroup(group(body, name, null, true));
+                        long v = store.createGroup(groupOf(body, name, null, true));
                         answer(exchange, 201, name, v, null);
                     }
                     default -> HttpJson.error(exchange, 405, "GET or POST");
@@ -206,7 +206,7 @@ final class UsersApi implements HttpHandler {
                         if (version == null) {
                             return;
                         }
-                        long v = store.replaceGroup(group(JsonApi.body(exchange), name, was.get(), false), version);
+                        long v = store.replaceGroup(groupOf(JsonApi.body(exchange), name, was.get(), false), version);
                         answer(exchange, 200, name, v, null);
                     }
                     case "DELETE" -> {
@@ -444,7 +444,7 @@ final class UsersApi implements HttpHandler {
             throws IOException, ConfigWrites.Refused, StoreUnavailableException {
         Map<String, Object> body = JsonApi.body(exchange);
         String name = text(body, "name");
-        if (text(body, "logsInWith").equals("mac") && mac(name) != null) {
+        if (text(body, "logsInWith").equals("mac")) {
             name = mac(name, store.macFormat()); // as the NAS clients send it as User-Name
         }
         Written w = written(body, name, null, true);
@@ -704,7 +704,7 @@ final class UsersApi implements HttpHandler {
     }
 
     /** The group {@code body} describes, checked field by field (422 with every problem at once). */
-    EditableStore.StoredGroup group(
+    EditableStore.StoredGroup groupOf(
             Map<String, Object> body, String name, EditableStore.StoredGroup before, boolean creating)
             throws ConfigWrites.Refused {
         List<ConfigWrites.Problem> problems = new ArrayList<>();
@@ -828,9 +828,15 @@ final class UsersApi implements HttpHandler {
         return t.replaceAll("[^0-9A-Fa-f]", "").toLowerCase(Locale.ROOT);
     }
 
-    /** {@code text} (a MAC address) written as {@code format}: {@code aa:bb:cc:dd:ee:ff}, {@code AABBCCDDEEFF}, … */
+    /**
+     * {@code text} (a MAC address) written as {@code format}: {@code aa:bb:cc:dd:ee:ff}, {@code AABBCCDDEEFF}, …; a
+     * name that is no MAC address as it is.
+     */
     static String mac(String text, String format) {
         String hex = mac(text);
+        if (hex == null) {
+            return text;
+        }
         String out;
         if (format.contains(".")) {
             out = hex.substring(0, 4) + "." + hex.substring(4, 8) + "." + hex.substring(8);

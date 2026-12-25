@@ -24,6 +24,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -243,7 +245,9 @@ class UsersApiIT {
                                 + "Cisco-AVPair += \\\"ip:inacl#101=permit ip any any\\\"\"}",
                         null);
                 assertThat(made.statusCode()).as(made.body()).isEqualTo(201);
-                String password = made.body().replaceAll(".*\"password\":\"([^\"]+)\".*", "$1");
+                Matcher generated = Pattern.compile("\"password\":\"([^\"]+)\"").matcher(made.body());
+                assertThat(generated.find()).as(made.body()).isTrue();
+                String password = generated.group(1);
                 assertThat(password).matches("[A-Za-z0-9]{4}(-[A-Za-z0-9]{4}){3}");
                 EditableStore.StoredUser kept = memory.users.get("j.meyer");
                 assertThat(kept.checks())
@@ -389,6 +393,9 @@ class UsersApiIT {
                 assertThat(UsersApi.mac("aa:bb:cc:dd:ee:01", "AA-BB-CC-DD-EE-FF"))
                         .isEqualTo("AA-BB-CC-DD-EE-01");
                 assertThat(UsersApi.mac("AABBCCDDEE01", "aabb.ccdd.eeff")).isEqualTo("aabb.ccdd.ee01");
+                assertThat(UsersApi.mac("printer-2f", "aa:bb:cc:dd:ee:ff"))
+                        .as("a name that is no MAC address stays as it is")
+                        .isEqualTo("printer-2f");
 
                 // groups: the VLAN's three attributes, conditions, every problem at once, versions
                 var badGroup = send(

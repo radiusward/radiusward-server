@@ -37,6 +37,7 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
     private final String info;
     private final String groupInfo;
     private final String macFormat;
+    private final Sql sql;
     private volatile boolean ready;
 
     /** The forms a device's name may take ({@code mac.format}). */
@@ -66,6 +67,117 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
         if (!MAC_FORMATS.contains(macFormat)) {
             throw new IllegalArgumentException(
                     "auth.store." + name + ".mac.format: one of " + String.join(", ", MAC_FORMATS));
+        }
+        this.sql = new Sql();
+    }
+
+    /**
+     * Every statement, built once from the table names {@link SqlStore#table} has checked, as {@link SqlStore} does:
+     * nothing a request carries is ever part of the SQL.
+     */
+    private final class Sql {
+        final String createInfo = "CREATE TABLE IF NOT EXISTS " + info
+                + " (username text PRIMARY KEY, full_name text NOT NULL DEFAULT '', password_set_at timestamptz,"
+                + " created_at timestamptz NOT NULL DEFAULT now(), changed_at timestamptz NOT NULL DEFAULT now(),"
+                + " version bigint NOT NULL DEFAULT 0)";
+        final String createGroupInfo = "CREATE TABLE IF NOT EXISTS " + groupInfo
+                + " (groupname text PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now(),"
+                + " changed_at timestamptz NOT NULL DEFAULT now(), version bigint NOT NULL DEFAULT 0)";
+
+        private final String names = "SELECT username FROM " + check + " UNION SELECT username FROM " + reply
+                + " UNION SELECT username FROM " + userGroup + " UNION SELECT username FROM " + info;
+        private final String groupNames = "SELECT groupname FROM " + userGroup + " UNION SELECT groupname FROM "
+                + groupCheck + " UNION SELECT groupname FROM " + groupReply + " UNION SELECT groupname FROM "
+                + groupInfo;
+
+        /** Per {@link Kind}, by its ordinal: the count, and one page after a name. */
+        final List<String> count = new ArrayList<>();
+
+        final List<String> page = new ArrayList<>();
+
+        {
+            for (Kind kind : Kind.values()) {
+                String where = " WHERE (? = '' OR n.username ILIKE ? OR i.full_name ILIKE ?)"
+                        + " AND (? = '' OR EXISTS (SELECT 1 FROM " + userGroup + " m WHERE m.username = n.username"
+                        + " AND m.groupname = ?))"
+                        + switch (kind) {
+                            case PEOPLE -> " AND n.username !~ '" + MAC_NAME + "'";
+                            case DEVICES -> " AND n.username ~ '" + MAC_NAME + "'";
+                            case ALL -> "";
+                        };
+                String from = " FROM (" + names + ") n LEFT JOIN " + info + " i ON i.username = n.username";
+                count.add("SELECT count(*)" + from + where);
+                page.add("SELECT n.username" + from + where
+                        + " AND (?::text IS NULL OR n.username > ?) ORDER BY n.username LIMIT ?");
+            }
+        }
+
+        final String groups = "SELECT groupname FROM (" + groupNames + ") g ORDER BY 1";
+        final String checks = "SELECT username, attribute, op, value FROM " + check
+                + " WHERE username = ANY(?) ORDER BY username, id";
+        final String replies = "SELECT username, attribute, op, value FROM " + reply
+                + " WHERE username = ANY(?) ORDER BY username, id";
+        final String memberships = "SELECT username, groupname FROM " + userGroup
+                + " WHERE username = ANY(?) ORDER BY username, priority, groupname";
+        final String infos = "SELECT username, full_name, password_set_at, created_at, changed_at, version FROM " + info
+                + " WHERE username = ANY(?)";
+        final String insertInfo =
+                "INSERT INTO " + info + " (username, full_name, password_set_at, version) VALUES (?, ?, ?, 1)";
+        final String updateInfo =
+                "UPDATE " + info + " SET full_name = ?, version = ?, changed_at = now() WHERE username = ?";
+        final String updateInfoAndPassword = "UPDATE " + info
+                + " SET full_name = ?, version = ?, changed_at = now(), password_set_at = ? WHERE username = ?";
+        final List<String> deleteUser = List.of(
+                "DELETE FROM " + check + " WHERE username = ?",
+                "DELETE FROM " + reply + " WHERE username = ?",
+                "DELETE FROM " + userGroup + " WHERE username = ?",
+                "DELETE FROM " + info + " WHERE username = ?");
+        final String deleteChecks = deleteUser.get(0);
+        final String deleteChecksButPasswords =
+                "DELETE FROM " + check + " WHERE username = ? AND attribute NOT ILIKE '%-Password'";
+        final String deleteReplies = deleteUser.get(1);
+        final String deleteMemberships = deleteUser.get(2);
+        final String claimInfo =
+                "INSERT INTO " + info + " (username, version) VALUES (?, 0)" + " ON CONFLICT (username) DO NOTHING";
+        final String lockInfo = "SELECT version FROM " + info + " WHERE username = ? FOR UPDATE";
+        final String exists = "SELECT 1 FROM (" + names + ") n WHERE username = ? LIMIT 1";
+        final String insertCheck = "INSERT INTO " + check + " (username, attribute, op, value) VALUES (?, ?, ?, ?)";
+        final String insertReply = "INSERT INTO " + reply + " (username, attribute, op, value) VALUES (?, ?, ?, ?)";
+        final String insertMembership =
+                "INSERT INTO " + userGroup + " (username, groupname, priority) VALUES (?, ?, ?)";
+
+        /** Of every group, and of one ({@code groupname = ?}). */
+        final String groupChecks = groupItems(groupCheck, "");
+
+        final String groupChecksOf = groupItems(groupCheck, " WHERE groupname = ?");
+        final String groupReplies = groupItems(groupReply, "");
+        final String groupRepliesOf = groupItems(groupReply, " WHERE groupname = ?");
+        final String members = "SELECT groupname, count(DISTINCT username) FROM " + userGroup + " GROUP BY groupname";
+        final String membersOf = "SELECT groupname, count(DISTINCT username) FROM " + userGroup
+                + " WHERE groupname = ? GROUP BY groupname";
+        final String groupInfos = "SELECT groupname, changed_at, version FROM " + groupInfo;
+        final String groupInfosOf = "SELECT groupname, changed_at, version FROM " + groupInfo + " WHERE groupname = ?";
+
+        final String insertGroupInfo = "INSERT INTO " + groupInfo + " (groupname, version) VALUES (?, 1)";
+        final String updateGroupInfo =
+                "UPDATE " + groupInfo + " SET version = ?, changed_at = now() WHERE groupname = ?";
+        final List<String> deleteGroup = List.of(
+                "DELETE FROM " + groupCheck + " WHERE groupname = ?",
+                "DELETE FROM " + groupReply + " WHERE groupname = ?",
+                "DELETE FROM " + userGroup + " WHERE groupname = ?",
+                "DELETE FROM " + groupInfo + " WHERE groupname = ?");
+        final List<String> deleteGroupItems = deleteGroup.subList(0, 2);
+        final String groupExists = "SELECT 1 FROM (" + groupNames + ") g WHERE groupname = ? LIMIT 1";
+        final String claimGroupInfo = "INSERT INTO " + groupInfo + " (groupname, version) VALUES (?, 0)"
+                + " ON CONFLICT (groupname) DO NOTHING";
+        final String lockGroupInfo = "SELECT version FROM " + groupInfo + " WHERE groupname = ? FOR UPDATE";
+        final String insertGroupCheck =
+                "INSERT INTO " + groupCheck + " (groupname, attribute, op, value) VALUES (?, ?, ?, ?)";
+        final String insertGroupReply =
+                "INSERT INTO " + groupReply + " (groupname, attribute, op, value) VALUES (?, ?, ?, ?)";
+
+        private static String groupItems(String table, String where) {
+            return "SELECT groupname, attribute, op, value FROM " + table + where + " ORDER BY groupname, id";
         }
     }
 
@@ -115,25 +227,15 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
         if (ready) {
             return;
         }
-        try (PreparedStatement st = c.prepareStatement("CREATE TABLE IF NOT EXISTS " + info
-                + " (username text PRIMARY KEY, full_name text NOT NULL DEFAULT '', password_set_at timestamptz,"
-                + " created_at timestamptz NOT NULL DEFAULT now(), changed_at timestamptz NOT NULL DEFAULT now(),"
-                + " version bigint NOT NULL DEFAULT 0)")) {
+        try (PreparedStatement st = c.prepareStatement(sql.createInfo)) {
             st.setQueryTimeout(queryTimeoutSeconds);
             st.execute();
         }
-        try (PreparedStatement st = c.prepareStatement("CREATE TABLE IF NOT EXISTS " + groupInfo
-                + " (groupname text PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now(),"
-                + " changed_at timestamptz NOT NULL DEFAULT now(), version bigint NOT NULL DEFAULT 0)")) {
+        try (PreparedStatement st = c.prepareStatement(sql.createGroupInfo)) {
             st.setQueryTimeout(queryTimeoutSeconds);
             st.execute();
         }
         ready = true;
-    }
-
-    private String names() {
-        return "SELECT username FROM " + check + " UNION SELECT username FROM " + reply + " UNION SELECT username FROM "
-                + userGroup + " UNION SELECT username FROM " + info;
     }
 
     @Override
@@ -146,16 +248,10 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
         String q = query == null ? "" : query.strip();
         String g = group == null ? "" : group.strip();
         String like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
-        String where = " WHERE (? = '' OR n.username ILIKE ? OR i.full_name ILIKE ?)"
-                + " AND (? = '' OR EXISTS (SELECT 1 FROM " + userGroup + " m WHERE m.username = n.username"
-                + " AND m.groupname = ?))"
-                + (kind == Kind.PEOPLE
-                        ? " AND n.username !~ '" + MAC_NAME + "'"
-                        : kind == Kind.DEVICES ? " AND n.username ~ '" + MAC_NAME + "'" : "");
-        String from = " FROM (" + names() + ") n LEFT JOIN " + info + " i ON i.username = n.username";
+        int k = (kind == null ? Kind.ALL : kind).ordinal();
         return with(false, c -> {
             long total;
-            try (PreparedStatement st = c.prepareStatement("SELECT count(*)" + from + where)) {
+            try (PreparedStatement st = c.prepareStatement(sql.count.get(k))) {
                 st.setQueryTimeout(queryTimeoutSeconds);
                 bindFilter(st, q, like, g);
                 try (ResultSet r = st.executeQuery()) {
@@ -164,8 +260,7 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
                 }
             }
             List<String> page = new ArrayList<>();
-            try (PreparedStatement st = c.prepareStatement("SELECT n.username" + from + where
-                    + " AND (?::text IS NULL OR n.username > ?) ORDER BY n.username LIMIT ?")) {
+            try (PreparedStatement st = c.prepareStatement(sql.page.get(k))) {
                 st.setQueryTimeout(queryTimeoutSeconds);
                 int i = bindFilter(st, q, like, g);
                 st.setString(i++, after);
@@ -198,17 +293,11 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
         return with(false, c -> Optional.ofNullable(load(c, List.of(userName)).get(userName)));
     }
 
-    private String groupNames() {
-        return "SELECT groupname FROM " + userGroup + " UNION SELECT groupname FROM " + groupCheck
-                + " UNION SELECT groupname FROM " + groupReply + " UNION SELECT groupname FROM " + groupInfo;
-    }
-
     @Override
     public List<String> groups() throws StoreUnavailableException {
         return with(false, c -> {
             List<String> out = new ArrayList<>();
-            try (PreparedStatement st =
-                    c.prepareStatement("SELECT groupname FROM (" + groupNames() + ") g ORDER BY 1")) {
+            try (PreparedStatement st = c.prepareStatement(sql.groups)) {
                 st.setQueryTimeout(queryTimeoutSeconds);
                 try (ResultSet r = st.executeQuery()) {
                     while (r.next()) {
@@ -227,11 +316,10 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
             return out;
         }
         Array names = c.createArrayOf("text", userNames.toArray());
-        Map<String, List<AttributeItem>> checks = items(c, check, names);
-        Map<String, List<AttributeItem>> replies = items(c, reply, names);
+        Map<String, List<AttributeItem>> checks = items(c, sql.checks, names);
+        Map<String, List<AttributeItem>> replies = items(c, sql.replies, names);
         Map<String, List<String>> groups = new LinkedHashMap<>();
-        try (PreparedStatement st = c.prepareStatement("SELECT username, groupname FROM " + userGroup
-                + " WHERE username = ANY(?) ORDER BY username, priority, groupname")) {
+        try (PreparedStatement st = c.prepareStatement(sql.memberships)) {
             st.setQueryTimeout(queryTimeoutSeconds);
             st.setArray(1, names);
             try (ResultSet r = st.executeQuery()) {
@@ -242,8 +330,7 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
             }
         }
         Map<String, Object[]> infos = new LinkedHashMap<>();
-        try (PreparedStatement st = c.prepareStatement("SELECT username, full_name, password_set_at, created_at,"
-                + " changed_at, version FROM " + info + " WHERE username = ANY(?)")) {
+        try (PreparedStatement st = c.prepareStatement(sql.infos)) {
             st.setQueryTimeout(queryTimeoutSeconds);
             st.setArray(1, names);
             try (ResultSet r = st.executeQuery()) {
@@ -279,10 +366,9 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
         return out;
     }
 
-    private Map<String, List<AttributeItem>> items(Connection c, String table, Array names) throws SQLException {
+    private Map<String, List<AttributeItem>> items(Connection c, String query, Array names) throws SQLException {
         Map<String, List<AttributeItem>> out = new LinkedHashMap<>();
-        try (PreparedStatement st = c.prepareStatement("SELECT username, attribute, op, value FROM " + table
-                + " WHERE username = ANY(?) ORDER BY username, id")) {
+        try (PreparedStatement st = c.prepareStatement(query)) {
             st.setQueryTimeout(queryTimeoutSeconds);
             st.setArray(1, names);
             try (ResultSet r = st.executeQuery()) {
@@ -307,8 +393,7 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
                 throw new Refused(409, "a user " + user.name() + " exists already");
             }
             write(c, user, false);
-            try (PreparedStatement st = c.prepareStatement("INSERT INTO " + info + " (username, full_name,"
-                    + " password_set_at, version) VALUES (?, ?, ?, 1)")) {
+            try (PreparedStatement st = c.prepareStatement(sql.insertInfo)) {
                 st.setQueryTimeout(queryTimeoutSeconds);
                 st.setString(1, user.name());
                 st.setString(2, user.fullName());
@@ -324,8 +409,7 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
         return with(true, c -> {
             long now = lock(c, user.name(), version);
             write(c, user, keepPassword);
-            try (PreparedStatement st = c.prepareStatement("UPDATE " + info + " SET full_name = ?, version = ?,"
-                    + " changed_at = now()" + (keepPassword ? "" : ", password_set_at = ?") + " WHERE username = ?")) {
+            try (PreparedStatement st = c.prepareStatement(keepPassword ? sql.updateInfo : sql.updateInfoAndPassword)) {
                 st.setQueryTimeout(queryTimeoutSeconds);
                 int i = 1;
                 st.setString(i++, user.fullName());
@@ -344,8 +428,8 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
     public void delete(String userName, long version) throws StoreUnavailableException {
         with(true, c -> {
             lock(c, userName, version);
-            for (String table : List.of(check, reply, userGroup, info)) {
-                try (PreparedStatement st = c.prepareStatement("DELETE FROM " + table + " WHERE username = ?")) {
+            for (String statement : sql.deleteUser) {
+                try (PreparedStatement st = c.prepareStatement(statement)) {
                     st.setQueryTimeout(queryTimeoutSeconds);
                     st.setString(1, userName);
                     st.executeUpdate();
@@ -363,14 +447,12 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
         if (!exists(c, userName)) {
             throw new Refused(404, "no user " + userName);
         }
-        try (PreparedStatement st = c.prepareStatement(
-                "INSERT INTO " + info + " (username, version) VALUES (?, 0)" + " ON CONFLICT (username) DO NOTHING")) {
+        try (PreparedStatement st = c.prepareStatement(sql.claimInfo)) {
             st.setQueryTimeout(queryTimeoutSeconds);
             st.setString(1, userName);
             st.executeUpdate();
         }
-        try (PreparedStatement st =
-                c.prepareStatement("SELECT version FROM " + info + " WHERE username = ? FOR UPDATE")) {
+        try (PreparedStatement st = c.prepareStatement(sql.lockInfo)) {
             st.setQueryTimeout(queryTimeoutSeconds);
             st.setString(1, userName);
             try (ResultSet r = st.executeQuery()) {
@@ -386,8 +468,7 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
     }
 
     private boolean exists(Connection c, String userName) throws SQLException {
-        try (PreparedStatement st =
-                c.prepareStatement("SELECT 1 FROM (" + names() + ") n WHERE username = ? LIMIT 1")) {
+        try (PreparedStatement st = c.prepareStatement(sql.exists)) {
             st.setQueryTimeout(queryTimeoutSeconds);
             st.setString(1, userName);
             try (ResultSet r = st.executeQuery()) {
@@ -399,23 +480,18 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
     /** The user's rows replaced by {@code user}'s; {@code keepPassword}: its password rows stay. */
     private void write(Connection c, StoredUser user, boolean keepPassword) throws SQLException {
         String n = user.name();
-        delete(
-                c,
-                "DELETE FROM " + check + " WHERE username = ?"
-                        + (keepPassword ? " AND attribute NOT ILIKE '%-Password'" : ""),
-                n);
-        delete(c, "DELETE FROM " + reply + " WHERE username = ?", n);
-        delete(c, "DELETE FROM " + userGroup + " WHERE username = ?", n);
+        delete(c, keepPassword ? sql.deleteChecksButPasswords : sql.deleteChecks, n);
+        delete(c, sql.deleteReplies, n);
+        delete(c, sql.deleteMemberships, n);
         insert(
                 c,
-                check,
+                sql.insertCheck,
                 n,
                 keepPassword
                         ? user.checks().stream().filter(i -> !isPassword(i)).toList()
                         : user.checks());
-        insert(c, reply, n, user.replies());
-        try (PreparedStatement st =
-                c.prepareStatement("INSERT INTO " + userGroup + " (username, groupname, priority) VALUES (?, ?, ?)")) {
+        insert(c, sql.insertReply, n, user.replies());
+        try (PreparedStatement st = c.prepareStatement(sql.insertMembership)) {
             st.setQueryTimeout(queryTimeoutSeconds);
             int priority = 1;
             for (String g : user.groups()) {
@@ -428,17 +504,17 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
         }
     }
 
-    private void delete(Connection c, String sql, String userName) throws SQLException {
-        try (PreparedStatement st = c.prepareStatement(sql)) {
+    private void delete(Connection c, String statement, String userName) throws SQLException {
+        try (PreparedStatement st = c.prepareStatement(statement)) {
             st.setQueryTimeout(queryTimeoutSeconds);
             st.setString(1, userName);
             st.executeUpdate();
         }
     }
 
-    private void insert(Connection c, String table, String userName, List<AttributeItem> items) throws SQLException {
-        try (PreparedStatement st =
-                c.prepareStatement("INSERT INTO " + table + " (username, attribute, op, value) VALUES (?, ?, ?, ?)")) {
+    private void insert(Connection c, String statement, String userName, List<AttributeItem> items)
+            throws SQLException {
+        try (PreparedStatement st = c.prepareStatement(statement)) {
             st.setQueryTimeout(queryTimeoutSeconds);
             for (AttributeItem i : items) {
                 st.setString(1, userName);
@@ -473,12 +549,11 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
 
     /** Every group, or only {@code only}: its items, members and version. */
     private Map<String, StoredGroup> loadGroups(Connection c, String only) throws SQLException {
-        String where = only == null ? "" : " WHERE groupname = ?";
-        Map<String, List<AttributeItem>> checks = groupItems(c, groupCheck, where, only);
-        Map<String, List<AttributeItem>> replies = groupItems(c, groupReply, where, only);
+        boolean one = only != null;
+        Map<String, List<AttributeItem>> checks = groupItems(c, one ? sql.groupChecksOf : sql.groupChecks, only);
+        Map<String, List<AttributeItem>> replies = groupItems(c, one ? sql.groupRepliesOf : sql.groupReplies, only);
         Map<String, Long> members = new LinkedHashMap<>();
-        try (PreparedStatement st = c.prepareStatement(
-                "SELECT groupname, count(DISTINCT username) FROM " + userGroup + where + " GROUP BY groupname")) {
+        try (PreparedStatement st = c.prepareStatement(one ? sql.membersOf : sql.members)) {
             st.setQueryTimeout(queryTimeoutSeconds);
             if (only != null) {
                 st.setString(1, only);
@@ -490,8 +565,7 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
             }
         }
         Map<String, Object[]> infos = new LinkedHashMap<>();
-        try (PreparedStatement st =
-                c.prepareStatement("SELECT groupname, changed_at, version FROM " + groupInfo + where)) {
+        try (PreparedStatement st = c.prepareStatement(one ? sql.groupInfosOf : sql.groupInfos)) {
             st.setQueryTimeout(queryTimeoutSeconds);
             if (only != null) {
                 st.setString(1, only);
@@ -523,11 +597,9 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
         return out;
     }
 
-    private Map<String, List<AttributeItem>> groupItems(Connection c, String table, String where, String only)
-            throws SQLException {
+    private Map<String, List<AttributeItem>> groupItems(Connection c, String query, String only) throws SQLException {
         Map<String, List<AttributeItem>> out = new LinkedHashMap<>();
-        try (PreparedStatement st = c.prepareStatement(
-                "SELECT groupname, attribute, op, value FROM " + table + where + " ORDER BY groupname, id")) {
+        try (PreparedStatement st = c.prepareStatement(query)) {
             st.setQueryTimeout(queryTimeoutSeconds);
             if (only != null) {
                 st.setString(1, only);
@@ -550,8 +622,7 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
                 throw new Refused(409, "a group " + group.name() + " exists already");
             }
             writeGroup(c, group);
-            try (PreparedStatement st =
-                    c.prepareStatement("INSERT INTO " + groupInfo + " (groupname, version) VALUES (?, 1)")) {
+            try (PreparedStatement st = c.prepareStatement(sql.insertGroupInfo)) {
                 st.setQueryTimeout(queryTimeoutSeconds);
                 st.setString(1, group.name());
                 st.executeUpdate();
@@ -565,8 +636,7 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
         return with(true, c -> {
             long now = lockGroup(c, group.name(), version);
             writeGroup(c, group);
-            try (PreparedStatement st = c.prepareStatement(
-                    "UPDATE " + groupInfo + " SET version = ?, changed_at = now() WHERE groupname = ?")) {
+            try (PreparedStatement st = c.prepareStatement(sql.updateGroupInfo)) {
                 st.setQueryTimeout(queryTimeoutSeconds);
                 st.setLong(1, now + 1);
                 st.setString(2, group.name());
@@ -580,8 +650,8 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
     public void deleteGroup(String groupName, long version) throws StoreUnavailableException {
         with(true, c -> {
             lockGroup(c, groupName, version);
-            for (String table : List.of(groupCheck, groupReply, userGroup, groupInfo)) {
-                try (PreparedStatement st = c.prepareStatement("DELETE FROM " + table + " WHERE groupname = ?")) {
+            for (String statement : sql.deleteGroup) {
+                try (PreparedStatement st = c.prepareStatement(statement)) {
                     st.setQueryTimeout(queryTimeoutSeconds);
                     st.setString(1, groupName);
                     st.executeUpdate();
@@ -592,8 +662,7 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
     }
 
     private boolean groupExists(Connection c, String groupName) throws SQLException {
-        try (PreparedStatement st =
-                c.prepareStatement("SELECT 1 FROM (" + groupNames() + ") g WHERE groupname = ?" + " LIMIT 1")) {
+        try (PreparedStatement st = c.prepareStatement(sql.groupExists)) {
             st.setQueryTimeout(queryTimeoutSeconds);
             st.setString(1, groupName);
             try (ResultSet r = st.executeQuery()) {
@@ -607,14 +676,12 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
         if (!groupExists(c, groupName)) {
             throw new Refused(404, "no group " + groupName);
         }
-        try (PreparedStatement st = c.prepareStatement("INSERT INTO " + groupInfo
-                + " (groupname, version) VALUES (?, 0)" + " ON CONFLICT (groupname) DO NOTHING")) {
+        try (PreparedStatement st = c.prepareStatement(sql.claimGroupInfo)) {
             st.setQueryTimeout(queryTimeoutSeconds);
             st.setString(1, groupName);
             st.executeUpdate();
         }
-        try (PreparedStatement st =
-                c.prepareStatement("SELECT version FROM " + groupInfo + " WHERE groupname = ? FOR UPDATE")) {
+        try (PreparedStatement st = c.prepareStatement(sql.lockGroupInfo)) {
             st.setQueryTimeout(queryTimeoutSeconds);
             st.setString(1, groupName);
             try (ResultSet r = st.executeQuery()) {
@@ -630,21 +697,20 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
     }
 
     private void writeGroup(Connection c, StoredGroup group) throws SQLException {
-        for (String[] t : new String[][] {{groupCheck, "c"}, {groupReply, "r"}}) {
-            try (PreparedStatement st = c.prepareStatement("DELETE FROM " + t[0] + " WHERE groupname = ?")) {
+        for (String statement : sql.deleteGroupItems) {
+            try (PreparedStatement st = c.prepareStatement(statement)) {
                 st.setQueryTimeout(queryTimeoutSeconds);
                 st.setString(1, group.name());
                 st.executeUpdate();
             }
         }
-        insertGroup(c, groupCheck, group.name(), group.checks());
-        insertGroup(c, groupReply, group.name(), group.replies());
+        insertGroup(c, sql.insertGroupCheck, group.name(), group.checks());
+        insertGroup(c, sql.insertGroupReply, group.name(), group.replies());
     }
 
-    private void insertGroup(Connection c, String table, String groupName, List<AttributeItem> items)
+    private void insertGroup(Connection c, String statement, String groupName, List<AttributeItem> items)
             throws SQLException {
-        try (PreparedStatement st =
-                c.prepareStatement("INSERT INTO " + table + " (groupname, attribute, op, value) VALUES (?, ?, ?, ?)")) {
+        try (PreparedStatement st = c.prepareStatement(statement)) {
             st.setQueryTimeout(queryTimeoutSeconds);
             for (AttributeItem i : items) {
                 st.setString(1, groupName);
