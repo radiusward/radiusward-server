@@ -158,6 +158,9 @@ final class TacacsAuthorizer extends SlotWorker {
         }
         String remote = text(b, request.remoteAddressOffset(), request.remoteAddressLength());
         Tracer tracer = slots.tracer();
+        String shownCmd = cmd;
+        String shownService = service;
+        int privilege = request.privilegeLevel();
         Tracer.Trace trace = tracer == null
                 ? null
                 : tracer.startTacacs(
@@ -165,10 +168,12 @@ final class TacacsAuthorizer extends SlotWorker {
                         device,
                         remote,
                         virtualServers.apply(slots.device[slot]),
-                        "TACACS+ authorization of "
-                                + (cmd == null || cmd.isEmpty() ? "a shell" : TacacsRules.commandLine(cmd, cmdArgs))
-                                + (service == null ? "" : ", service " + service)
-                                + ", privilege " + request.privilegeLevel()
+                        () -> "TACACS+ authorization of "
+                                + (shownCmd == null || shownCmd.isEmpty()
+                                        ? "a shell"
+                                        : Tracer.withoutSecrets(TacacsRules.commandLine(shownCmd, cmdArgs)))
+                                + (shownService == null ? "" : ", service " + shownService)
+                                + ", privilege " + privilege
                                 + (remote.isEmpty() ? "" : ", from " + remote));
         List<String> userGroups;
         try {

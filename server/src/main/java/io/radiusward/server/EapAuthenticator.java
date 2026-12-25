@@ -148,7 +148,7 @@ final class EapAuthenticator {
         EapConversations.Conversation c = round.conversation;
         Tracer.Trace trace = context.trace();
         if (trace != null) { // the rounds of one conversation share an id, numbered from 1
-            if (c.traceId == null) {
+            if (c.traceId == null && !trace.overCap) { // past the cap: only a conversation traced already goes on
                 c.traceId = Tracer.conversationId(clockMillis.getAsLong());
             }
             trace.conversation = c.traceId;

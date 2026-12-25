@@ -272,6 +272,7 @@ final class AuthLog implements AutoCloseable {
 
     private final ArrayBlockingQueue<Tracer.Row> traces = new ArrayBlockingQueue<>(1_000);
     private final AtomicLong tracesDropped = new AtomicLong();
+    private final AtomicLong tracesWritten = new AtomicLong();
     private java.time.Duration traceRetention = java.time.Duration.ofDays(7);
     private boolean tracesReady;
     private long tracesSweptAt;
@@ -363,6 +364,7 @@ final class AuthLog implements AutoCloseable {
                     }
                     s.executeBatch();
                 }
+                tracesWritten.addAndGet(batch.size());
             }
             if (sweep) {
                 try (PreparedStatement s = c.prepareStatement(tracesDelete)) {
@@ -460,6 +462,9 @@ final class AuthLog implements AutoCloseable {
             } finally {
                 batch.clear();
             }
+        }
+        if (url != null) {
+            writeTraces(); // those finished while the last entries were written
         }
     }
 
@@ -613,6 +618,11 @@ final class AuthLog implements AutoCloseable {
         w.sample(written(), "server", radiusServer, "result", "written");
         w.sample(dropped(), "server", radiusServer, "result", "dropped");
         w.sample(failed(), "server", radiusServer, "result", "failed");
+        if (url != null) {
+            w.counter("radiusward_server_trace_rows_total", "Request traces kept in the database (ADR 0052)");
+            w.sample(tracesWritten.get(), "server", radiusServer, "result", "written");
+            w.sample(tracesDropped.get(), "server", radiusServer, "result", "dropped");
+        }
     }
 
     /** Writes what is queued, then stops. */
