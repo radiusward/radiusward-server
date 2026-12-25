@@ -550,8 +550,9 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
     /** Every group, or only {@code only}: its items, members and version. */
     private Map<String, StoredGroup> loadGroups(Connection c, String only) throws SQLException {
         boolean one = only != null;
-        Map<String, List<AttributeItem>> checks = groupItems(c, one ? sql.groupChecksOf : sql.groupChecks, only);
-        Map<String, List<AttributeItem>> replies = groupItems(c, one ? sql.groupRepliesOf : sql.groupReplies, only);
+        Map<String, List<AttributeItem>> checks = storedGroupItems(c, one ? sql.groupChecksOf : sql.groupChecks, only);
+        Map<String, List<AttributeItem>> replies =
+                storedGroupItems(c, one ? sql.groupRepliesOf : sql.groupReplies, only);
         Map<String, Long> members = new LinkedHashMap<>();
         try (PreparedStatement st = c.prepareStatement(one ? sql.membersOf : sql.members)) {
             st.setQueryTimeout(queryTimeoutSeconds);
@@ -597,7 +598,8 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
         return out;
     }
 
-    private Map<String, List<AttributeItem>> groupItems(Connection c, String query, String only) throws SQLException {
+    private Map<String, List<AttributeItem>> storedGroupItems(Connection c, String query, String only)
+            throws SQLException {
         Map<String, List<AttributeItem>> out = new LinkedHashMap<>();
         try (PreparedStatement st = c.prepareStatement(query)) {
             st.setQueryTimeout(queryTimeoutSeconds);
