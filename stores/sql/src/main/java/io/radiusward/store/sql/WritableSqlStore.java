@@ -19,7 +19,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * The SQL store with {@code writable = true} (ADR 0083): its users listed and changed through the users API, in the
@@ -84,6 +86,20 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
                 + " (groupname text PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now(),"
                 + " changed_at timestamptz NOT NULL DEFAULT now(), version bigint NOT NULL DEFAULT 0)";
 
+        /**
+         * Users and groups take their versions from one sequence, as virtual servers do: a user deleted and created
+         * again never gets a version a client may still hold.
+         */
+        private final String versions = info + "_version";
+
+        final String createVersions = "CREATE SEQUENCE IF NOT EXISTS " + versions;
+        /** The sequence past every version already written, for tables that were there before it. */
+        final String catchUpVersions = "SELECT setval('" + versions + "', greatest((SELECT last_value FROM " + versions
+                + "), (SELECT coalesce(max(version), 0) FROM " + info + "), (SELECT coalesce(max(version), 0) FROM "
+                + groupInfo + "), 1))";
+
+        private final String nextVersion = "nextval('" + versions + "')";
+
         private final String names = "SELECT username FROM " + check + " UNION SELECT username FROM " + reply
                 + " UNION SELECT username FROM " + userGroup + " UNION SELECT username FROM " + info;
         private final String groupNames = "SELECT groupname FROM " + userGroup + " UNION SELECT groupname FROM "
@@ -121,12 +137,14 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
                 + " WHERE username = ANY(?) ORDER BY username, priority, groupname";
         final String infos = "SELECT username, full_name, password_set_at, created_at, changed_at, version FROM " + info
                 + " WHERE username = ANY(?)";
-        final String insertInfo =
-                "INSERT INTO " + info + " (username, full_name, password_set_at, version) VALUES (?, ?, ?, 1)";
-        final String updateInfo =
-                "UPDATE " + info + " SET full_name = ?, version = ?, changed_at = now() WHERE username = ?";
-        final String updateInfoAndPassword = "UPDATE " + info
-                + " SET full_name = ?, version = ?, changed_at = now(), password_set_at = ? WHERE username = ?";
+        /** No row when another create of the name came first: it waits for that one's commit, then finds it. */
+        final String insertInfo = "INSERT INTO " + info + " (username, full_name, password_set_at, version)"
+                + " VALUES (?, ?, ?, " + nextVersion + ") ON CONFLICT (username) DO NOTHING RETURNING version";
+
+        final String updateInfo = "UPDATE " + info + " SET full_name = ?, version = " + nextVersion
+                + ", changed_at = now() WHERE username = ? RETURNING version";
+        final String updateInfoAndPassword = "UPDATE " + info + " SET full_name = ?, version = " + nextVersion
+                + ", changed_at = now(), password_set_at = ? WHERE username = ? RETURNING version";
         final List<String> deleteUser = List.of(
                 "DELETE FROM " + check + " WHERE username = ?",
                 "DELETE FROM " + reply + " WHERE username = ?",
@@ -158,9 +176,15 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
         final String groupInfos = "SELECT groupname, changed_at, version FROM " + groupInfo;
         final String groupInfosOf = "SELECT groupname, changed_at, version FROM " + groupInfo + " WHERE groupname = ?";
 
-        final String insertGroupInfo = "INSERT INTO " + groupInfo + " (groupname, version) VALUES (?, 1)";
-        final String updateGroupInfo =
-                "UPDATE " + groupInfo + " SET version = ?, changed_at = now() WHERE groupname = ?";
+        final String insertGroupInfo = "INSERT INTO " + groupInfo + " (groupname, version) VALUES (?, " + nextVersion
+                + ") ON CONFLICT (groupname) DO NOTHING RETURNING version";
+        final String updateGroupInfo = "UPDATE " + groupInfo + " SET version = " + nextVersion
+                + ", changed_at = now() WHERE groupname = ? RETURNING version";
+        /** A group's members get new versions when it goes: a change read before would bring the group back. */
+        final String touchMembers = "INSERT INTO " + info + " (username, version) SELECT username, " + nextVersion
+                + " FROM (SELECT DISTINCT username FROM " + userGroup + " WHERE groupname = ?) m"
+                + " ON CONFLICT (username) DO UPDATE SET version = EXCLUDED.version, changed_at = now()";
+
         final List<String> deleteGroup = List.of(
                 "DELETE FROM " + groupCheck + " WHERE groupname = ?",
                 "DELETE FROM " + groupReply + " WHERE groupname = ?",
@@ -215,6 +239,9 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
             }
             broken = false;
             return out;
+        } catch (Refused e) {
+            broken = false; // a 404, 409 or 412: rolled back, the connection is as good as before
+            throw e;
         } catch (SQLException e) {
             throw new StoreUnavailableException("store " + name + ": " + e.getMessage(), e);
         } finally {
@@ -227,15 +254,22 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
         if (ready) {
             return;
         }
-        try (PreparedStatement st = c.prepareStatement(sql.createInfo)) {
-            st.setQueryTimeout(queryTimeoutSeconds);
-            st.execute();
+        synchronized (this) {
+            if (ready) {
+                return;
+            }
+            for (String statement : List.of(sql.createInfo, sql.createGroupInfo, sql.createVersions)) {
+                try (PreparedStatement st = c.prepareStatement(statement)) {
+                    st.setQueryTimeout(queryTimeoutSeconds);
+                    st.execute();
+                }
+            }
+            try (PreparedStatement st = c.prepareStatement(sql.catchUpVersions)) {
+                st.setQueryTimeout(queryTimeoutSeconds);
+                st.executeQuery().close();
+            }
+            ready = true;
         }
-        try (PreparedStatement st = c.prepareStatement(sql.createGroupInfo)) {
-            st.setQueryTimeout(queryTimeoutSeconds);
-            st.execute();
-        }
-        ready = true;
     }
 
     @Override
@@ -249,6 +283,7 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
         String g = group == null ? "" : group.strip();
         String like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
         int k = (kind == null ? Kind.ALL : kind).ordinal();
+        int size = Math.max(1, limit);
         return with(false, c -> {
             long total;
             try (PreparedStatement st = c.prepareStatement(sql.count.get(k))) {
@@ -265,17 +300,19 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
                 int i = bindFilter(st, q, like, g);
                 st.setString(i++, after);
                 st.setString(i++, after);
-                st.setInt(i, limit + 1);
+                st.setInt(i, size + 1);
                 try (ResultSet r = st.executeQuery()) {
                     while (r.next()) {
                         page.add(r.getString(1));
                     }
                 }
             }
-            String next = page.size() > limit ? page.get(limit - 1) : null;
-            List<String> shown = page.subList(0, Math.min(limit, page.size()));
+            String next = page.size() > size ? page.get(size - 1) : null;
+            List<String> shown = page.subList(0, Math.min(size, page.size()));
             Map<String, StoredUser> users = load(c, shown);
-            return new Page(shown.stream().map(users::get).toList(), total, next);
+            // one deleted between the page and its rows is left out
+            return new Page(
+                    shown.stream().map(users::get).filter(Objects::nonNull).toList(), total, next);
         });
     }
 
@@ -392,35 +429,34 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
             if (exists(c, user.name())) {
                 throw new Refused(409, "a user " + user.name() + " exists already");
             }
-            write(c, user, false);
+            long version;
             try (PreparedStatement st = c.prepareStatement(sql.insertInfo)) {
                 st.setQueryTimeout(queryTimeoutSeconds);
                 st.setString(1, user.name());
                 st.setString(2, user.fullName());
                 st.setTimestamp(3, hasPassword(user.checks()) ? Timestamp.from(Instant.now()) : null);
-                st.executeUpdate();
+                version = returned(st, () -> new Refused(409, "a user " + user.name() + " exists already"));
             }
-            return 1L;
+            write(c, user, false);
+            return version;
         });
     }
 
     @Override
     public long replace(StoredUser user, long version, boolean keepPassword) throws StoreUnavailableException {
         return with(true, c -> {
-            long now = lock(c, user.name(), version);
+            lock(c, user.name(), version);
             write(c, user, keepPassword);
             try (PreparedStatement st = c.prepareStatement(keepPassword ? sql.updateInfo : sql.updateInfoAndPassword)) {
                 st.setQueryTimeout(queryTimeoutSeconds);
                 int i = 1;
                 st.setString(i++, user.fullName());
-                st.setLong(i++, now + 1);
                 if (!keepPassword) {
                     st.setTimestamp(i++, hasPassword(user.checks()) ? Timestamp.from(Instant.now()) : null);
                 }
                 st.setString(i, user.name());
-                st.executeUpdate();
+                return returned(st, () -> new Refused(404, "no user " + user.name()));
             }
-            return now + 1;
         });
     }
 
@@ -456,7 +492,9 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
             st.setQueryTimeout(queryTimeoutSeconds);
             st.setString(1, userName);
             try (ResultSet r = st.executeQuery()) {
-                r.next();
+                if (!r.next()) { // deleted while this waited for its lock
+                    throw new Refused(404, "no user " + userName);
+                }
                 long current = r.getLong(1);
                 if (current != version) {
                     throw new Refused(
@@ -464,6 +502,16 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
                 }
                 return current;
             }
+        }
+    }
+
+    /** The version a {@code RETURNING version} statement gave; {@code none} when it touched no row. */
+    private static long returned(PreparedStatement st, Supplier<Refused> none) throws SQLException {
+        try (ResultSet r = st.executeQuery()) {
+            if (!r.next()) {
+                throw none.get();
+            }
+            return r.getLong(1);
         }
     }
 
@@ -623,28 +671,27 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
             if (groupExists(c, group.name())) {
                 throw new Refused(409, "a group " + group.name() + " exists already");
             }
-            writeGroup(c, group);
+            long version;
             try (PreparedStatement st = c.prepareStatement(sql.insertGroupInfo)) {
                 st.setQueryTimeout(queryTimeoutSeconds);
                 st.setString(1, group.name());
-                st.executeUpdate();
+                version = returned(st, () -> new Refused(409, "a group " + group.name() + " exists already"));
             }
-            return 1L;
+            writeGroup(c, group);
+            return version;
         });
     }
 
     @Override
     public long replaceGroup(StoredGroup group, long version) throws StoreUnavailableException {
         return with(true, c -> {
-            long now = lockGroup(c, group.name(), version);
+            lockGroup(c, group.name(), version);
             writeGroup(c, group);
             try (PreparedStatement st = c.prepareStatement(sql.updateGroupInfo)) {
                 st.setQueryTimeout(queryTimeoutSeconds);
-                st.setLong(1, now + 1);
-                st.setString(2, group.name());
-                st.executeUpdate();
+                st.setString(1, group.name());
+                return returned(st, () -> new Refused(404, "no group " + group.name()));
             }
-            return now + 1;
         });
     }
 
@@ -652,6 +699,11 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
     public void deleteGroup(String groupName, long version) throws StoreUnavailableException {
         with(true, c -> {
             lockGroup(c, groupName, version);
+            try (PreparedStatement st = c.prepareStatement(sql.touchMembers)) {
+                st.setQueryTimeout(queryTimeoutSeconds);
+                st.setString(1, groupName);
+                st.executeUpdate();
+            }
             for (String statement : sql.deleteGroup) {
                 try (PreparedStatement st = c.prepareStatement(statement)) {
                     st.setQueryTimeout(queryTimeoutSeconds);
@@ -687,7 +739,9 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
             st.setQueryTimeout(queryTimeoutSeconds);
             st.setString(1, groupName);
             try (ResultSet r = st.executeQuery()) {
-                r.next();
+                if (!r.next()) { // deleted while this waited for its lock
+                    throw new Refused(404, "no group " + groupName);
+                }
                 long current = r.getLong(1);
                 if (current != version) {
                     throw new Refused(

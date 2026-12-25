@@ -13,7 +13,8 @@ import java.util.regex.Pattern;
  * Verifies bcrypt hashes ({@code $2a$}, {@code $2b$}, {@code $2y$}): Blowfish with the expensive key schedule,
  * {@code 2^cost} rounds over a 16-byte salt, "OrpheanBeholderScryDoubt" encrypted 64 times, 23 bytes kept. The key is
  * the password and a terminating zero byte, at most 72 bytes; RADIUS passwords (≤ 128 bytes) never reach the length
- * where the three prefixes differ. Only verification: radiusward never creates password hashes.
+ * where the three prefixes differ. {@link #create} writes {@code $2b$} hashes for the users API (ADR 0083), which
+ * refuses a password over 72 bytes for them.
  */
 final class BCrypt {
 

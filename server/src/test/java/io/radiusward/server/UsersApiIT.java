@@ -381,6 +381,62 @@ class UsersApiIT {
                 assertThat(Logins.pap(port, SECRET, "aabbccddee01", "aabbccddee01"))
                         .as("blocked")
                         .isEqualTo(3);
+                // a disabled device stays a device, found in any notation of its MAC
+                var disabled = send(client, TOKEN, "GET", api + "/staff/AA:BB:CC:DD:EE:01", null, null);
+                assertThat(disabled.statusCode()).as(disabled.body()).isEqualTo(200);
+                assertThat(disabled.body())
+                        .contains("\"name\":\"aabbccddee01\"")
+                        .contains("\"logsInWith\":\"mac\"");
+                assertThat(send(
+                                        client,
+                                        TOKEN,
+                                        "POST",
+                                        api + "/staff",
+                                        "{\"name\":\"AA-BB-CC-DD-EE-01\",\"password\":\"Some-Pass-Word-1\"}",
+                                        null)
+                                .statusCode())
+                        .as("no second entry for one MAC address")
+                        .isEqualTo(409);
+                assertThat(send(
+                                        client,
+                                        TOKEN,
+                                        "PUT",
+                                        api + "/staff/aa-bb-cc-dd-ee-01",
+                                        "{\"fullName\":\"printer-2f\",\"logsInWith\":\"mac\"}",
+                                        "2")
+                                .statusCode())
+                        .isEqualTo(200);
+                assertThat(Logins.pap(port, SECRET, "aabbccddee01", "aabbccddee01"))
+                        .as("let in again")
+                        .isEqualTo(2);
+
+                // a password login needs a password: one it has, or a new one
+                assertThat(send(
+                                        client,
+                                        TOKEN,
+                                        "POST",
+                                        api + "/staff",
+                                        "{\"name\":\"cert-user\",\"logsInWith\":\"certificate\"}",
+                                        null)
+                                .statusCode())
+                        .isEqualTo(201);
+                var noPassword =
+                        send(client, TOKEN, "PUT", api + "/staff/cert-user", "{\"logsInWith\":\"password\"}", "1");
+                assertThat(noPassword.statusCode()).isEqualTo(422);
+                assertThat(noPassword.body()).contains("a password, or generatePassword: true");
+                var tooLong = send(
+                        client,
+                        TOKEN,
+                        "POST",
+                        api + "/staff",
+                        "{\"name\":\"long\",\"passwordWorksWith\":\"pap\",\"password\":\"" + "é".repeat(37) + "\"}",
+                        null);
+                assertThat(tooLong.statusCode()).as("74 bytes in 37 characters").isEqualTo(422);
+                assertThat(tooLong.body()).contains("at most 72 bytes for pap");
+                assertThat(send(client, TOKEN, "GET", api + "/staff?kind=Devices", null, null)
+                                .statusCode())
+                        .as("an unknown kind is refused, not read as all")
+                        .isEqualTo(422);
                 assertThat(send(
                                         client,
                                         TOKEN,
@@ -456,7 +512,7 @@ class UsersApiIT {
                 assertThat(send(client, TOKEN, "DELETE", api + "/staff/j.meyer", null, "3")
                                 .statusCode())
                         .isEqualTo(204);
-                assertThat(memory.users).as("the device stays").containsOnlyKeys("aabbccddee01");
+                assertThat(memory.users).as("the device stays").containsOnlyKeys("aabbccddee01", "cert-user");
                 assertThat(send(client, TOKEN, "GET", api + "/nowhere", null, null)
                                 .statusCode())
                         .isEqualTo(404);
