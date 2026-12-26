@@ -114,6 +114,34 @@ class ReplySummaryTest {
     }
 
     @Test
+    void oneVendorsSpeedNeverMixedWithAnothersAndRateLimitBesideIt() {
+        assertThat(summary(
+                        vendorSpecific(2011, attribute(2, number(256_000))),
+                        vendorSpecific(14122, attribute(8, number(10_000_000)))))
+                .as("WISPr's down, Huawei's up: WISPr's pair only, not one line of both")
+                .isEqualTo("Speed 10 Mbit/s down");
+        assertThat(summary(
+                        vendorSpecific(14988, attribute(8, text("2M/10M"))),
+                        vendorSpecific(14122, attribute(8, number(10_000_000)))))
+                .as("MikroTik's Rate-Limit stays beside another vendor's speed")
+                .isEqualTo("Speed 10 Mbit/s down · Rate-Limit 2M/10M");
+        assertThat(summary(
+                        vendorSpecific(14122, attribute(8, number(1_000_000))),
+                        vendorSpecific(14122, attribute(8, number(2_000_000)))))
+                .as("a second of one attribute: the last")
+                .isEqualTo("Speed 2 Mbit/s down");
+    }
+
+    @Test
+    void aControlCharacterInAValueIsAQuestionMark() {
+        assertThat(summary(attribute(11, new byte[] {'s', 0, 't', 0x1B, 'f', 0x7F})))
+                .as("a NUL would fail the log's batch in PostgreSQL")
+                .isEqualTo("Filter-Id s?t?f?");
+        assertThat(summary(vendorSpecific(14988, attribute(8, new byte[] {'2', 'M', '\n', '1'}))))
+                .isEqualTo("Rate-Limit 2M?1");
+    }
+
+    @Test
     void aMalformedVendorAttributeIsLeftOutTheRestKept() {
         assertThat(summary(attribute(11, text("staff")), attribute(26, new byte[] {0, 0, 0x37})))
                 .as("too short for a vendor and one attribute")

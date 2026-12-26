@@ -88,10 +88,15 @@ class TacacsAuthorizationIT {
         }
     }
 
+    /** Lookups the directory answered: a check asks each store once. */
+    private static final java.util.concurrent.atomic.AtomicInteger LOOKUPS =
+            new java.util.concurrent.atomic.AtomicInteger();
+
     private static IdentityStore directory() {
         return new IdentityStore() {
             @Override
             public Optional<UserRecord> lookup(String userName) throws StoreUnavailableException {
+                LOOKUPS.incrementAndGet();
                 CountDownLatch wait = stuck;
                 if (wait != null) {
                     try {
@@ -225,9 +230,13 @@ class TacacsAuthorizationIT {
                             .statusCode())
                     .as("groups given: the stores are not asked")
                     .isEqualTo(200);
+            int before = LOOKUPS.get();
             assertThat(check.apply("{\"user\":\"alice\",\"device\":\"local\"}").body())
                     .as("the store that knows her")
                     .contains("\"groupsFrom\":\"stores\",\"knownIn\":\"dir\",\"groups\":[\"NetOps\"]");
+            assertThat(LOOKUPS.get() - before)
+                    .as("her groups and the store that knows her from one lookup")
+                    .isEqualTo(1);
             assertThat(check.apply("{\"user\":\"nobody\",\"device\":\"local\"}").body())
                     .as("no store knows the user: no knownIn")
                     .contains("\"groupsFrom\":\"stores\",\"groups\":[]")

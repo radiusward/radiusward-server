@@ -51,8 +51,10 @@ the inner identity), the user's groups (`groups`, comma-separated), and for an a
 was given (`reply_summary`, in JSON `replySummary`): the VLAN (Tunnel-Private-Group-Id), Session-Timeout, Filter-Id, the
 speed and Framed-IP-Address, read from the Access-Accept as sent. It answers "why is this user on that VLAN?" without a
 trace. The speed is read from the vendors' attributes that carry a rate: WISPr's Bandwidth-Max-Down and -Up and Huawei's
-Output- and Input-Average-Rate (bit/s, written `Speed 10 Mbit/s down, 2 Mbit/s up`), or MikroTik's Rate-Limit in its own
-words (`Rate-Limit 2M/10M`); vendors that set a speed by a policy's name (a Filter-Id, a QoS profile) show that name.
+Output- and Input-Average-Rate (bit/s, written `Speed 10 Mbit/s down, 2 Mbit/s up`; one vendor's pair, WISPr's before
+Huawei's, never one vendor's down beside another's up), and MikroTik's Rate-Limit in its own words beside it
+(`Rate-Limit 2M/10M`); vendors that set a speed by a policy's name (a Filter-Id, a QoS profile) show that name. A
+control character in a value is written `?`: a NUL would fail the log's batch in PostgreSQL.
 Other reply attributes and secrets are left out; the summary is built only when the log writes, off the decision.
 The table's existing `reply` column keeps holding `Access-Accept` or `Access-Reject`.
 

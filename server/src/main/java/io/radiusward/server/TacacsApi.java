@@ -199,8 +199,9 @@ final class TacacsApi extends EveryVirtualServerApi {
                     .toList();
         } else {
             try {
-                groups = authorizations.groups().of(device, user);
-                knownIn = authorizations.groups().knownIn(device, user);
+                TacacsAuthorizer.Groups.Found found = authorizations.groups().find(device, user); // one lookup
+                groups = found.groups();
+                knownIn = Optional.ofNullable(found.store());
             } catch (StoreUnavailableException e) {
                 throw new ConfigWrites.Refused(503, "the identity stores do not answer: " + e.getMessage());
             }
