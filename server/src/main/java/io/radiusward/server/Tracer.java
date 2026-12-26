@@ -11,20 +11,17 @@ import static io.radiusward.radius.codec.attributes.Ietf.USER_NAME;
 import com.sun.net.httpserver.HttpHandler;
 import io.radiusward.common.config.Config;
 import io.radiusward.common.config.ConfigException;
-import io.radiusward.common.management.JsonWriter;
-import io.radiusward.radius.codec.AttributeCursor;
-import io.radiusward.radius.codec.AttributeText;
 import io.radiusward.radius.codec.RadiusCode;
 import io.radiusward.radius.codec.RadiusPacket;
 import io.radiusward.radius.codec.VendorFormats;
-import io.radiusward.radius.dictionary.AttributeDef;
 import io.radiusward.radius.dictionary.Dictionary;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import org.agrona.DirectBuffer;
 import org.apache.logging.log4j.LogManager;
@@ -51,10 +48,10 @@ final class Tracer {
         STATION
     }
 
-    /** {@code until} in clock milliseconds; {@code Long.MAX_VALUE} for configured ones. */
     /**
-     * What to trace, until when; {@code virtualServer} limits it to requests on that virtual server's ports (set with
-     * its own token, ADR 0074 V4c), {@code null} for any.
+     * What to trace, until when ({@code until} in clock milliseconds; {@code Long.MAX_VALUE} for configured ones);
+     * {@code virtualServer} limits it to requests on that virtual server's ports (set with its own token, ADR 0074
+     * V4c), {@code null} for any.
      */
     record Condition(Kind kind, String value, long until, String virtualServer, String id, String by, String reason) {
 
@@ -198,13 +195,13 @@ final class Tracer {
         }
 
         private void keep(String stage, String step) {
-            if (kept > MAX_STEPS_TEXT) {
+            if (kept > TraceText.MAX_STEPS_TEXT) {
                 return; // the note below says so already
             }
-            String text = storable(step, MAX_TEXT);
+            String text = TraceText.storable(step, TraceText.MAX_TEXT);
             kept += text.length();
             stages.add(new String[] {stage, text});
-            if (kept > MAX_STEPS_TEXT) {
+            if (kept > TraceText.MAX_STEPS_TEXT) {
                 stages.add(new String[] {"check", "… further steps left out of the kept trace (the log has them)"});
             }
         }
@@ -251,46 +248,11 @@ final class Tracer {
         }
     }
 
-    private static final java.util.concurrent.atomic.AtomicLong CONVERSATIONS =
-            new java.util.concurrent.atomic.AtomicLong();
+    private static final AtomicLong CONVERSATIONS = new AtomicLong();
 
     /** A new id for an EAP conversation's traces: unique on this server, short enough to read. */
     static String conversationId(long nowMillis) {
         return "e" + Long.toString(nowMillis, 36) + Long.toString(CONVERSATIONS.incrementAndGet(), 36);
-    }
-
-    /** The steps of {@code stages} as the JSON a row keeps. */
-    static String stepsJson(List<String[]> stages) {
-        JsonWriter steps = new JsonWriter().array("steps");
-        for (String[] st : stages) {
-            steps.object().field("stage", st[0]).field("text", st[1]).end();
-        }
-        String json = steps.end().finish();
-        return json.substring(json.indexOf('['), json.lastIndexOf(']') + 1);
-    }
-
-    /** Characters of one kept value (a request's or reply's attributes, one step), more are cut. */
-    static final int MAX_TEXT = 4_096;
-
-    /** Characters of a kept trace's steps together. */
-    static final int MAX_STEPS_TEXT = 16_384;
-
-    /** Characters of a kept name (user, station, NAS). */
-    static final int MAX_NAME = 256;
-
-    /**
-     * {@code text} as PostgreSQL keeps it: a NUL (which no {@code text} or {@code jsonb} value may hold, and which would
-     * fail the whole batch of traces) becomes U+FFFD, and more than {@code max} characters are cut, saying how many.
-     */
-    static String storable(String text, int max) {
-        if (text == null) {
-            return null;
-        }
-        String clean = text.indexOf('\0') < 0 ? text : text.replace('\0', '\uFFFD');
-        if (clean.length() <= max) {
-            return clean;
-        }
-        return clean.substring(0, max) + "… (" + clean.length() + " characters)";
     }
 
     /** Traces a second this server keeps at most ({@code trace.max.per.second}): a broad condition traces a sample. */
@@ -299,12 +261,12 @@ final class Tracer {
     private final int maxPerSecond;
     private long second;
     private int inSecond;
-    private final java.util.concurrent.atomic.AtomicLong capped = new java.util.concurrent.atomic.AtomicLong();
-    private final java.util.concurrent.atomic.AtomicLong ids = new java.util.concurrent.atomic.AtomicLong();
-    private volatile java.util.function.Consumer<Row> store;
+    private final AtomicLong capped = new AtomicLong();
+    private final AtomicLong ids = new AtomicLong();
+    private volatile Consumer<Row> store;
 
     /** Where finished traces are kept besides the log line: the authentication log's database (ADR 0052, amended). */
-    void store(java.util.function.Consumer<Row> store) {
+    void store(Consumer<Row> store) {
         this.store = store;
     }
 
@@ -499,7 +461,7 @@ final class Tracer {
                 error ? "ERROR" : permitted ? "PASS" : "FAIL",
                 micros,
                 trace.steps);
-        java.util.function.Consumer<Row> s = store;
+        Consumer<Row> s = store;
         if (s != null) {
             s.accept(row(trace, code));
         }
@@ -512,7 +474,7 @@ final class Tracer {
             return;
         }
         TRACE.info("{}", render(trace, request, nas, code, reply, replyLength));
-        java.util.function.Consumer<Row> s = store;
+        Consumer<Row> s = store;
         if (s != null) {
             s.accept(row(trace, code));
         }
@@ -524,14 +486,14 @@ final class Tracer {
                 Instant.ofEpochMilli(clockMillis.getAsLong()),
                 trace.virtualServer == null ? VirtualServers.DEFAULT : trace.virtualServer,
                 trace.conditionId,
-                storable(trace.user, MAX_NAME),
-                storable(trace.station, MAX_NAME),
-                storable(trace.nas, MAX_NAME),
+                TraceText.storable(trace.user, TraceText.MAX_NAME),
+                TraceText.storable(trace.station, TraceText.MAX_NAME),
+                TraceText.storable(trace.nas, TraceText.MAX_NAME),
                 code == AccessHandler.DROP ? "no answer" : RadiusCode.name(code),
                 (System.nanoTime() - trace.started) / 1000,
-                storable(trace.request, MAX_TEXT),
-                stepsJson(trace.stages),
-                storable(trace.reply, MAX_TEXT),
+                TraceText.storable(trace.request, TraceText.MAX_TEXT),
+                TraceText.stepsJson(trace.stages),
+                TraceText.storable(trace.reply, TraceText.MAX_TEXT),
                 trace.conversation,
                 trace.round,
                 trace.protocol);
@@ -555,49 +517,37 @@ final class Tracer {
                 + trace.steps;
     }
 
-    private static String normalized(String station) {
-        return station.trim().toLowerCase(Locale.ROOT).replaceAll("[^0-9a-z]", "");
-    }
-
     /** The attributes between two offsets, by name, secrets hidden. */
     String attributes(DirectBuffer buffer, int start, int end) {
-        StringBuilder out = new StringBuilder();
-        AttributeCursor cursor = new AttributeCursor(formats).wrap(buffer, start, end);
-        while (cursor.next()) {
-            AttributeDef def = AttributeText.definition(dictionary, cursor);
-            String name = AttributeText.name(def, cursor);
-            if (!out.isEmpty()) {
-                out.append(", ");
-            }
-            out.append(name).append(" = ");
-            if (secret(def, name)) {
-                out.append("<").append(cursor.valueLength()).append(" bytes>");
-            } else if (def == null) {
-                out.append("0x")
-                        .append(io.radiusward.radius.codec.AttributeValues.hex(
-                                cursor.buffer(), cursor.valueOffset(), cursor.valueLength()));
-            } else {
-                out.append(AttributeText.decode(def, cursor.buffer(), cursor.valueOffset(), cursor.valueLength()));
-            }
-        }
-        return out.toString();
+        return TraceText.attributes(dictionary, formats, buffer, start, end);
     }
 
     /**
-     * Whether a value stays out of traces, judged by the dictionary name without a vendor's prefix: passwords, keys,
-     * everything of CHAP, MS-CHAP and MPPE (the dictionaries name Microsoft's {@code CHAP-Challenge} and {@code
-     * CHAP2-Response}: with the challenge, a response is enough to guess the password offline), EAP and
-     * Message-Authenticator.
+     * {@code POST /trace?user=|nas=|station=<value>&for=<duration>} adds a condition (default 15 minutes, at most a
+     * day), {@code GET /trace} lists them, {@code DELETE /trace} removes those from the API. Bearer token.
      */
-    static boolean secret(AttributeDef def, String name) {
-        String n = (def != null ? def.name() : name).toLowerCase(Locale.ROOT);
-        return (def != null && def.encrypt() != null)
-                || n.contains("password")
-                || n.contains("chap")
-                || n.contains("mppe")
-                || n.equals("eap-message")
-                || n.equals("message-authenticator")
-                || n.contains("key");
+    HttpHandler api(String token) {
+        if (token.length() < 16) {
+            throw new ConfigException("trace.api.token: at least 16 characters");
+        }
+        return api(ApiTokens.single(token));
+    }
+
+    /**
+     * As above with {@code trace.api.token} and each virtual server's own (ADR 0074, V4c): a virtual server's token
+     * sets conditions that match only requests on its ports, and sees and removes only those.
+     */
+    HttpHandler api(ApiTokens tokens) {
+        return new TraceApi(this, tokens);
+    }
+
+    /** Traces a second this server keeps at most. */
+    int maxPerSecond() {
+        return maxPerSecond;
+    }
+
+    static String normalized(String station) {
+        return station.trim().toLowerCase(Locale.ROOT).replaceAll("[^0-9a-z]", "");
     }
 
     // ---- conditions from the API --------------------------------------------------------------------------------
@@ -678,121 +628,11 @@ final class Tracer {
     }
 
     /** The conditions a scope sees: all, or a virtual server's own. */
-    private List<Condition> conditions(ApiTokens.Scope scope) {
+    List<Condition> conditions(ApiTokens.Scope scope) {
         return scope.unrestricted()
                 ? conditions()
                 : conditions().stream()
                         .filter(c -> scope.virtualServer().equals(c.virtualServer()))
                         .toList();
-    }
-
-    /**
-     * {@code POST /trace?user=|nas=|station=<value>&for=<duration>} adds a condition (default 15 minutes, at most a
-     * day), {@code GET /trace} lists them, {@code DELETE /trace} removes those from the API. Bearer token.
-     */
-    HttpHandler api(String token) {
-        if (token.length() < 16) {
-            throw new ConfigException("trace.api.token: at least 16 characters");
-        }
-        return api(ApiTokens.single(token));
-    }
-
-    /**
-     * As above with {@code trace.api.token} and each virtual server's own (ADR 0074, V4c): a virtual server's token
-     * sets conditions that match only requests on its ports, and sees and removes only those.
-     */
-    HttpHandler api(ApiTokens tokens) {
-        return exchange -> {
-            ApiTokens.Scope scope = tokens.scope(exchange);
-            if (scope == null) {
-                HttpJson.error(exchange, 401, "missing or wrong bearer token");
-                return;
-            }
-            switch (exchange.getRequestMethod()) {
-                case "GET" -> HttpJson.respond(exchange, 200, json(conditions(scope)));
-                case "DELETE" -> {
-                    String path = exchange.getRequestURI().getPath();
-                    if (path.startsWith("/trace/") && path.length() > "/trace/".length()) { // one condition
-                        if (remove(
-                                path.substring("/trace/".length()),
-                                scope.unrestricted() ? null : scope.virtualServer())) {
-                            HttpJson.respond(exchange, 200, json(conditions(scope)));
-                        } else {
-                            HttpJson.error(exchange, 404, "no such trace condition");
-                        }
-                        return;
-                    }
-                    if (scope.unrestricted()) {
-                        clear();
-                    } else {
-                        clear(scope.virtualServer());
-                    }
-                    HttpJson.respond(exchange, 200, json(conditions(scope)));
-                }
-                case "POST" -> {
-                    Map<String, String> q =
-                            HttpJson.query(exchange.getRequestURI().getRawQuery());
-                    Duration duration;
-                    try {
-                        duration = q.containsKey("for")
-                                ? Config.of(Map.of("for", q.get("for"))).duration("for")
-                                : Duration.ofMinutes(15);
-                    } catch (RuntimeException e) {
-                        HttpJson.error(exchange, 400, "for: a duration such as 10m");
-                        return;
-                    }
-                    if (duration.isNegative() || duration.isZero() || duration.compareTo(MAX_FOR) > 0) {
-                        HttpJson.error(exchange, 400, "for: up to 24h");
-                        return;
-                    }
-                    Kind kind = q.containsKey("user")
-                            ? Kind.USER
-                            : q.containsKey("nas") ? Kind.NAS : q.containsKey("station") ? Kind.STATION : null;
-                    if (kind == null) {
-                        HttpJson.error(exchange, 400, "user=, nas= or station=");
-                        return;
-                    }
-                    add(
-                            kind,
-                            q.get(kind.name().toLowerCase(Locale.ROOT)),
-                            duration,
-                            scope.virtualServer(),
-                            q.get("by"),
-                            q.get("reason"));
-                    HttpJson.respond(exchange, 200, json(conditions(scope)));
-                }
-                default -> HttpJson.error(exchange, 405, "GET, POST or DELETE");
-            }
-        };
-    }
-
-    private String json(List<Condition> list) {
-        JsonWriter json = new JsonWriter()
-                .field("maxPerSecond", maxPerSecond)
-                .field("capped", capped.get())
-                .array("conditions");
-        for (Condition c : list) {
-            json.object();
-            if (c.id() != null) {
-                json.field("id", c.id());
-            }
-            if (c.by() != null) {
-                json.field("by", c.by());
-            }
-            if (c.reason() != null) {
-                json.field("reason", c.reason());
-            }
-            if (c.virtualServer() != null) {
-                json.field("virtualServer", c.virtualServer());
-            }
-            json.field(c.kind().name().toLowerCase(Locale.ROOT), c.value())
-                    .field(
-                            "until",
-                            c.until() == Long.MAX_VALUE
-                                    ? "configured"
-                                    : Instant.ofEpochMilli(c.until()).toString())
-                    .end();
-        }
-        return json.finish();
     }
 }
