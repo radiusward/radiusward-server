@@ -13,6 +13,14 @@ package io.radiusward.auth;
  */
 public record AttributeItem(String attribute, String op, String value) {
 
+    /**
+     * Whether this row holds a password or its hash, by its name ({@code NT-Password}, {@code Crypt-Password}, any
+     * {@code …-Password}): what a store keeps when a user is changed without a new one, and what no API shows.
+     */
+    public boolean isPassword() {
+        return attribute.regionMatches(true, Math.max(0, attribute.length() - 9), "-Password", 0, 9);
+    }
+
     @Override
     public String toString() {
         // never print values: they may be passwords

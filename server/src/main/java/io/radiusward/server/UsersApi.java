@@ -10,6 +10,7 @@ import io.radiusward.auth.AttributeItem;
 import io.radiusward.auth.EditableStore;
 import io.radiusward.auth.EditableStore.StoredUser;
 import io.radiusward.auth.ItemParser;
+import io.radiusward.auth.MacAddress;
 import io.radiusward.auth.StoreUnavailableException;
 import io.radiusward.common.management.JsonWriter;
 import java.io.IOException;
@@ -295,10 +296,10 @@ final class UsersApi implements HttpHandler {
      * {@code mac.format} ({@code AA:BB:…} finds {@code aabb…}); a name kept as it was written wins.
      */
     static String stored(EditableStore store, String name) throws StoreUnavailableException {
-        if (mac(name) == null || store.get(name).isPresent()) {
+        if (!MacAddress.is(name) || store.get(name).isPresent()) {
             return name;
         }
-        return mac(name, store.macFormat());
+        return MacAddress.format(name, store.macFormat());
     }
 
     private EditableStore store(String id) throws ConfigWrites.Refused {
@@ -362,7 +363,7 @@ final class UsersApi implements HttpHandler {
     /** A user as the API shows it: never a password or its hash, only which kind it is. */
     static void fields(JsonWriter json, StoredUser u) {
         json.field("name", u.name())
-                .field("device", mac(u.name()) != null)
+                .field("device", MacAddress.is(u.name()))
                 .field("fullName", u.fullName())
                 .field("groups", String.join(", ", u.groups()))
                 .field("password", passwordKind(u.checks()))
@@ -388,7 +389,7 @@ final class UsersApi implements HttpHandler {
         json.field("logsInWith", byMac ? "mac" : passwordKind(u.checks()).equals("none") ? "certificate" : "password");
         json.field("replies", lines(u.replies()));
         List<AttributeItem> others = u.checks().stream()
-                .filter(i -> !MANAGED.contains(i.attribute().toLowerCase(Locale.ROOT)) && !isPassword(i))
+                .filter(i -> !MANAGED.contains(i.attribute().toLowerCase(Locale.ROOT)) && !i.isPassword())
                 .toList();
         if (!others.isEmpty()) {
             json.field("otherChecks", lines(others)); // written by hand: kept, not changed here
@@ -416,16 +417,11 @@ final class UsersApi implements HttpHandler {
                 kind = "bcrypt";
             } else if (a.equals("cleartext-password") && kind.equals("none")) {
                 kind = "cleartext";
-            } else if (isPassword(i) && kind.equals("none")) {
+            } else if (i.isPassword() && kind.equals("none")) {
                 kind = "other";
             }
         }
         return kind;
-    }
-
-    private static boolean isPassword(AttributeItem i) {
-        String a = i.attribute().toLowerCase(Locale.ROOT);
-        return a.endsWith("-password");
     }
 
     private static String check(StoredUser u, String attribute) {
@@ -461,9 +457,10 @@ final class UsersApi implements HttpHandler {
         Map<String, Object> body = JsonApi.body(exchange);
         String name = text(body, "name");
         if (text(body, "logsInWith").equals("mac")) {
-            name = mac(name, store.macFormat()); // as the NAS clients send it as User-Name
-        } else if (mac(name) != null && !mac(name, store.macFormat()).equals(name)) {
-            String device = mac(name, store.macFormat());
+            name = MacAddress.format(name, store.macFormat()); // as the NAS clients send it as User-Name
+        } else if (MacAddress.is(name)
+                && !MacAddress.format(name, store.macFormat()).equals(name)) {
+            String device = MacAddress.format(name, store.macFormat());
             if (store.get(device).isPresent()) {
                 throw new EditableStore.Refused(
                         409, name + " is the MAC address of " + device + ", which exists already");
@@ -522,7 +519,7 @@ final class UsersApi implements HttpHandler {
             return true;
         }
         return "Reject".equalsIgnoreCase(authType)
-                && mac(u.name()) != null
+                && MacAddress.is(u.name())
                 && passwordKind(u.checks()).equals("none");
     }
 
@@ -569,7 +566,7 @@ final class UsersApi implements HttpHandler {
         if (!Set.of("password", "certificate", "mac").contains(logsIn)) {
             problems.add(new ConfigWrites.Problem("logsInWith", "password, certificate or mac"));
         }
-        if (logsIn.equals("mac") && mac(name) == null) {
+        if (logsIn.equals("mac") && !MacAddress.is(name)) {
             problems.add(new ConfigWrites.Problem(
                     "name",
                     "a MAC address, in any notation: aa:bb:cc:dd:ee:ff,"
@@ -651,7 +648,7 @@ final class UsersApi implements HttpHandler {
                     } else if (server.dictionary().find(i.attribute()) == null) {
                         problems.add(new ConfigWrites.Problem(
                                 "replies", i.attribute() + ": not an attribute of the dictionary"));
-                    } else if (MANAGED.contains(i.attribute().toLowerCase(Locale.ROOT)) || isPassword(i)) {
+                    } else if (MANAGED.contains(i.attribute().toLowerCase(Locale.ROOT)) || i.isPassword()) {
                         problems.add(new ConfigWrites.Problem("replies", i.attribute() + " is a check item"));
                     } else {
                         replies.add(i);
@@ -679,7 +676,7 @@ final class UsersApi implements HttpHandler {
         }
         if (before != null) { // what the API does not write stays: check items written by hand
             before.checks().stream()
-                    .filter(i -> !MANAGED.contains(i.attribute().toLowerCase(Locale.ROOT)) && !isPassword(i))
+                    .filter(i -> !MANAGED.contains(i.attribute().toLowerCase(Locale.ROOT)) && !i.isPassword())
                     .forEach(all::add);
         }
         all.addAll(checks);
@@ -819,7 +816,7 @@ final class UsersApi implements HttpHandler {
             } else if (GROUP_REPLIES.contains(a)) {
                 problems.add(new ConfigWrites.Problem(
                         "replies", i.attribute() + ": set by the VLAN and session time fields"));
-            } else if (GROUP_CHECKS.contains(a) || isPassword(i)) {
+            } else if (GROUP_CHECKS.contains(a) || i.isPassword()) {
                 problems.add(new ConfigWrites.Problem("replies", i.attribute() + " is a check item"));
             } else {
                 replies.add(i);
@@ -857,42 +854,6 @@ final class UsersApi implements HttpHandler {
             problems.add(new ConfigWrites.Problem(field, e.getMessage()));
             return List.of();
         }
-    }
-
-    /** The 12 hex digits of a MAC address in any notation, lower case; {@code null} if it is none. */
-    static String mac(String text) {
-        String t = text == null ? "" : text.strip();
-        if (!t.matches(
-                "[0-9A-Fa-f]{12}|([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}|[0-9A-Fa-f]{4}\\.[0-9A-Fa-f]{4}\\.[0-9A-Fa-f]{4}")) {
-            return null;
-        }
-        return t.replaceAll("[^0-9A-Fa-f]", "").toLowerCase(Locale.ROOT);
-    }
-
-    /**
-     * {@code text} (a MAC address) written as {@code format}: {@code aa:bb:cc:dd:ee:ff}, {@code AABBCCDDEEFF}, …; a
-     * name that is no MAC address as it is.
-     */
-    static String mac(String text, String format) {
-        String hex = mac(text);
-        if (hex == null) {
-            return text;
-        }
-        String out;
-        if (format.contains(".")) {
-            out = hex.substring(0, 4) + "." + hex.substring(4, 8) + "." + hex.substring(8);
-        } else {
-            char sep = format.contains(":") ? ':' : format.contains("-") ? '-' : 0;
-            StringBuilder b = new StringBuilder();
-            for (int i = 0; i < 12; i += 2) {
-                if (i > 0 && sep != 0) {
-                    b.append(sep);
-                }
-                b.append(hex, i, i + 2);
-            }
-            out = b.toString();
-        }
-        return Character.isUpperCase(format.charAt(0)) ? out.toUpperCase(Locale.ROOT) : out;
     }
 
     private static String text(Map<String, Object> body, String key) {
