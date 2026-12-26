@@ -31,7 +31,10 @@ TACACS+ logins and command authorizations are in the log too (ADR 0070). Each en
 (`radius` or `tacacs`) and, for an authorization, its `command` (the command line, or `shell` for a shell's start), as
 columns of the table (added to an older one, its rows `radius`) and as fields of a TACACS+ line in the files; RADIUS
 lines are unchanged. An authorization is filed under the virtual server of its device, not `default`, so a list of
-denied commands needs no parsing of the reason.
+denied commands needs no parsing of the reason. Since 2026-12-26 the command keeps no secrets: the word after
+`secret`, `password`, `key`, `community`, `auth`, `priv` and the like (past an encryption type or algorithm) is
+`<hidden>`, as in traces (ADR 0052), so `username bob secret 5 <hidden>`; entries written before stay as they are.
+TACACS+ accounting, the command audit trail the sinks keep (ADR 0070), still records what the device sends.
 
 Each entry also says which RADIUS server answered (`server_id` in the table, its `server.id`), the method (`PAP`, `CHAP`,
 `MS-CHAPv2`, `PEAP`, `EAP-TLS`, …) and the request's NAS-Port-Type, by fixed names so nothing is allocated per request;

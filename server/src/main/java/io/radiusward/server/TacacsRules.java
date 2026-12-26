@@ -483,6 +483,64 @@ public final class TacacsRules {
                 null);
     }
 
+    /** Words after which a TACACS+ command names a secret: {@code enable secret 5 …}, {@code snmp-server community …}. */
+    private static final java.util.Set<String> SECRET_WORDS = java.util.Set.of(
+            "secret",
+            "password",
+            "key",
+            "key-string",
+            "community",
+            "auth",
+            "priv",
+            "pre-shared-key",
+            "authentication-key",
+            "md5",
+            "passphrase");
+
+    /** Words between such a word and its secret: an encryption type or an algorithm. */
+    private static final java.util.Set<String> SECRET_KINDS = java.util.Set.of(
+            "0",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "md5",
+            "sha",
+            "sha256",
+            "sha384",
+            "sha512",
+            "aes",
+            "des",
+            "3des",
+            "128",
+            "192",
+            "256",
+            "encrypted",
+            "hidden",
+            "plain",
+            "cleartext");
+
+    /**
+     * A TACACS+ command line with the secrets it carries hidden: the word after {@code secret}, {@code password}, {@code
+     * key}, {@code community} and the like (past an encryption type or algorithm) is {@code <hidden>}. Neither traces nor
+     * the authentication log keep secrets; the rules match the command as the device sent it.
+     */
+    static String withoutSecrets(String commandLine) {
+        String[] words = commandLine.split(" ", -1);
+        boolean hideNext = false;
+        for (int i = 0; i < words.length; i++) {
+            String w = words[i].toLowerCase(Locale.ROOT);
+            if (hideNext && !w.isEmpty() && !SECRET_KINDS.contains(w)) {
+                words[i] = "<hidden>";
+                hideNext = false;
+            } else if (SECRET_WORDS.contains(w)) {
+                hideNext = true;
+            }
+        }
+        return String.join(" ", words);
+    }
+
     /** {@code cmd} and its arguments joined by spaces, a trailing {@code <cr>} (the end of the line) left out. */
     static String commandLine(String cmd, List<String> args) {
         StringBuilder line = new StringBuilder(cmd);

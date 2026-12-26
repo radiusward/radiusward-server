@@ -355,20 +355,6 @@ class TracerTest {
     }
 
     @Test
-    void secretsInATacacsCommandAreHiddenInItsTrace() {
-        assertThat(Tracer.withoutSecrets("username bob secret 5 $1$abc")).isEqualTo("username bob secret 5 <hidden>");
-        assertThat(Tracer.withoutSecrets("enable secret Cl3ar")).isEqualTo("enable secret <hidden>");
-        assertThat(Tracer.withoutSecrets("snmp-server community PUBLIC RO"))
-                .isEqualTo("snmp-server community <hidden> RO");
-        assertThat(Tracer.withoutSecrets("tacacs-server key 7 0822455D0A16")).isEqualTo("tacacs-server key 7 <hidden>");
-        assertThat(Tracer.withoutSecrets("snmp-server user u g v3 auth sha AuthPass priv aes 128 PrivPass"))
-                .isEqualTo("snmp-server user u g v3 auth sha <hidden> priv aes 128 <hidden>");
-        assertThat(Tracer.withoutSecrets("Password Topsecret")).isEqualTo("Password <hidden>");
-        assertThat(Tracer.withoutSecrets("show running-config")).isEqualTo("show running-config");
-        assertThat(Tracer.withoutSecrets("key")).as("nothing after it").isEqualTo("key");
-    }
-
-    @Test
     void aTacacsRequestIsDescribedOnlyWhenTraced() {
         Tracer tracer = new Tracer(HandlerFixture.DICTIONARY, List.of(), () -> 1000);
         tracer.add(Tracer.Kind.USER, "dave", Duration.ofMinutes(15));

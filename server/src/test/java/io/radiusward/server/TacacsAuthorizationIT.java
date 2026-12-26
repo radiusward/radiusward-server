@@ -261,6 +261,15 @@ class TacacsAuthorizationIT {
                     .isFalse();
             assertThat(client.authorize("dave", "service=shell", "cmd=reload").passed())
                     .isFalse();
+            assertThat(client.authorize(
+                                    "dave",
+                                    "service=shell",
+                                    "cmd=enable",
+                                    "cmd-arg=secret",
+                                    "cmd-arg=5",
+                                    "cmd-arg=$1$x9")
+                            .passed())
+                    .isFalse();
         }
         Path log = dir.resolve("auth-log");
         Await.until(Duration.ofSeconds(10), "decisions in the authentication log", () -> {
@@ -275,7 +284,10 @@ class TacacsAuthorizationIT {
                         .reduce("", String::concat);
                 return all.contains("TACACS+ authorization of show running-config: permitted by show-only")
                         && all.contains("TACACS+ authorization of configure terminal: denied by show-only")
-                        && all.contains("\"protocol\":\"tacacs\",\"command\":\"configure terminal\"}");
+                        && all.contains("\"protocol\":\"tacacs\",\"command\":\"configure terminal\"}")
+                        // the log keeps no secrets: the word after secret is hidden, as in traces
+                        && all.contains("\"command\":\"enable secret 5 <hidden>\"")
+                        && !all.contains("$1$x9");
             } catch (java.io.IOException e) {
                 return false;
             }
