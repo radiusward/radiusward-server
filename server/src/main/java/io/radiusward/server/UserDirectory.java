@@ -154,6 +154,7 @@ final class UserDirectory {
         List<AttributeItem> reply = new ArrayList<>(found.user().reply());
         StoreAccessHandler.note(
                 context,
+                Tracer.Stage.STORE,
                 "user found in store ",
                 found.store().isEmpty() ? "(none, certificate or tunnel)" : found.store());
         String authType = checkItems.checks(
@@ -170,10 +171,10 @@ final class UserDirectory {
             String groupAuthType = checkItems.checks(
                     group.check(), request, groupPasswords, auth.policies().zone());
             if (groupAuthType == null) {
-                StoreAccessHandler.note(context, "group does not apply: ", group.name());
+                StoreAccessHandler.note(context, Tracer.Stage.GROUP, "group does not apply: ", group.name());
                 continue; // the group's conditions do not hold: it does not apply
             }
-            StoreAccessHandler.note(context, "group applies: ", group.name());
+            StoreAccessHandler.note(context, Tracer.Stage.GROUP, "group applies: ", group.name());
             if (groupAuthType.equalsIgnoreCase("Reject")) {
                 StoreAccessHandler.because(context, "Auth-Type := Reject in group ", group.name());
                 return Authorization.of(AccessHandler.REJECT);
@@ -193,7 +194,7 @@ final class UserDirectory {
             return Authorization.of(AccessHandler.REJECT);
         }
         if (!authType.isEmpty()) {
-            StoreAccessHandler.note(context, "Auth-Type: ", authType);
+            StoreAccessHandler.note(context, Tracer.Stage.CHECK, "Auth-Type: ", authType);
         }
         List<AttributeItem> collected = new ArrayList<>();
         restrictions.collect(found.user().check(), collected, auth.policies().counters());

@@ -170,7 +170,7 @@ class TracerTest {
         RadiusPacket request = request("alice", "AA-BB-CC-00-00-01");
         Tracer.Trace trace = tracer.start(request, NAS, "harbour");
         trace.virtualServer = "harbour";
-        trace.note("group applies: staff");
+        trace.note(Tracer.Stage.GROUP, "group applies: staff");
         trace.because("outside Login-Time Wk0800-1700");
         tracer.finish(trace, request, NAS, AccessHandler.REJECT, new UnsafeBuffer(new byte[20]), 0);
         assertThat(kept).hasSize(1);
@@ -221,24 +221,21 @@ class TracerTest {
         assertThat(tracer.start(request, NAS, "harbour"))
                 .as("alice's trace stopped")
                 .isNull();
-        assertThat(Tracer.Trace.stage("reply: Reply-Message = x")).isEqualTo("reply");
-        assertThat(Tracer.Trace.stage("user not in any store: alice")).isEqualTo("store");
-        assertThat(Tracer.Trace.stage("address from pool vpn")).isEqualTo("pool");
-        assertThat(Tracer.Trace.stage("TLS TLSv1.3, TLS_AES_128_GCM_SHA256, a new session"))
-                .isEqualTo("tls");
-        assertThat(Tracer.Trace.stage("tunnel up: inner identity alice")).isEqualTo("tunnel");
-        assertThat(Tracer.Trace.stage("user found in store main")).isEqualTo("store");
-        assertThat(Tracer.Trace.stage("TACACS+ login from device sw-3: ...")).isEqualTo("tacacs");
-        assertThat(Tracer.Trace.stage("rule at line 7 of the TACACS+ rules matches dave on sw-3"))
-                .isEqualTo("rule");
-        assertThat(Tracer.Trace.stage("group membership of dave: helpdesk")).isEqualTo("group");
-        assertThat(Tracer.Trace.stage("rule at line 16 of the TACACS+ rules matches pool-guest on local"))
-                .as("a user named pool-… is not a pool")
-                .isEqualTo("rule");
-        assertThat(Tracer.Trace.stage("IP pool has no free address: vpn")).isEqualTo("pool");
-        assertThat(Tracer.Trace.stage("no such pool: vpn")).isEqualTo("pool");
-        assertThat(Tracer.Trace.stage("inner MS-CHAPv2 for alice: right")).isEqualTo("tunnel");
-        assertThat(Tracer.Trace.stage("EAP: PEAP succeeded in 9 rounds")).isEqualTo("eap");
+        assertThat(java.util.Arrays.stream(Tracer.Stage.values()).map(Tracer.Stage::id))
+                .as("the stages as the kept steps name them, which readers of auth_trace rely on")
+                .containsExactly(
+                        "request",
+                        "store",
+                        "group",
+                        "check",
+                        "pool",
+                        "rule",
+                        "tacacs",
+                        "tls",
+                        "tunnel",
+                        "eap",
+                        "reply",
+                        "decision");
     }
 
     /** ADR 0074, V4c: a virtual server's token traces requests on its ports only, and sees only its conditions. */
@@ -341,7 +338,7 @@ class TracerTest {
         RadiusPacket request = request("al\0ce", "x".repeat(200));
         Tracer.Trace trace = tracer.start(request, NAS);
         for (int i = 0; i < 40; i++) {
-            trace.note("check " + i + ": " + "v".repeat(TraceText.MAX_TEXT));
+            trace.note(Tracer.Stage.CHECK, "check " + i + ": " + "v".repeat(TraceText.MAX_TEXT));
         }
         Tracer.Row row = tracer.row(trace, AccessHandler.REJECT);
         assertThat(row.user()).isEqualTo("al\uFFFDce");

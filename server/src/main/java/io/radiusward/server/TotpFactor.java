@@ -165,7 +165,7 @@ final class TotpFactor {
                 new Pending(userName, now + totp.timeout().toMillis()));
         context.reply().attribute(STATE, state);
         context.reply().attribute(REPLY_MESSAGE, totp.prompt());
-        StoreAccessHandler.note(context, "password right, TOTP code asked for", "");
+        StoreAccessHandler.note(context, Tracer.Stage.CHECK, "password right, TOTP code asked for", "");
         return AccessHandler.CHALLENGE;
     }
 

@@ -101,10 +101,11 @@ final class LoginTest {
         trace.virtualServer = v.name();
         context.trace(trace);
         Tracer tracer = Tracer.from(Config.of(Map.of()), dictionary);
-        trace.note("request: " + tracer.attributes(packet, 20, total));
+        trace.note(Tracer.Stage.REQUEST, "request: " + tracer.attributes(packet, 20, total));
         int code = handler.handle(context);
         if (limit.get() >= 0) {
-            trace.note("Simultaneous-Use: at most " + limit.get() + " at once; not counted in a test");
+            trace.note(
+                    Tracer.Stage.CHECK, "Simultaneous-Use: at most " + limit.get() + " at once; not counted in a test");
         }
         String text = tracer.render(
                 trace, context.request(), asked, code, context.replyBuffer(), context.replyAttributesLength());

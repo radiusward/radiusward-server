@@ -171,7 +171,8 @@ final class Restrictions {
                 StoreAccessHandler.because(context, "usage counter unavailable: ", counter.name());
                 return DROPPED;
             }
-            StoreAccessHandler.note(context, counter.name() + ": used " + used + " of ", item.value());
+            StoreAccessHandler.note(
+                    context, Tracer.Stage.CHECK, counter.name() + ": used " + used + " of ", item.value());
             if (used >= limit) {
                 StoreAccessHandler.because(context, "usage limit reached: ", counter.name());
                 return REJECTED;
@@ -205,7 +206,7 @@ final class Restrictions {
         }
         String value = Long.toString(Math.min(timeout, 0xFFFFFFFFL));
         replace(reply, "Session-Timeout", value);
-        StoreAccessHandler.note(context, "Session-Timeout capped to ", value);
+        StoreAccessHandler.note(context, Tracer.Stage.CHECK, "Session-Timeout capped to ", value);
     }
 
     static String simultaneousUse(List<AttributeItem> check) {

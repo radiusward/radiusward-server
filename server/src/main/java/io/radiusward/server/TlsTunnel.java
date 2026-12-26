@@ -555,32 +555,38 @@ abstract class TlsTunnel implements EapMethod {
      */
     private void traceHandshake(Tracer.Trace t, boolean resumed) {
         javax.net.ssl.SSLSession s = engine.getSession();
-        t.note("TLS " + s.getProtocol() + ", " + s.getCipherSuite()
-                + (resumed ? ", a session resumed from an earlier login" : ", a new session"));
+        t.note(
+                Tracer.Stage.TLS,
+                "TLS " + s.getProtocol() + ", " + s.getCipherSuite()
+                        + (resumed ? ", a session resumed from an earlier login" : ", a new session"));
         if (resumed) {
             return; // no certificates were sent this time
         }
         java.security.cert.Certificate[] sent = s.getLocalCertificates();
         if (sent != null && sent.length > 0 && sent[0] instanceof java.security.cert.X509Certificate x) {
-            t.note("TLS server certificate sent: " + describe(x)
-                    + (sent.length > 1
-                            ? ", with " + (sent.length - 1) + (sent.length == 2 ? " issuer" : " issuers")
-                                    + " in its chain"
-                            : ""));
+            t.note(
+                    Tracer.Stage.TLS,
+                    "TLS server certificate sent: " + describe(x)
+                            + (sent.length > 1
+                                    ? ", with " + (sent.length - 1) + (sent.length == 2 ? " issuer" : " issuers")
+                                            + " in its chain"
+                                    : ""));
         }
         if (clientCertificate()) {
             try {
                 java.security.cert.Certificate[] peer = s.getPeerCertificates();
                 if (peer.length > 0 && peer[0] instanceof java.security.cert.X509Certificate x) {
-                    t.note("TLS client certificate: " + describe(x) + "; revocation "
-                            + switch (config.context().revocation()) {
-                                case NONE -> "not checked";
-                                case CRL -> "checked by CRL";
-                                case OCSP -> "checked by OCSP";
-                            });
+                    t.note(
+                            Tracer.Stage.TLS,
+                            "TLS client certificate: " + describe(x) + "; revocation "
+                                    + switch (config.context().revocation()) {
+                                        case NONE -> "not checked";
+                                        case CRL -> "checked by CRL";
+                                        case OCSP -> "checked by OCSP";
+                                    });
                 }
             } catch (javax.net.ssl.SSLPeerUnverifiedException e) {
-                t.note("TLS client certificate: none sent");
+                t.note(Tracer.Stage.TLS, "TLS client certificate: none sent");
             }
         }
     }
