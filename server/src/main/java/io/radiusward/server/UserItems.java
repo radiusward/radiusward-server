@@ -105,8 +105,8 @@ final class UserItems {
     }
 
     /**
-     * The reply items of {@code replies}: each with {@code =}, {@code :=} or {@code +=}, an attribute of the dictionary,
-     * and not one {@code refused} names a reason for (what follows the attribute's name in the problem).
+     * The reply items of {@code replies}: each with {@code =}, {@code :=} or {@code +=}, not one {@code refused} names a
+     * reason for (what follows the attribute's name in the problem), and an attribute of the dictionary.
      */
     static List<AttributeItem> replies(
             Map<String, Object> body,
@@ -118,10 +118,11 @@ final class UserItems {
             String why = null;
             if (!REPLY_OPS.contains(i.op())) {
                 why = " " + i.op() + ": a reply item takes =, := or +=";
-            } else if (dictionary.find(i.attribute()) == null) {
-                why = ": not an attribute of the dictionary";
             } else {
-                why = refused.apply(i);
+                why = refused.apply(i); // first: the dictionary has no NT-Password or Login-Time to say why for
+                if (why == null && dictionary.find(i.attribute()) == null) {
+                    why = ": not an attribute of the dictionary";
+                }
             }
             if (why == null) {
                 out.add(i);
