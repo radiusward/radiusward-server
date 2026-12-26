@@ -6,6 +6,7 @@ package io.radiusward.store.sql;
 
 import io.radiusward.auth.AttributeItem;
 import io.radiusward.auth.EditableStore;
+import io.radiusward.auth.MacAddress;
 import io.radiusward.auth.StoreContext;
 import io.radiusward.auth.StoreUnavailableException;
 import java.sql.Array;
@@ -42,20 +43,6 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
     private final Sql sql;
     private volatile boolean ready;
 
-    /** The forms a device's name may take ({@code mac.format}). */
-    static final List<String> MAC_FORMATS = List.of(
-            "aabbccddeeff",
-            "AABBCCDDEEFF",
-            "aa:bb:cc:dd:ee:ff",
-            "AA:BB:CC:DD:EE:FF",
-            "aa-bb-cc-dd-ee-ff",
-            "AA-BB-CC-DD-EE-FF",
-            "aabb.ccdd.eeff");
-
-    /** A name that is a MAC address in one of those forms: a device. */
-    static final String MAC_NAME =
-            "^([0-9a-fA-F]{12}|([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}|[0-9a-fA-F]{4}\\.[0-9a-fA-F]{4}\\.[0-9a-fA-F]{4})$";
-
     WritableSqlStore(StoreContext context) {
         super(context);
         this.check = table(context, "radcheck");
@@ -66,9 +53,9 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
         this.info = table(context, "radiusward_user");
         this.groupInfo = table(context, "radiusward_group");
         this.macFormat = context.setting("mac.format", "aabbccddeeff");
-        if (!MAC_FORMATS.contains(macFormat)) {
+        if (!MacAddress.FORMATS.contains(macFormat)) {
             throw new IllegalArgumentException(
-                    "auth.store." + name + ".mac.format: one of " + String.join(", ", MAC_FORMATS));
+                    "auth.store." + name + ".mac.format: one of " + String.join(", ", MacAddress.FORMATS));
         }
         this.sql = new Sql();
     }
@@ -117,8 +104,8 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
                         + " AND (? = '' OR EXISTS (SELECT 1 FROM " + userGroup + " m WHERE m.username = n.username"
                         + " AND m.groupname = ?))"
                         + switch (kind) {
-                            case PEOPLE -> " AND n.username !~ '" + MAC_NAME + "'";
-                            case DEVICES -> " AND n.username ~ '" + MAC_NAME + "'";
+                            case PEOPLE -> " AND n.username !~ '" + MacAddress.PATTERN + "'";
+                            case DEVICES -> " AND n.username ~ '" + MacAddress.PATTERN + "'";
                             case ALL -> "";
                         };
                 String from = " FROM (" + names + ") n LEFT JOIN " + info + " i ON i.username = n.username";
@@ -536,7 +523,7 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
                 sql.insertCheck,
                 n,
                 keepPassword
-                        ? user.checks().stream().filter(i -> !isPassword(i)).toList()
+                        ? user.checks().stream().filter(i -> !i.isPassword()).toList()
                         : user.checks());
         insert(c, sql.insertReply, n, user.replies());
         try (PreparedStatement st = c.prepareStatement(sql.insertMembership)) {
@@ -575,12 +562,8 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
         }
     }
 
-    static boolean isPassword(AttributeItem item) {
-        return item.attribute().regionMatches(true, Math.max(0, item.attribute().length() - 9), "-Password", 0, 9);
-    }
-
     private static boolean hasPassword(List<AttributeItem> checks) {
-        return checks.stream().anyMatch(WritableSqlStore::isPassword);
+        return checks.stream().anyMatch(AttributeItem::isPassword);
     }
 
     // ---- groups ----

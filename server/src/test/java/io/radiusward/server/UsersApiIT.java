@@ -10,6 +10,7 @@ import io.radiusward.auth.AttributeItem;
 import io.radiusward.auth.EditableStore;
 import io.radiusward.auth.IdentityStore;
 import io.radiusward.auth.IdentityStoreProvider;
+import io.radiusward.auth.MacAddress;
 import io.radiusward.auth.UserRecord;
 import io.radiusward.common.config.Config;
 import java.net.URI;
@@ -68,7 +69,7 @@ class UsersApiIT {
                             || u.name().contains(query)
                             || u.fullName().contains(query))
                     .filter(u -> group.isEmpty() || u.groups().contains(group))
-                    .filter(u -> kind == Kind.ALL || (kind == Kind.DEVICES) == (UsersApi.mac(u.name()) != null))
+                    .filter(u -> kind == Kind.ALL || (kind == Kind.DEVICES) == (MacAddress.is(u.name())))
                     .toList();
             List<StoredUser> from = all.stream()
                     .filter(u -> after == null || u.name().compareTo(after) > 0)
@@ -112,9 +113,7 @@ class UsersApiIT {
             }
             List<AttributeItem> checks = new ArrayList<>(user.checks());
             if (keepPassword) {
-                was.checks().stream()
-                        .filter(i -> i.attribute().endsWith("-Password"))
-                        .forEach(checks::add);
+                was.checks().stream().filter(AttributeItem::isPassword).forEach(checks::add);
             }
             users.put(user.name(), with(user, checks, version + 1));
             return version + 1;
@@ -446,12 +445,7 @@ class UsersApiIT {
                                         null)
                                 .body())
                         .contains("a MAC address, in any notation");
-                assertThat(UsersApi.mac("aa:bb:cc:dd:ee:01", "AA-BB-CC-DD-EE-FF"))
-                        .isEqualTo("AA-BB-CC-DD-EE-01");
-                assertThat(UsersApi.mac("AABBCCDDEE01", "aabb.ccdd.eeff")).isEqualTo("aabb.ccdd.ee01");
-                assertThat(UsersApi.mac("printer-2f", "aa:bb:cc:dd:ee:ff"))
-                        .as("a name that is no MAC address stays as it is")
-                        .isEqualTo("printer-2f");
+                // the notations themselves: MacAddressTest
 
                 // groups: the VLAN's three attributes, conditions, every problem at once, versions
                 var badGroup = send(
