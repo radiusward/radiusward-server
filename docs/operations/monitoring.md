@@ -109,6 +109,7 @@ Names carry the unit (`_bytes`, `_seconds`); counters end in `_total`. Members a
 | `radiusward_server_simultaneous_use_disconnects_total{result}` | counter | oldest sessions disconnected for a new one (`coa.simultaneous.use = disconnect-oldest`): `acknowledged`, `failed` |
 | `radiusward_server_store_sweep_total{result}` | counter | store sweeps (ADR 0036): `sweeps`, `users` looked up again, `disconnected`, `changed`, `unavailable`, `failed` (a sweep ended early: the cluster did not answer, or it failed; the next one runs at the interval) |
 | `radiusward_server_auth_log_entries_total{result}` | counter | authentication log entries (ADR 0058): `written`, `dropped` (queue full), `failed` |
+| `radiusward_server_trace_rows_total{result}` | counter | request traces kept in the database beside the authentication log (ADR 0052): `written`, `dropped` (their queue full or the database failing); only with `auth.log.sql.url` |
 | `radiusward_backup_state{state}` | gauge | the cluster backup's state, 1 for the current one (`backing_up` once it records the live log; ADR 0065) |
 | `radiusward_backup_live_log_position_bytes` | gauge | position of the cluster's log the backup has recorded; its distance to the members' `radiusward_cluster_log_position_bytes` is what a restore would lose |
 | `radiusward_backup_restarts_total` | counter | times the backup started again from the latest snapshot because the members had purged their log past it ([backup.md](backup.md#is-the-backup-good)) |

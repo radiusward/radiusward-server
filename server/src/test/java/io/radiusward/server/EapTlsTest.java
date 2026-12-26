@@ -110,13 +110,24 @@ class EapTlsTest {
     /** Each round's trace, when a test traces the conversation (ADR 0052): a new trace per round, as a server makes. */
     private List<Tracer.Trace> traced;
 
+    /**
+     * Past this second's cap from the second round on, as the tracer takes a request with a State then; {@code
+     * firstCapped}: the first round was over the cap too, so it has no trace at all.
+     */
+    private boolean laterOverCap;
+
+    private boolean firstCapped;
+
     private int handle(StoreAccessHandler h, EapPacket eap, byte[] state) {
         byte[] request = HandlerFixture.eapRequest(eap, state);
         context.reset(new UnsafeBuffer(request), 0, request.length, nas);
-        if (traced != null) {
+        if (traced != null && !(firstCapped && state == null)) {
             Tracer.Trace t = new Tracer.Trace();
+            t.overCap = laterOverCap && state != null;
             context.trace(t);
             traced.add(t);
+        } else {
+            context.trace(null);
         }
         lastRequest = request;
         return h.handle(context);
@@ -1803,5 +1814,46 @@ class EapTlsTest {
                 .as("a certificate past its last day says so")
                 .startsWith("CN=gone, issued by ")
                 .endsWith(" (expired)");
+    }
+
+    /** ADR 0052, amended: past the cap, only a conversation traced from its start goes on being traced. */
+    @Test
+    void pastTheCapAConversationTracedFromItsStartKeepsItsRoundsAndAnotherGetsNone() throws Exception {
+        EapTlsPeer client = new EapTlsPeer(
+                TestPki.clientContext(pki.client("alice@corp.test"), pki.ca),
+                "radius.test",
+                0,
+                "TLSv1.3",
+                1024,
+                null,
+                0);
+        traced = new java.util.ArrayList<>();
+        laterOverCap = true;
+        assertThat(converse(handler(1024, false, 65_536), "alice@corp.test", client))
+                .isEqualTo(AccessHandler.ACCEPT);
+        assertThat(traced).hasSizeGreaterThan(2);
+        assertThat(traced)
+                .extracting(t -> t.conversation)
+                .as("traced from its start: every round kept, under one id")
+                .containsOnly(traced.getFirst().conversation)
+                .doesNotContainNull();
+
+        traced = new java.util.ArrayList<>();
+        firstCapped = true;
+        EapTlsPeer again = new EapTlsPeer(
+                TestPki.clientContext(pki.client("alice@corp.test"), pki.ca),
+                "radius.test",
+                0,
+                "TLSv1.3",
+                1024,
+                null,
+                0);
+        assertThat(converse(handler(1024, false, 65_536), "alice@corp.test", again))
+                .isEqualTo(AccessHandler.ACCEPT);
+        assertThat(traced).isNotEmpty();
+        assertThat(traced)
+                .extracting(t -> t.conversation)
+                .as("its first round left out: no id, so the tracer keeps none of its rounds")
+                .containsOnlyNulls();
     }
 }

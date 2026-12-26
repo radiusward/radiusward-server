@@ -5,6 +5,7 @@
 package io.radiusward.server;
 
 import static io.radiusward.radius.codec.attributes.Ietf.CALLING_STATION_ID;
+import static io.radiusward.radius.codec.attributes.Ietf.STATE;
 import static io.radiusward.radius.codec.attributes.Ietf.USER_NAME;
 
 import com.sun.net.httpserver.HttpHandler;
@@ -175,16 +176,37 @@ final class Tracer {
 
         int round;
 
+        /**
+         * Taken past this second's cap because it may be a later round of a traced EAP conversation: kept only if it
+         * is ({@link #conversation} set), so a conversation's trace has no gap.
+         */
+        boolean overCap;
+
+        /** Characters of the steps kept so far: a trace waiting for the database stays small. */
+        private int kept;
+
         void note(String step) {
             steps.append("\n  ").append(step);
-            stages.add(new String[] {stage(step), step});
+            keep(stage(step), step);
         }
 
         /** A step that explains a reject or a missing answer. */
         void because(String step) {
             steps.append("\n  ").append(step);
-            stages.add(new String[] {"decision", step});
+            keep("decision", step);
             reason = true;
+        }
+
+        private void keep(String stage, String step) {
+            if (kept > MAX_STEPS_TEXT) {
+                return; // the note below says so already
+            }
+            String text = storable(step, MAX_TEXT);
+            kept += text.length();
+            stages.add(new String[] {stage, text});
+            if (kept > MAX_STEPS_TEXT) {
+                stages.add(new String[] {"check", "… further steps left out of the kept trace (the log has them)"});
+            }
         }
 
         /** The stage a step belongs to, from how the steps begin: request, store, group, check, pool, reply. */
@@ -247,6 +269,88 @@ final class Tracer {
         return json.substring(json.indexOf('['), json.lastIndexOf(']') + 1);
     }
 
+    /** Characters of one kept value (a request's or reply's attributes, one step), more are cut. */
+    static final int MAX_TEXT = 4_096;
+
+    /** Characters of a kept trace's steps together. */
+    static final int MAX_STEPS_TEXT = 16_384;
+
+    /** Characters of a kept name (user, station, NAS). */
+    static final int MAX_NAME = 256;
+
+    /**
+     * {@code text} as PostgreSQL keeps it: a NUL (which no {@code text} or {@code jsonb} value may hold, and which would
+     * fail the whole batch of traces) becomes U+FFFD, and more than {@code max} characters are cut, saying how many.
+     */
+    static String storable(String text, int max) {
+        if (text == null) {
+            return null;
+        }
+        String clean = text.indexOf('\0') < 0 ? text : text.replace('\0', '\uFFFD');
+        if (clean.length() <= max) {
+            return clean;
+        }
+        return clean.substring(0, max) + "… (" + clean.length() + " characters)";
+    }
+
+    /** Words after which a TACACS+ command names a secret: {@code enable secret 5 …}, {@code snmp-server community …}. */
+    private static final java.util.Set<String> SECRET_WORDS = java.util.Set.of(
+            "secret",
+            "password",
+            "key",
+            "key-string",
+            "community",
+            "auth",
+            "priv",
+            "pre-shared-key",
+            "authentication-key",
+            "md5",
+            "passphrase");
+
+    /** Words between such a word and its secret: an encryption type or an algorithm. */
+    private static final java.util.Set<String> SECRET_KINDS = java.util.Set.of(
+            "0",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "md5",
+            "sha",
+            "sha256",
+            "sha384",
+            "sha512",
+            "aes",
+            "des",
+            "3des",
+            "128",
+            "192",
+            "256",
+            "encrypted",
+            "hidden",
+            "plain",
+            "cleartext");
+
+    /**
+     * A TACACS+ command line with the secrets it carries hidden: the word after {@code secret}, {@code password}, {@code
+     * key}, {@code community} and the like (past an encryption type or algorithm) is {@code <hidden>}. Traces never keep
+     * secrets; the rules match the command as the device sent it.
+     */
+    static String withoutSecrets(String commandLine) {
+        String[] words = commandLine.split(" ", -1);
+        boolean hideNext = false;
+        for (int i = 0; i < words.length; i++) {
+            String w = words[i].toLowerCase(Locale.ROOT);
+            if (hideNext && !w.isEmpty() && !SECRET_KINDS.contains(w)) {
+                words[i] = "<hidden>";
+                hideNext = false;
+            } else if (SECRET_WORDS.contains(w)) {
+                hideNext = true;
+            }
+        }
+        return String.join(" ", words);
+    }
+
     /** Traces a second this server keeps at most ({@code trace.max.per.second}): a broad condition traces a sample. */
     static final int MAX_PER_SECOND = 50;
 
@@ -275,7 +379,6 @@ final class Tracer {
             inSecond = 0;
         }
         if (inSecond >= maxPerSecond) {
-            capped.incrementAndGet();
             return false;
         }
         inSecond++;
@@ -371,10 +474,13 @@ final class Tracer {
                 }
             };
             if (match) {
-                if (!room(now)) {
+                boolean overCap = !room(now);
+                if (overCap && request.findAttribute(STATE) < 0) {
+                    capped.incrementAndGet();
                     return null; // this second's traces are taken: a sample, not every request of a busy NAS
                 }
                 Trace trace = new Trace();
+                trace.overCap = overCap; // with a State: perhaps a later round of a traced conversation
                 trace.conditionId = c.id();
                 trace.user = user != null ? user : request.string(USER_NAME);
                 trace.station = request.string(CALLING_STATION_ID);
@@ -394,9 +500,14 @@ final class Tracer {
      * A trace for a TACACS+ authorization (ADR 0070) if a condition matches: by its user, its device's NAS entry
      * ({@code trace.nas}) or its remote address ({@code trace.stations}); else {@code null}.
      *
-     * @param request what was asked, as the trace's request
+     * @param request what was asked, as the trace's request: built only when a condition matches
      */
-    Trace startTacacs(String user, String device, String remote, String virtualServer, String request) {
+    Trace startTacacs(
+            String user,
+            String device,
+            String remote,
+            String virtualServer,
+            java.util.function.Supplier<String> request) {
         List<Condition> current = conditions;
         if (current.isEmpty()) {
             return null;
@@ -415,6 +526,7 @@ final class Tracer {
             };
             if (match) {
                 if (!room(now)) {
+                    capped.incrementAndGet();
                     return null;
                 }
                 Trace trace = new Trace();
@@ -424,8 +536,8 @@ final class Tracer {
                 trace.user = user;
                 trace.station = remote == null || remote.isEmpty() ? null : remote;
                 trace.nas = device;
-                trace.request = request;
-                trace.note("request: " + request);
+                trace.request = request.get();
+                trace.note("request: " + trace.request);
                 return trace;
             }
         }
@@ -453,6 +565,10 @@ final class Tracer {
 
     /** Logs the trace with the decision and the reply attributes ({@code replyLength} bytes after the header). */
     void finish(Trace trace, RadiusPacket request, NasClient nas, int code, DirectBuffer reply, int replyLength) {
+        if (trace.overCap && trace.conversation == null) {
+            capped.incrementAndGet(); // no round of a traced conversation: the cap holds
+            return;
+        }
         TRACE.info("{}", render(trace, request, nas, code, reply, replyLength));
         java.util.function.Consumer<Row> s = store;
         if (s != null) {
@@ -466,14 +582,14 @@ final class Tracer {
                 Instant.ofEpochMilli(clockMillis.getAsLong()),
                 trace.virtualServer == null ? VirtualServers.DEFAULT : trace.virtualServer,
                 trace.conditionId,
-                trace.user,
-                trace.station,
-                trace.nas,
+                storable(trace.user, MAX_NAME),
+                storable(trace.station, MAX_NAME),
+                storable(trace.nas, MAX_NAME),
                 code == AccessHandler.DROP ? "no answer" : RadiusCode.name(code),
                 (System.nanoTime() - trace.started) / 1000,
-                trace.request,
+                storable(trace.request, MAX_TEXT),
                 stepsJson(trace.stages),
-                trace.reply,
+                storable(trace.reply, MAX_TEXT),
                 trace.conversation,
                 trace.round,
                 trace.protocol);

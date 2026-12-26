@@ -288,4 +288,99 @@ class TracerTest {
         api.handle(exchange);
         return exchange.answer.get(5, java.util.concurrent.TimeUnit.SECONDS);
     }
+
+    static RadiusPacket withState(String user) {
+        return packet(HandlerFixture.AccessRequestBuilder.pap(
+                user, "very-secret-password", HandlerFixture.AccessRequestBuilder.attribute(24, new byte[] {1, 2, 3, 4
+                })));
+    }
+
+    /** Past the cap, a later round of a traced EAP conversation is still kept, so its trace has no gap. */
+    @Test
+    void pastTheCapOnlyLaterRoundsOfATracedConversationAreKept() {
+        long[] now = {5_000};
+        Tracer tracer = new Tracer(HandlerFixture.DICTIONARY, List.of(), () -> now[0], 1);
+        List<Tracer.Row> kept = new java.util.ArrayList<>();
+        tracer.store(kept::add);
+        tracer.add(Tracer.Kind.USER, "alice", Duration.ofMinutes(15));
+        Tracer.Trace first = tracer.start(request("alice", "x"), NAS);
+        assertThat(first.overCap).isFalse();
+
+        assertThat(tracer.start(request("alice", "x"), NAS))
+                .as("no State: a new request, over the cap")
+                .isNull();
+        assertThat(tracer.capped()).isEqualTo(1);
+
+        RadiusPacket round = withState("alice");
+        Tracer.Trace untraced = tracer.start(round, NAS);
+        assertThat(untraced.overCap).as("a State: perhaps a later round").isTrue();
+        tracer.finish(untraced, round, NAS, AccessHandler.CHALLENGE, new UnsafeBuffer(new byte[20]), 0);
+        assertThat(kept).as("no round of a traced conversation: left out").isEmpty();
+        assertThat(tracer.capped()).isEqualTo(2);
+
+        Tracer.Trace later = tracer.start(round, NAS);
+        later.conversation = "e1"; // as EapAuthenticator sets it for a conversation traced from its start
+        later.round = 3;
+        tracer.finish(later, round, NAS, AccessHandler.CHALLENGE, new UnsafeBuffer(new byte[20]), 0);
+        assertThat(kept).extracting(Tracer.Row::conversation).containsExactly("e1");
+        assertThat(tracer.capped()).isEqualTo(2);
+    }
+
+    /** A NUL fails a whole batch in PostgreSQL, and a long value fills the queue: neither reaches the row. */
+    @Test
+    void aKeptTraceHasNoNulAndStaysSmall() {
+        assertThat(Tracer.storable("a\0b", 10)).isEqualTo("a\uFFFDb");
+        assertThat(Tracer.storable("x".repeat(12), 10)).isEqualTo("xxxxxxxxxx… (12 characters)");
+        assertThat(Tracer.storable(null, 10)).isNull();
+        assertThat(Tracer.storable("short", 10))
+                .isSameAs(Tracer.storable("short", 10))
+                .isEqualTo("short");
+
+        Tracer tracer = new Tracer(HandlerFixture.DICTIONARY, List.of(), () -> 1000);
+        tracer.add(Tracer.Kind.USER, "al\0ce", Duration.ofMinutes(15));
+        RadiusPacket request = request("al\0ce", "x".repeat(200));
+        Tracer.Trace trace = tracer.start(request, NAS);
+        for (int i = 0; i < 40; i++) {
+            trace.note("check " + i + ": " + "v".repeat(Tracer.MAX_TEXT));
+        }
+        Tracer.Row row = tracer.row(trace, AccessHandler.REJECT);
+        assertThat(row.user()).isEqualTo("al\uFFFDce");
+        assertThat(row.request()).doesNotContain("\0");
+        assertThat(row.steps())
+                .doesNotContain("\\u0000")
+                .contains("characters)")
+                .contains("further steps left out of the kept trace");
+        assertThat(row.steps().length()).isLessThan(Tracer.MAX_STEPS_TEXT + 2 * Tracer.MAX_TEXT);
+        assertThat(trace.steps.toString()).as("the log line keeps every step").contains("check 39: ");
+    }
+
+    @Test
+    void secretsInATacacsCommandAreHiddenInItsTrace() {
+        assertThat(Tracer.withoutSecrets("username bob secret 5 $1$abc")).isEqualTo("username bob secret 5 <hidden>");
+        assertThat(Tracer.withoutSecrets("enable secret Cl3ar")).isEqualTo("enable secret <hidden>");
+        assertThat(Tracer.withoutSecrets("snmp-server community PUBLIC RO"))
+                .isEqualTo("snmp-server community <hidden> RO");
+        assertThat(Tracer.withoutSecrets("tacacs-server key 7 0822455D0A16")).isEqualTo("tacacs-server key 7 <hidden>");
+        assertThat(Tracer.withoutSecrets("snmp-server user u g v3 auth sha AuthPass priv aes 128 PrivPass"))
+                .isEqualTo("snmp-server user u g v3 auth sha <hidden> priv aes 128 <hidden>");
+        assertThat(Tracer.withoutSecrets("Password Topsecret")).isEqualTo("Password <hidden>");
+        assertThat(Tracer.withoutSecrets("show running-config")).isEqualTo("show running-config");
+        assertThat(Tracer.withoutSecrets("key")).as("nothing after it").isEqualTo("key");
+    }
+
+    @Test
+    void aTacacsRequestIsDescribedOnlyWhenTraced() {
+        Tracer tracer = new Tracer(HandlerFixture.DICTIONARY, List.of(), () -> 1000);
+        tracer.add(Tracer.Kind.USER, "dave", Duration.ofMinutes(15));
+        int[] built = {0};
+        java.util.function.Supplier<String> request = () -> {
+            built[0]++;
+            return "TACACS+ authorization of show version";
+        };
+        assertThat(tracer.startTacacs("erin", "sw-3", "", "default", request)).isNull();
+        assertThat(built[0]).as("not traced: not built").isZero();
+        Tracer.Trace trace = tracer.startTacacs("dave", "sw-3", "", "default", request);
+        assertThat(built[0]).isEqualTo(1);
+        assertThat(trace.request).isEqualTo("TACACS+ authorization of show version");
+    }
 }

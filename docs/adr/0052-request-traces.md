@@ -78,3 +78,21 @@ remote address. A trace keeps `protocol` `tacacs` (`auth_trace.protocol`, `radiu
   pattern that permitted or denied it, or that no rule matched; a store that cannot answer is traced as the ERROR the
   device gets. It is the same explanation `POST /tacacs/check` gives for a dry run, here for the real request.
 
+## Amendment (2026-12-25): traces that cannot fail or fill the server
+
+A review found ways a kept trace could hurt: one NUL in a value (a User-Name with `\0`) failed the whole batch in
+PostgreSQL, which takes neither in `text` nor in `jsonb`; a trace's size was unbounded while the queue counts rows;
+traces finished just before the server stopped were never written, and those lost were counted nowhere; the cap
+could leave out the middle rounds of a traced EAP conversation; a TACACS+ command line was kept with the secrets it
+carries.
+
+- **Kept values are storable and small.** A NUL becomes U+FFFD; a request's or reply's attributes and each step keep
+  at most 4096 characters, a name 256, the steps together about 16 KB, saying what was cut. The log line keeps every
+  step.
+- **Written at the stop, and counted.** The writer writes the traces left after the last entries;
+  `radiusward_server_trace_rows_total{result}` counts those `written` and `dropped` (queue full, database failing).
+- **No gap in a traced conversation.** Past the cap, a request with a State is still traced, and kept only if it is a
+  later round of a conversation traced from its start; any other is left out and counted (`capped`).
+- **No secrets from TACACS+ commands.** The word after `secret`, `password`, `key`, `community`, `auth`, `priv` and
+  the like (past an encryption type or algorithm) is kept as `<hidden>`; the rules still match the command as sent.
+  What was asked is described only when a condition matches.
