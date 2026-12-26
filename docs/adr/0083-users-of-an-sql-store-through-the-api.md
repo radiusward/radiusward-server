@@ -32,7 +32,12 @@ belongs to them, like NAS clients ([ADR 0075](0075-nas-clients-in-the-database.m
     `Pool-Name`, and reply items the dictionary knows, with their operator (`=`, `:=`, `+=`).
   - other check items a user already has (written by hand) are kept as they are.
 - **One change at a time**: every read answers the user's version; a change or delete names it (`If-Match`), and a
-  stale one is refused (412), as for NAS clients. The rows of one user change in one transaction.
+  stale one is refused (412), as for NAS clients. The rows of one user change in one transaction. Versions come from
+  one sequence for users and groups (`radiusward_user_version`), as virtual servers' do, so a user deleted and added
+  again never gets a version a client may still hold; deleting a group gives its members new versions, since a change
+  read before would bring the group back. Of two adds of one name at once, the second is refused (409); a change of a
+  user deleted while it waited finds none (404). A refusal leaves the database connection in the pool the server's
+  logins use.
 - **Endpoints** on the management port with `config.api.token` (a virtual server's own token reads and writes
   nothing here): `GET /users/stores` (the writable stores and the virtual servers that ask them),
   `GET /users/<store>?q=&group=&limit=&after=` (names, full names, groups, disabled, expiry; ordered by name),
@@ -46,8 +51,9 @@ belongs to them, like NAS clients ([ADR 0075](0075-nas-clients-in-the-database.m
 - **Devices** are users named by their MAC address with `Auth-Type := Accept` (MAC authentication: let in by the
   name alone), `Auth-Type := Reject` when blocked. The server finds a user by its exact User-Name, and NAS clients send
   a MAC in one notation of their own, so the API writes a device's MAC in the store's `mac.format` (default
-  `aabbccddeeff`, what most send) whatever notation it is given. A list shows `people` or `devices` by whether the
-  name is a MAC address.
+  `aabbccddeeff`, what most send) whatever notation it is given, and finds one by any notation of its MAC. A list
+  shows `people` or `devices` by whether the name is a MAC address; a disabled device stays a device (a MAC address
+  as its name, `Auth-Type := Reject` and no password).
 - **Directories** (the `ldap` store, Active Directory) are read, never written: `GET /users/directory/<store>` finds
   their people by part of the login name with the store's own `user.filter`, so it finds whom a login would, with full
   name, principal name, groups and whether the account may log in; computers' accounts are left out. **Block here**

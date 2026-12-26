@@ -13,6 +13,7 @@ import io.radiusward.auth.ItemParser;
 import io.radiusward.auth.StoreUnavailableException;
 import io.radiusward.common.management.JsonWriter;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -235,7 +236,7 @@ final class UsersApi implements HttpHandler {
             m = USER.matcher(path);
             if (m.matches()) {
                 EditableStore store = store(m.group(1));
-                String name = m.group(2);
+                String name = stored(store, m.group(2));
                 switch (method) {
                     case "GET" -> one(exchange, store, name);
                     case "PUT" -> replace(exchange, store, name);
@@ -289,6 +290,17 @@ final class UsersApi implements HttpHandler {
                 .field("enabled", f.enabled());
     }
 
+    /**
+     * The name a user is kept under: a MAC address in another notation is the device kept in the store's
+     * {@code mac.format} ({@code AA:BB:…} finds {@code aabb…}); a name kept as it was written wins.
+     */
+    static String stored(EditableStore store, String name) throws StoreUnavailableException {
+        if (mac(name) == null || store.get(name).isPresent()) {
+            return name;
+        }
+        return mac(name, store.macFormat());
+    }
+
     private EditableStore store(String id) throws ConfigWrites.Refused {
         return server.userStores().stream()
                 .filter(s -> s.id().equals(id) && s.store() != null)
@@ -298,7 +310,8 @@ final class UsersApi implements HttpHandler {
                 .store();
     }
 
-    private void list(HttpExchange exchange, EditableStore store) throws IOException, StoreUnavailableException {
+    private void list(HttpExchange exchange, EditableStore store)
+            throws IOException, ConfigWrites.Refused, StoreUnavailableException {
         Map<String, String> q = HttpJson.query(exchange.getRequestURI().getRawQuery());
         int limit;
         try {
@@ -307,13 +320,18 @@ final class UsersApi implements HttpHandler {
             limit = 100;
         }
         String after = q.get("after");
-        String kind = q.getOrDefault("kind", "");
+        EditableStore.Kind kind = switch (q.getOrDefault("kind", "")) {
+            case "", "all" -> EditableStore.Kind.ALL;
+            case "people" -> EditableStore.Kind.PEOPLE;
+            case "devices" -> EditableStore.Kind.DEVICES;
+            default ->
+                throw new ConfigWrites.Refused(
+                        422, List.of(new ConfigWrites.Problem("kind", "all, people or devices")));
+        };
         EditableStore.Page page = store.list(
                 q.getOrDefault("q", ""),
                 q.getOrDefault("group", ""),
-                kind.equals("people")
-                        ? EditableStore.Kind.PEOPLE
-                        : kind.equals("devices") ? EditableStore.Kind.DEVICES : EditableStore.Kind.ALL,
+                kind,
                 limit,
                 after == null || after.isEmpty() ? null : after);
         JsonWriter json = new JsonWriter().field("total", page.total());
@@ -366,9 +384,7 @@ final class UsersApi implements HttpHandler {
                 json.field(f[0], v);
             }
         }
-        boolean byMac = u.checks().stream()
-                .anyMatch(i ->
-                        i.attribute().equalsIgnoreCase("Auth-Type") && i.value().equalsIgnoreCase("Accept"));
+        boolean byMac = logsInByMac(u);
         json.field("logsInWith", byMac ? "mac" : passwordKind(u.checks()).equals("none") ? "certificate" : "password");
         json.field("replies", lines(u.replies()));
         List<AttributeItem> others = u.checks().stream()
@@ -446,6 +462,12 @@ final class UsersApi implements HttpHandler {
         String name = text(body, "name");
         if (text(body, "logsInWith").equals("mac")) {
             name = mac(name, store.macFormat()); // as the NAS clients send it as User-Name
+        } else if (mac(name) != null && !mac(name, store.macFormat()).equals(name)) {
+            String device = mac(name, store.macFormat());
+            if (store.get(device).isPresent()) {
+                throw new EditableStore.Refused(
+                        409, name + " is the MAC address of " + device + ", which exists already");
+            }
         }
         Written w = written(body, name, null, true);
         long version = store.create(w.user());
@@ -490,6 +512,20 @@ final class UsersApi implements HttpHandler {
     }
 
     /** What a write stores: the user, whether its password rows stay, the password generated for it. */
+    /**
+     * Whether {@code u} logs in by its MAC address alone: {@code Auth-Type := Accept}, or, disabled, a MAC-named user
+     * with {@code Auth-Type := Reject} and no password (a device disabled stays a device).
+     */
+    static boolean logsInByMac(StoredUser u) {
+        String authType = check(u, "Auth-Type");
+        if ("Accept".equalsIgnoreCase(authType)) {
+            return true;
+        }
+        return "Reject".equalsIgnoreCase(authType)
+                && mac(u.name()) != null
+                && passwordKind(u.checks()).equals("none");
+    }
+
     record Written(StoredUser user, boolean keepPassword, String generated) {}
 
     /**
@@ -544,9 +580,14 @@ final class UsersApi implements HttpHandler {
         }
         if (!password.isEmpty() && (password.length() > 128 || password.chars().anyMatch(Character::isISOControl))) {
             problems.add(new ConfigWrites.Problem("password", "at most 128 characters, without control characters"));
+        } else if (worksWith.equals("pap") && password.getBytes(StandardCharsets.UTF_8).length > 72) {
+            // bcrypt reads 72 bytes of a password: a longer one would match every password it begins with
+            problems.add(new ConfigWrites.Problem("password", "at most 72 bytes for pap (bcrypt reads no more)"));
         }
         boolean newPassword = logsIn.equals("password") && (generate || !password.isEmpty());
-        if (creating && logsIn.equals("password") && !newPassword) {
+        // a password login needs a password: a new one, or the one it has (a certificate user or a device has none)
+        boolean hasOne = before != null && !passwordKind(before.checks()).equals("none");
+        if (logsIn.equals("password") && !newPassword && (creating || !hasOne)) {
             problems.add(new ConfigWrites.Problem("password", "a password, or generatePassword: true"));
         }
         // check items
