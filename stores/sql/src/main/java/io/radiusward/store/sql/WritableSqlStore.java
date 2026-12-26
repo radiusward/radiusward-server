@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.TreeSet;
 import java.util.function.Supplier;
 
 /**
@@ -321,14 +322,7 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
     public List<String> groups() throws StoreUnavailableException {
         return with(false, c -> {
             List<String> out = new ArrayList<>();
-            try (PreparedStatement st = c.prepareStatement(sql.groups)) {
-                st.setQueryTimeout(queryTimeoutSeconds);
-                try (ResultSet r = st.executeQuery()) {
-                    while (r.next()) {
-                        out.add(r.getString(1));
-                    }
-                }
-            }
+            query(c, sql.groups, st -> {}, r -> out.add(r.getString(1)));
             return out;
         });
     }
@@ -340,80 +334,189 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
             return out;
         }
         Array names = c.createArrayOf("text", userNames.toArray());
-        Map<String, List<AttributeItem>> checks = items(c, sql.checks, names);
-        Map<String, List<AttributeItem>> replies = items(c, sql.replies, names);
+        Bind byNames = st -> st.setArray(1, names);
+        Map<String, List<AttributeItem>> checks = items(c, sql.checks, byNames);
+        Map<String, List<AttributeItem>> replies = items(c, sql.replies, byNames);
         Map<String, List<String>> groups = new LinkedHashMap<>();
-        try (PreparedStatement st = c.prepareStatement(sql.memberships)) {
-            st.setQueryTimeout(queryTimeoutSeconds);
-            st.setArray(1, names);
-            try (ResultSet r = st.executeQuery()) {
-                while (r.next()) {
-                    groups.computeIfAbsent(r.getString(1), k -> new ArrayList<>())
-                            .add(r.getString(2));
-                }
-            }
-        }
-        Map<String, Object[]> infos = new LinkedHashMap<>();
-        try (PreparedStatement st = c.prepareStatement(sql.infos)) {
-            st.setQueryTimeout(queryTimeoutSeconds);
-            st.setArray(1, names);
-            try (ResultSet r = st.executeQuery()) {
-                while (r.next()) {
-                    infos.put(r.getString(1), new Object[] {
-                        r.getString(2),
-                        instant(r.getTimestamp(3)),
-                        instant(r.getTimestamp(4)),
-                        instant(r.getTimestamp(5)),
-                        r.getLong(6)
-                    });
-                }
-            }
-        }
+        Map<String, Info> infos = new LinkedHashMap<>();
+        query(
+                c,
+                sql.memberships,
+                byNames,
+                r -> groups.computeIfAbsent(r.getString(1), k -> new ArrayList<>())
+                        .add(r.getString(2)));
+        query(c, sql.infos, byNames, r -> infos.put(r.getString(1), Info.of(r)));
         for (String n : userNames) {
-            Object[] i = infos.get(n);
-            if (i == null && !checks.containsKey(n) && !replies.containsKey(n) && !groups.containsKey(n)) {
+            Info i = infos.getOrDefault(n, Info.NONE);
+            if (i == Info.NONE && !checks.containsKey(n) && !replies.containsKey(n) && !groups.containsKey(n)) {
                 continue;
             }
             out.put(
                     n,
                     new StoredUser(
                             n,
-                            i == null ? "" : (String) i[0],
+                            i.fullName(),
                             groups.getOrDefault(n, List.of()),
                             checks.getOrDefault(n, List.of()),
                             replies.getOrDefault(n, List.of()),
-                            i == null ? null : (Instant) i[1],
-                            i == null ? null : (Instant) i[2],
-                            i == null ? null : (Instant) i[3],
-                            i == null ? 0 : (long) i[4]));
+                            i.passwordSetAt(),
+                            i.created(),
+                            i.changed(),
+                            i.version()));
         }
         return out;
     }
 
-    private Map<String, List<AttributeItem>> items(Connection c, String query, Array names) throws SQLException {
-        Map<String, List<AttributeItem>> out = new LinkedHashMap<>();
+    /** A user's row in {@code radiusward_user}; {@link #NONE} for one written by hand, which has none yet. */
+    private record Info(String fullName, Instant passwordSetAt, Instant created, Instant changed, long version) {
+        static final Info NONE = new Info("", null, null, null, 0);
+
+        /** From {@code username, full_name, password_set_at, created_at, changed_at, version}. */
+        static Info of(ResultSet r) throws SQLException {
+            return new Info(
+                    r.getString(2),
+                    instant(r.getTimestamp(3)),
+                    instant(r.getTimestamp(4)),
+                    instant(r.getTimestamp(5)),
+                    r.getLong(6));
+        }
+    }
+
+    /** A group's row in {@code radiusward_group}; {@link #NONE} for one that has none yet. */
+    private record GroupInfo(Instant changed, long version) {
+        static final GroupInfo NONE = new GroupInfo(null, 0);
+    }
+
+    /** How a query's parameters are set. */
+    @FunctionalInterface
+    private interface Bind {
+        void to(PreparedStatement st) throws SQLException;
+    }
+
+    /** What is done with each row a query answers. */
+    @FunctionalInterface
+    private interface Row {
+        void read(ResultSet r) throws SQLException;
+    }
+
+    private void query(Connection c, String query, Bind bind, Row row) throws SQLException {
         try (PreparedStatement st = c.prepareStatement(query)) {
             st.setQueryTimeout(queryTimeoutSeconds);
-            st.setArray(1, names);
+            bind.to(st);
             try (ResultSet r = st.executeQuery()) {
                 while (r.next()) {
-                    out.computeIfAbsent(r.getString(1), k -> new ArrayList<>())
-                            .add(new AttributeItem(
-                                    r.getString(2), r.getString(3).trim(), r.getString(4)));
+                    row.read(r);
                 }
             }
         }
+    }
+
+    /** Check or reply items by their user or group, from {@code owner, attribute, op, value} rows, in their order. */
+    private Map<String, List<AttributeItem>> items(Connection c, String query, Bind bind) throws SQLException {
+        Map<String, List<AttributeItem>> out = new LinkedHashMap<>();
+        query(
+                c,
+                query,
+                bind,
+                r -> out.computeIfAbsent(r.getString(1), k -> new ArrayList<>())
+                        .add(new AttributeItem(r.getString(2), r.getString(3).trim(), r.getString(4))));
         return out;
+    }
+
+    /** A statement with one parameter, a user's or group's name. */
+    private void update(Connection c, String statement, String name) throws SQLException {
+        try (PreparedStatement st = c.prepareStatement(statement)) {
+            st.setQueryTimeout(queryTimeoutSeconds);
+            st.setString(1, name);
+            st.executeUpdate();
+        }
+    }
+
+    /** Whether a query with one parameter, a name, answers a row. */
+    private boolean present(Connection c, String query, String name) throws SQLException {
+        try (PreparedStatement st = c.prepareStatement(query)) {
+            st.setQueryTimeout(queryTimeoutSeconds);
+            st.setString(1, name);
+            try (ResultSet r = st.executeQuery()) {
+                return r.next();
+            }
+        }
+    }
+
+    /** {@code items} as rows of {@code owner}, a user or a group, in their order. */
+    private void insertItems(Connection c, String statement, String owner, List<AttributeItem> items)
+            throws SQLException {
+        try (PreparedStatement st = c.prepareStatement(statement)) {
+            st.setQueryTimeout(queryTimeoutSeconds);
+            for (AttributeItem i : items) {
+                st.setString(1, owner);
+                st.setString(2, i.attribute());
+                st.setString(3, i.op());
+                st.setString(4, i.value());
+                st.addBatch();
+            }
+            st.executeBatch();
+        }
     }
 
     private static Instant instant(Timestamp t) {
         return t == null ? null : t.toInstant();
     }
 
+    /** The version a {@code RETURNING version} statement gave; {@code none} when it touched no row. */
+    private static long returned(PreparedStatement st, Supplier<Refused> none) throws SQLException {
+        try (ResultSet r = st.executeQuery()) {
+            if (!r.next()) {
+                throw none.get();
+            }
+            return r.getLong(1);
+        }
+    }
+
+    /** What {@link #lock} locks: a user or a group, by its statements. */
+    private record Kept(String what, String exists, String claim, String lock) {}
+
+    private Kept user() {
+        return new Kept("user", sql.exists, sql.claimInfo, sql.lockInfo);
+    }
+
+    private Kept group() {
+        return new Kept("group", sql.groupExists, sql.claimGroupInfo, sql.lockGroupInfo);
+    }
+
+    /**
+     * A user's or group's version under a row lock, checked against {@code version}: 404 when it has no row anywhere
+     * or was deleted while this waited, 412 when another change came first. One written by hand gets its row here, at
+     * version 0.
+     */
+    private long lock(Connection c, Kept kept, String name, long version) throws SQLException {
+        if (!present(c, kept.exists(), name)) {
+            throw new Refused(404, "no " + kept.what() + " " + name);
+        }
+        update(c, kept.claim(), name);
+        try (PreparedStatement st = c.prepareStatement(kept.lock())) {
+            st.setQueryTimeout(queryTimeoutSeconds);
+            st.setString(1, name);
+            try (ResultSet r = st.executeQuery()) {
+                if (!r.next()) { // deleted while this waited for its lock
+                    throw new Refused(404, "no " + kept.what() + " " + name);
+                }
+                long current = r.getLong(1);
+                if (current != version) {
+                    throw new Refused(
+                            412, name + " was changed meanwhile (version " + current + ", not " + version + ")");
+                }
+                return current;
+            }
+        }
+    }
+
+    // ---- users ----
+
     @Override
     public long create(StoredUser user) throws StoreUnavailableException {
         return with(true, c -> {
-            if (exists(c, user.name())) {
+            if (present(c, sql.exists, user.name())) {
                 throw new Refused(409, "a user " + user.name() + " exists already");
             }
             long version;
@@ -432,7 +535,7 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
     @Override
     public long replace(StoredUser user, long version, boolean keepPassword) throws StoreUnavailableException {
         return with(true, c -> {
-            lock(c, user.name(), version);
+            lock(c, user(), user.name(), version);
             write(c, user, keepPassword);
             try (PreparedStatement st = c.prepareStatement(keepPassword ? sql.updateInfo : sql.updateInfoAndPassword)) {
                 st.setQueryTimeout(queryTimeoutSeconds);
@@ -450,82 +553,28 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
     @Override
     public void delete(String userName, long version) throws StoreUnavailableException {
         with(true, c -> {
-            lock(c, userName, version);
+            lock(c, user(), userName, version);
             for (String statement : sql.deleteUser) {
-                try (PreparedStatement st = c.prepareStatement(statement)) {
-                    st.setQueryTimeout(queryTimeoutSeconds);
-                    st.setString(1, userName);
-                    st.executeUpdate();
-                }
+                update(c, statement, userName);
             }
             return null;
         });
     }
 
-    /**
-     * The user's version under a row lock, checked against {@code version}: 404 when the user has no row anywhere,
-     * 412 when another change came first. A user written by hand gets its row here, at version 0.
-     */
-    private long lock(Connection c, String userName, long version) throws SQLException {
-        if (!exists(c, userName)) {
-            throw new Refused(404, "no user " + userName);
-        }
-        try (PreparedStatement st = c.prepareStatement(sql.claimInfo)) {
-            st.setQueryTimeout(queryTimeoutSeconds);
-            st.setString(1, userName);
-            st.executeUpdate();
-        }
-        try (PreparedStatement st = c.prepareStatement(sql.lockInfo)) {
-            st.setQueryTimeout(queryTimeoutSeconds);
-            st.setString(1, userName);
-            try (ResultSet r = st.executeQuery()) {
-                if (!r.next()) { // deleted while this waited for its lock
-                    throw new Refused(404, "no user " + userName);
-                }
-                long current = r.getLong(1);
-                if (current != version) {
-                    throw new Refused(
-                            412, userName + " was changed meanwhile (version " + current + ", not " + version + ")");
-                }
-                return current;
-            }
-        }
-    }
-
-    /** The version a {@code RETURNING version} statement gave; {@code none} when it touched no row. */
-    private static long returned(PreparedStatement st, Supplier<Refused> none) throws SQLException {
-        try (ResultSet r = st.executeQuery()) {
-            if (!r.next()) {
-                throw none.get();
-            }
-            return r.getLong(1);
-        }
-    }
-
-    private boolean exists(Connection c, String userName) throws SQLException {
-        try (PreparedStatement st = c.prepareStatement(sql.exists)) {
-            st.setQueryTimeout(queryTimeoutSeconds);
-            st.setString(1, userName);
-            try (ResultSet r = st.executeQuery()) {
-                return r.next();
-            }
-        }
-    }
-
     /** The user's rows replaced by {@code user}'s; {@code keepPassword}: its password rows stay. */
     private void write(Connection c, StoredUser user, boolean keepPassword) throws SQLException {
         String n = user.name();
-        delete(c, keepPassword ? sql.deleteChecksButPasswords : sql.deleteChecks, n);
-        delete(c, sql.deleteReplies, n);
-        delete(c, sql.deleteMemberships, n);
-        insert(
+        update(c, keepPassword ? sql.deleteChecksButPasswords : sql.deleteChecks, n);
+        update(c, sql.deleteReplies, n);
+        update(c, sql.deleteMemberships, n);
+        insertItems(
                 c,
                 sql.insertCheck,
                 n,
                 keepPassword
                         ? user.checks().stream().filter(i -> !i.isPassword()).toList()
                         : user.checks());
-        insert(c, sql.insertReply, n, user.replies());
+        insertItems(c, sql.insertReply, n, user.replies());
         try (PreparedStatement st = c.prepareStatement(sql.insertMembership)) {
             st.setQueryTimeout(queryTimeoutSeconds);
             int priority = 1;
@@ -533,29 +582,6 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
                 st.setString(1, n);
                 st.setString(2, g);
                 st.setInt(3, priority++);
-                st.addBatch();
-            }
-            st.executeBatch();
-        }
-    }
-
-    private void delete(Connection c, String statement, String userName) throws SQLException {
-        try (PreparedStatement st = c.prepareStatement(statement)) {
-            st.setQueryTimeout(queryTimeoutSeconds);
-            st.setString(1, userName);
-            st.executeUpdate();
-        }
-    }
-
-    private void insert(Connection c, String statement, String userName, List<AttributeItem> items)
-            throws SQLException {
-        try (PreparedStatement st = c.prepareStatement(statement)) {
-            st.setQueryTimeout(queryTimeoutSeconds);
-            for (AttributeItem i : items) {
-                st.setString(1, userName);
-                st.setString(2, i.attribute());
-                st.setString(3, i.op());
-                st.setString(4, i.value());
                 st.addBatch();
             }
             st.executeBatch();
@@ -581,41 +607,29 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
     /** Every group, or only {@code only}: its items, members and version. */
     private Map<String, StoredGroup> loadGroups(Connection c, String only) throws SQLException {
         boolean one = only != null;
-        Map<String, List<AttributeItem>> checks = storedGroupItems(c, one ? sql.groupChecksOf : sql.groupChecks, only);
-        Map<String, List<AttributeItem>> replies =
-                storedGroupItems(c, one ? sql.groupRepliesOf : sql.groupReplies, only);
+        Bind bind = st -> {
+            if (one) {
+                st.setString(1, only);
+            }
+        };
+        Map<String, List<AttributeItem>> checks = items(c, one ? sql.groupChecksOf : sql.groupChecks, bind);
+        Map<String, List<AttributeItem>> replies = items(c, one ? sql.groupRepliesOf : sql.groupReplies, bind);
         Map<String, Long> members = new LinkedHashMap<>();
-        try (PreparedStatement st = c.prepareStatement(one ? sql.membersOf : sql.members)) {
-            st.setQueryTimeout(queryTimeoutSeconds);
-            if (only != null) {
-                st.setString(1, only);
-            }
-            try (ResultSet r = st.executeQuery()) {
-                while (r.next()) {
-                    members.put(r.getString(1), r.getLong(2));
-                }
-            }
-        }
-        Map<String, Object[]> infos = new LinkedHashMap<>();
-        try (PreparedStatement st = c.prepareStatement(one ? sql.groupInfosOf : sql.groupInfos)) {
-            st.setQueryTimeout(queryTimeoutSeconds);
-            if (only != null) {
-                st.setString(1, only);
-            }
-            try (ResultSet r = st.executeQuery()) {
-                while (r.next()) {
-                    infos.put(r.getString(1), new Object[] {instant(r.getTimestamp(2)), r.getLong(3)});
-                }
-            }
-        }
-        java.util.TreeSet<String> names = new java.util.TreeSet<>();
+        Map<String, GroupInfo> infos = new LinkedHashMap<>();
+        query(c, one ? sql.membersOf : sql.members, bind, r -> members.put(r.getString(1), r.getLong(2)));
+        query(
+                c,
+                one ? sql.groupInfosOf : sql.groupInfos,
+                bind,
+                r -> infos.put(r.getString(1), new GroupInfo(instant(r.getTimestamp(2)), r.getLong(3))));
+        TreeSet<String> names = new TreeSet<>();
         names.addAll(checks.keySet());
         names.addAll(replies.keySet());
         names.addAll(members.keySet());
         names.addAll(infos.keySet());
         Map<String, StoredGroup> out = new LinkedHashMap<>();
         for (String n : names) {
-            Object[] i = infos.get(n);
+            GroupInfo i = infos.getOrDefault(n, GroupInfo.NONE);
             out.put(
                     n,
                     new StoredGroup(
@@ -623,27 +637,8 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
                             checks.getOrDefault(n, List.of()),
                             replies.getOrDefault(n, List.of()),
                             members.getOrDefault(n, 0L),
-                            i == null ? null : (Instant) i[0],
-                            i == null ? 0 : (long) i[1]));
-        }
-        return out;
-    }
-
-    private Map<String, List<AttributeItem>> storedGroupItems(Connection c, String query, String only)
-            throws SQLException {
-        Map<String, List<AttributeItem>> out = new LinkedHashMap<>();
-        try (PreparedStatement st = c.prepareStatement(query)) {
-            st.setQueryTimeout(queryTimeoutSeconds);
-            if (only != null) {
-                st.setString(1, only);
-            }
-            try (ResultSet r = st.executeQuery()) {
-                while (r.next()) {
-                    out.computeIfAbsent(r.getString(1), k -> new ArrayList<>())
-                            .add(new AttributeItem(
-                                    r.getString(2), r.getString(3).trim(), r.getString(4)));
-                }
-            }
+                            i.changed(),
+                            i.version()));
         }
         return out;
     }
@@ -651,7 +646,7 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
     @Override
     public long createGroup(StoredGroup group) throws StoreUnavailableException {
         return with(true, c -> {
-            if (groupExists(c, group.name())) {
+            if (present(c, sql.groupExists, group.name())) {
                 throw new Refused(409, "a group " + group.name() + " exists already");
             }
             long version;
@@ -668,7 +663,7 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
     @Override
     public long replaceGroup(StoredGroup group, long version) throws StoreUnavailableException {
         return with(true, c -> {
-            lockGroup(c, group.name(), version);
+            lock(c, group(), group.name(), version);
             writeGroup(c, group);
             try (PreparedStatement st = c.prepareStatement(sql.updateGroupInfo)) {
                 st.setQueryTimeout(queryTimeoutSeconds);
@@ -681,84 +676,20 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
     @Override
     public void deleteGroup(String groupName, long version) throws StoreUnavailableException {
         with(true, c -> {
-            lockGroup(c, groupName, version);
-            try (PreparedStatement st = c.prepareStatement(sql.touchMembers)) {
-                st.setQueryTimeout(queryTimeoutSeconds);
-                st.setString(1, groupName);
-                st.executeUpdate();
-            }
+            lock(c, group(), groupName, version);
+            update(c, sql.touchMembers, groupName);
             for (String statement : sql.deleteGroup) {
-                try (PreparedStatement st = c.prepareStatement(statement)) {
-                    st.setQueryTimeout(queryTimeoutSeconds);
-                    st.setString(1, groupName);
-                    st.executeUpdate();
-                }
+                update(c, statement, groupName);
             }
             return null;
         });
     }
 
-    private boolean groupExists(Connection c, String groupName) throws SQLException {
-        try (PreparedStatement st = c.prepareStatement(sql.groupExists)) {
-            st.setQueryTimeout(queryTimeoutSeconds);
-            st.setString(1, groupName);
-            try (ResultSet r = st.executeQuery()) {
-                return r.next();
-            }
-        }
-    }
-
-    /** As {@link #lock} for a group: 404 when it is nowhere, 412 when another change came first. */
-    private long lockGroup(Connection c, String groupName, long version) throws SQLException {
-        if (!groupExists(c, groupName)) {
-            throw new Refused(404, "no group " + groupName);
-        }
-        try (PreparedStatement st = c.prepareStatement(sql.claimGroupInfo)) {
-            st.setQueryTimeout(queryTimeoutSeconds);
-            st.setString(1, groupName);
-            st.executeUpdate();
-        }
-        try (PreparedStatement st = c.prepareStatement(sql.lockGroupInfo)) {
-            st.setQueryTimeout(queryTimeoutSeconds);
-            st.setString(1, groupName);
-            try (ResultSet r = st.executeQuery()) {
-                if (!r.next()) { // deleted while this waited for its lock
-                    throw new Refused(404, "no group " + groupName);
-                }
-                long current = r.getLong(1);
-                if (current != version) {
-                    throw new Refused(
-                            412, groupName + " was changed meanwhile (version " + current + ", not " + version + ")");
-                }
-                return current;
-            }
-        }
-    }
-
     private void writeGroup(Connection c, StoredGroup group) throws SQLException {
         for (String statement : sql.deleteGroupItems) {
-            try (PreparedStatement st = c.prepareStatement(statement)) {
-                st.setQueryTimeout(queryTimeoutSeconds);
-                st.setString(1, group.name());
-                st.executeUpdate();
-            }
+            update(c, statement, group.name());
         }
-        insertGroup(c, sql.insertGroupCheck, group.name(), group.checks());
-        insertGroup(c, sql.insertGroupReply, group.name(), group.replies());
-    }
-
-    private void insertGroup(Connection c, String statement, String groupName, List<AttributeItem> items)
-            throws SQLException {
-        try (PreparedStatement st = c.prepareStatement(statement)) {
-            st.setQueryTimeout(queryTimeoutSeconds);
-            for (AttributeItem i : items) {
-                st.setString(1, groupName);
-                st.setString(2, i.attribute());
-                st.setString(3, i.op());
-                st.setString(4, i.value());
-                st.addBatch();
-            }
-            st.executeBatch();
-        }
+        insertItems(c, sql.insertGroupCheck, group.name(), group.checks());
+        insertItems(c, sql.insertGroupReply, group.name(), group.replies());
     }
 }
