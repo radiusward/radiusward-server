@@ -53,7 +53,7 @@ final class UserJson {
                 logsInByMac(u) ? "mac" : passwordKind(u.checks()).equals("none") ? "certificate" : "password");
         json.field("replies", UserItems.lines(u.replies()));
         List<AttributeItem> others = u.checks().stream()
-                .filter(i -> !UserForm.managed(i) && !i.isPassword())
+                .filter(i -> !UserForm.isManaged(i) && !i.isPassword())
                 .toList();
         if (!others.isEmpty()) {
             json.field("otherChecks", UserItems.lines(others)); // written by hand: kept, not changed here

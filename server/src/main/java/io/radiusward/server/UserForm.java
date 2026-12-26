@@ -49,7 +49,7 @@ final class UserForm {
     record Written(StoredUser user, boolean keepPassword, String generated) {}
 
     /** Whether an item is one the API writes for a user: {@link #MANAGED}, any case. */
-    static boolean managed(AttributeItem i) {
+    static boolean isManaged(AttributeItem i) {
         return MANAGED.contains(i.attribute().toLowerCase(Locale.ROOT));
     }
 
@@ -119,7 +119,7 @@ final class UserForm {
         UserItems.limits(body, checks, problems);
         // reply items: the dictionary's attributes, with =, := or +=
         List<AttributeItem> replies = UserItems.replies(
-                body, dictionary, problems, i -> managed(i) || i.isPassword() ? " is a check item" : null);
+                body, dictionary, problems, i -> isManaged(i) || i.isPassword() ? " is a check item" : null);
         if (replies.size() > 50) {
             problems.add(new ConfigWrites.Problem("replies", "at most 50 reply items"));
         }
@@ -137,7 +137,9 @@ final class UserForm {
                             : new AttributeItem("Crypt-Password", ":=", PasswordHashes.bcrypt(clear)));
         }
         if (before != null) { // what the API does not write stays: check items written by hand
-            before.checks().stream().filter(i -> !managed(i) && !i.isPassword()).forEach(all::add);
+            before.checks().stream()
+                    .filter(i -> !isManaged(i) && !i.isPassword())
+                    .forEach(all::add);
         }
         all.addAll(checks);
         // a certificate login keeps no password; otherwise the one it has stays unless a new one is given
