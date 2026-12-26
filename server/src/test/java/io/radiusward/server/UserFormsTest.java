@@ -83,9 +83,9 @@ class UserFormsTest {
                         "groups: staff twice",
                         "groups: bad group: letters, digits and . _ -, at most 64",
                         "replies: Session-Timeout ==: a reply item takes =, := or +=",
-                        // the server's dictionary has no NT-Password or Login-Time: that is checked first
-                        "replies: NT-Password: not an attribute of the dictionary",
-                        "replies: Login-Time: not an attribute of the dictionary",
+                        // though the server's dictionary has neither
+                        "replies: NT-Password is a check item",
+                        "replies: Login-Time is a check item",
                         "replies: No-Such-Attr: not an attribute of the dictionary");
         assertThat(problems(() -> user(
                         body("logsInWith", "mac", "simultaneousUse", "0", "poolName", "VPN", "loginTime", "never"))))
@@ -149,7 +149,7 @@ class UserFormsTest {
                 .containsExactly(
                         "onlyWhen: NAS-Port-Type :=: a condition compares, with == != < > <= >= =~ or !~",
                         "replies: Tunnel-Private-Group-Id: set by the VLAN and session time fields",
-                        "replies: Simultaneous-Use: not an attribute of the dictionary");
+                        "replies: Simultaneous-Use is a check item");
         StoredGroup before = new StoredGroup(
                 "vpn", List.of(new AttributeItem("Huntgroup-Name", ":=", "edge")), List.of(), 2, null, 4);
         assertThat(GroupForm.of(body(), "vpn", before, false, SERVERS).checks())
