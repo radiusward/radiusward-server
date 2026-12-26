@@ -33,7 +33,7 @@ final class TraceStore {
     private static final Logger LOG = LogManager.getLogger(TraceStore.class);
 
     /** The traces table, created if missing, and the columns added to an older one. */
-    static final String CREATE = "CREATE TABLE IF NOT EXISTS %1$s (id bigserial PRIMARY KEY,"
+    static final String CREATE_TABLE = "CREATE TABLE IF NOT EXISTS %1$s (id bigserial PRIMARY KEY,"
             + " traced_at timestamptz NOT NULL, server_id integer NOT NULL, virtual_server text NOT NULL,"
             + " condition_id text, username text, calling_station_id text, nas text, decision text NOT NULL,"
             + " micros bigint NOT NULL, request text, steps jsonb NOT NULL, reply text);"
@@ -47,7 +47,7 @@ final class TraceStore {
             + " CREATE INDEX IF NOT EXISTS %2$s_conversation ON %1$s (conversation) WHERE conversation IS NOT NULL";
 
     /** Traces waiting at most, and written in one batch at most. */
-    static final int QUEUE = 1_000;
+    static final int CAPACITY = 1_000;
 
     private final String url;
     private final Properties properties;
@@ -58,7 +58,7 @@ final class TraceStore {
 
     private final String insert;
     private final String delete;
-    private final ArrayBlockingQueue<Tracer.Row> queue = new ArrayBlockingQueue<>(QUEUE);
+    private final ArrayBlockingQueue<Tracer.Row> queue = new ArrayBlockingQueue<>(CAPACITY);
     private final AtomicLong dropped = new AtomicLong();
     private final AtomicLong written = new AtomicLong();
     /** The writer thread's own. */
@@ -71,7 +71,7 @@ final class TraceStore {
         this.properties = properties;
         this.serverId = serverId;
         this.retention = retention;
-        this.create = CREATE.formatted(table, table.replace('.', '_'));
+        this.create = CREATE_TABLE.formatted(table, table.replace('.', '_'));
         this.insert = "INSERT INTO " + table + " (traced_at, server_id, virtual_server, condition_id, username,"
                 + " calling_station_id, nas, decision, micros, request, steps, reply, conversation, round, protocol)"
                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?)";
@@ -90,7 +90,7 @@ final class TraceStore {
     /** The waiting traces into their table, and once an hour those older than the retention out of it. */
     void write() {
         List<Tracer.Row> batch = new ArrayList<>();
-        queue.drainTo(batch, QUEUE);
+        queue.drainTo(batch, CAPACITY);
         long now = System.currentTimeMillis();
         boolean sweep = now - sweptAt > 3_600_000L;
         if (batch.isEmpty() && !(sweep && ready)) {

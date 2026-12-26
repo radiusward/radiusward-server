@@ -39,7 +39,7 @@ class TraceStoreTest {
                 1,
                 "auth_trace",
                 Duration.ofDays(7));
-        for (int i = 0; i < TraceStore.QUEUE; i++) {
+        for (int i = 0; i < TraceStore.CAPACITY; i++) {
             assertThat(store.offer(row("u" + i))).isTrue();
         }
         assertThat(store.offer(row("one-too-many")))
@@ -50,7 +50,7 @@ class TraceStoreTest {
         store.write();
         assertThat(store.dropped())
                 .as("the database refused: the batch is lost and counted")
-                .isEqualTo(1 + TraceStore.QUEUE);
+                .isEqualTo(1 + TraceStore.CAPACITY);
         assertThat(store.offer(row("after"))).as("the queue has room again").isTrue();
 
         PrometheusWriter w = new PrometheusWriter();
@@ -58,12 +58,12 @@ class TraceStoreTest {
         assertThat(w.finish())
                 .contains("radiusward_server_trace_rows_total{server=\"1\",result=\"written\"} 0")
                 .contains("radiusward_server_trace_rows_total{server=\"1\",result=\"dropped\"} "
-                        + (1 + TraceStore.QUEUE));
+                        + (1 + TraceStore.CAPACITY));
     }
 
     @Test
     void theTableNameShapesEveryStatement() {
-        assertThat(TraceStore.CREATE.formatted("logs.auth_trace", "logs_auth_trace"))
+        assertThat(TraceStore.CREATE_TABLE.formatted("logs.auth_trace", "logs_auth_trace"))
                 .contains("CREATE TABLE IF NOT EXISTS logs.auth_trace (")
                 .contains("CREATE INDEX IF NOT EXISTS logs_auth_trace_traced_at ON logs.auth_trace (traced_at)");
     }
