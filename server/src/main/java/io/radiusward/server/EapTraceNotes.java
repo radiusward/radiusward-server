@@ -30,21 +30,25 @@ final class EapTraceNotes {
 
     static void authTypeAccept(Tracer.Trace trace) {
         if (trace != null) {
-            trace.note("EAP not run: the user's Auth-Type is Accept");
+            trace.note(Tracer.Stage.EAP, "EAP not run: the user's Auth-Type is Accept");
         }
     }
 
     static void started(Tracer.Trace trace, String identity, int method) {
         if (trace != null) {
-            trace.note("EAP identity " + identity + ": a new conversation, " + StoreAccessHandler.eapName(method)
-                    + " offered first");
+            trace.note(
+                    Tracer.Stage.EAP,
+                    "EAP identity " + identity + ": a new conversation, " + StoreAccessHandler.eapName(method)
+                            + " offered first");
         }
     }
 
     static void earlierResponse(Tracer.Trace trace, int identifier, int expected) {
         if (trace != null) {
-            trace.note("EAP response to an earlier request (identifier " + identifier + ", expected " + expected
-                    + "): not answered");
+            trace.note(
+                    Tracer.Stage.EAP,
+                    "EAP response to an earlier request (identifier " + identifier + ", expected " + expected
+                            + "): not answered");
         }
     }
 
@@ -60,8 +64,10 @@ final class EapTraceNotes {
 
     static void nakFollowed(Tracer.Trace trace, int refused, byte[] asked, int started) {
         if (trace != null) {
-            trace.note("EAP Nak: the device does not do " + StoreAccessHandler.eapName(refused) + " and asks for "
-                    + nakText(asked) + "; " + StoreAccessHandler.eapName(started) + " started");
+            trace.note(
+                    Tracer.Stage.EAP,
+                    "EAP Nak: the device does not do " + StoreAccessHandler.eapName(refused) + " and asks for "
+                            + nakText(asked) + "; " + StoreAccessHandler.eapName(started) + " started");
         }
     }
 
@@ -75,7 +81,7 @@ final class EapTraceNotes {
     /** The tunnel's inner identity, the round it first appears. */
     static void tunnelUp(Tracer.Trace trace, String innerBefore, String innerNow) {
         if (trace != null && innerBefore == null && innerNow != null) {
-            trace.note("tunnel up: inner identity " + innerNow);
+            trace.note(Tracer.Stage.TUNNEL, "tunnel up: inner identity " + innerNow);
         }
     }
 
@@ -93,7 +99,9 @@ final class EapTraceNotes {
         }
         String name = StoreAccessHandler.eapName(method);
         if (success) {
-            trace.note("EAP: " + name + " succeeded in " + rounds + (rounds == 1 ? " round" : " rounds"));
+            trace.note(
+                    Tracer.Stage.EAP,
+                    "EAP: " + name + " succeeded in " + rounds + (rounds == 1 ? " round" : " rounds"));
         } else if (!trace.reason) {
             trace.because("EAP: " + name + " failed in round " + rounds);
         }
@@ -101,8 +109,10 @@ final class EapTraceNotes {
 
     static void challenge(Tracer.Trace trace, int rounds, int method, int bytes) {
         if (trace != null) {
-            trace.note("EAP round " + rounds + " of " + StoreAccessHandler.eapName(method) + ": " + bytes
-                    + (bytes == 1 ? " byte" : " bytes") + " to the device, waiting for its answer");
+            trace.note(
+                    Tracer.Stage.EAP,
+                    "EAP round " + rounds + " of " + StoreAccessHandler.eapName(method) + ": " + bytes
+                            + (bytes == 1 ? " byte" : " bytes") + " to the device, waiting for its answer");
         }
     }
 
@@ -118,13 +128,15 @@ final class EapTraceNotes {
     static EapMethod.Inner inner(AccessContext context, String method, String user, EapMethod.Inner r) {
         Tracer.Trace trace = context.trace();
         if (trace != null && r != null) {
-            trace.note("inner " + method + " for " + user + ": "
-                    + switch (r.code()) {
-                        case AccessHandler.ACCEPT -> "right";
-                        case AccessHandler.REJECT -> "wrong";
-                        case AccessHandler.DROP -> "not checked now (a store or its verifier unavailable)";
-                        default -> "answered " + r.code();
-                    });
+            trace.note(
+                    Tracer.Stage.TUNNEL,
+                    "inner " + method + " for " + user + ": "
+                            + switch (r.code()) {
+                                case AccessHandler.ACCEPT -> "right";
+                                case AccessHandler.REJECT -> "wrong";
+                                case AccessHandler.DROP -> "not checked now (a store or its verifier unavailable)";
+                                default -> "answered " + r.code();
+                            });
         }
         return r;
     }

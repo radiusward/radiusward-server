@@ -35,7 +35,8 @@ which a tool reading the database cannot see. With the authentication log in a d
 - Each trace is also written there, to `auth_trace` (`auth.log.sql.trace.table`): when, which server, the virtual
   server, the condition's id, user, Calling-Station-Id, NAS entry, the decision, the time it took (µs), the request's and
   reply's attributes (secrets as their length, as before) and the steps as JSON `[{"stage", "text"}]`, a stage being
-  `request`, `store`, `group`, `check`, `pool`, `eap`, `decision` or `reply`. The log line is unchanged.
+  `request`, `store`, `group`, `check`, `pool`, `rule`, `tacacs`, `tls`, `tunnel`, `eap`, `decision` or `reply`, given
+  by the code that adds the step (not read from how its text begins). The log line is unchanged.
 - The authentication log's writer thread writes them from a queue of their own (1,000; full: dropped and counted, never
   waited for) and removes those older than `trace.retention` (7 days) once an hour: a trace is for troubleshooting now.
 - A condition from the API has an `id`, and who asked for it and why when they said (`by`, `reason`); `DELETE

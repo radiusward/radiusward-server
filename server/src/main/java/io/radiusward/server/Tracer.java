@@ -42,6 +42,32 @@ final class Tracer {
     /** The longest a condition from the API lasts. */
     static final Duration MAX_FOR = Duration.ofHours(24);
 
+    /**
+     * The stage a trace's step belongs to, given when it is added: what a page lays out, kept as its {@link #id()} in
+     * the steps' JSON.
+     */
+    enum Stage {
+        REQUEST,
+        STORE,
+        GROUP,
+        CHECK,
+        POOL,
+        RULE,
+        TACACS,
+        TLS,
+        TUNNEL,
+        EAP,
+        REPLY,
+        /** A step that explains a reject or a missing answer. */
+        DECISION;
+
+        private final String id = name().toLowerCase(java.util.Locale.ROOT);
+
+        String id() {
+            return id;
+        }
+    }
+
     enum Kind {
         USER,
         NAS,
@@ -182,69 +208,30 @@ final class Tracer {
         /** Characters of the steps kept so far: a trace waiting for the database stays small. */
         private int kept;
 
-        void note(String step) {
+        void note(Stage stage, String step) {
             steps.append("\n  ").append(step);
-            keep(stage(step), step);
+            keep(stage, step);
         }
 
         /** A step that explains a reject or a missing answer. */
         void because(String step) {
             steps.append("\n  ").append(step);
-            keep("decision", step);
+            keep(Stage.DECISION, step);
             reason = true;
         }
 
-        private void keep(String stage, String step) {
+        private void keep(Stage stage, String step) {
             if (kept > TraceText.MAX_STEPS_TEXT) {
                 return; // the note below says so already
             }
             String text = TraceText.storable(step, TraceText.MAX_TEXT);
             kept += text.length();
-            stages.add(new String[] {stage, text});
+            stages.add(new String[] {stage.id(), text});
             if (kept > TraceText.MAX_STEPS_TEXT) {
-                stages.add(new String[] {"check", "… further steps left out of the kept trace (the log has them)"});
+                stages.add(
+                        new String[] {Stage.CHECK.id(), "… further steps left out of the kept trace (the log has them)"
+                        });
             }
-        }
-
-        /** The stage a step belongs to, from how the steps begin: request, store, group, check, pool, reply. */
-        static String stage(String step) {
-            if (step.startsWith("request: ")) {
-                return "request";
-            }
-            if (step.startsWith("reply: ")) {
-                return "reply";
-            }
-            if (step.startsWith("group ")) {
-                return "group";
-            }
-            if (step.startsWith("store ")
-                    || step.startsWith("found in ")
-                    || step.startsWith("user found in ")
-                    || step.startsWith("user not in any store")
-                    || step.startsWith("identity store")) {
-                return "store";
-            }
-            if (step.startsWith("address from pool ")
-                    || step.startsWith("IP pool ")
-                    || step.startsWith("no such pool: ")) {
-                return "pool"; // by how a pool's steps begin: a user or NAS named pool-… is not a pool
-            }
-            if (step.startsWith("TLS")) {
-                return "tls";
-            }
-            if (step.startsWith("TACACS+")) {
-                return "tacacs";
-            }
-            if (step.startsWith("rule ")) {
-                return "rule";
-            }
-            if (step.startsWith("tunnel") || step.startsWith("inner ")) {
-                return "tunnel";
-            }
-            if (step.startsWith("EAP")) {
-                return "eap";
-            }
-            return "check";
         }
     }
 
@@ -393,7 +380,7 @@ final class Tracer {
                         request.buffer(),
                         request.offset() + RadiusPacket.HEADER_LENGTH,
                         request.offset() + request.length());
-                trace.note("request: " + trace.request);
+                trace.note(Stage.REQUEST, "request: " + trace.request);
                 return trace;
             }
         }
@@ -441,7 +428,7 @@ final class Tracer {
                 trace.station = remote == null || remote.isEmpty() ? null : remote;
                 trace.nas = device;
                 trace.request = request.get();
-                trace.note("request: " + trace.request);
+                trace.note(Stage.REQUEST, "request: " + trace.request);
                 return trace;
             }
         }
@@ -501,11 +488,11 @@ final class Tracer {
 
     String render(Trace trace, RadiusPacket request, NasClient nas, int code, DirectBuffer reply, int replyLength) {
         if (code != AccessHandler.ACCEPT && code != AccessHandler.CHALLENGE && !trace.reason) {
-            trace.note(code == AccessHandler.DROP ? "no answer" : "credentials or method rejected");
+            trace.note(Stage.CHECK, code == AccessHandler.DROP ? "no answer" : "credentials or method rejected");
         }
         if (code != AccessHandler.DROP && replyLength > 0 && !AuthLog.TACACS.equals(trace.protocol)) {
             trace.reply = attributes(reply, RadiusPacket.HEADER_LENGTH, RadiusPacket.HEADER_LENGTH + replyLength);
-            trace.note("reply: " + trace.reply);
+            trace.note(Stage.REPLY, "reply: " + trace.reply);
         }
         long micros = (System.nanoTime() - trace.started) / 1000;
         return "trace: Access-Request id " + request.identifier() + " from NAS " + nas.name()

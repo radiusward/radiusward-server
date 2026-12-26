@@ -232,10 +232,10 @@ final class StoreAccessHandler implements AccessHandler, AutoCloseable {
 
     // ---- traces (ADR 0052) ---------------------------------------------------------------------------------------
 
-    static void note(AccessContext context, String step, String detail) {
+    static void note(AccessContext context, Tracer.Stage stage, String step, String detail) {
         Tracer.Trace trace = context.trace();
         if (trace != null) {
-            trace.note(step + detail);
+            trace.note(stage, step + detail);
         }
     }
 

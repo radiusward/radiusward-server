@@ -174,8 +174,12 @@ final class TacacsAuthorizer extends SlotWorker {
         }
         TacacsRules.Decision d = rules.current().decide(user, userGroups, device, service, cmd, cmdArgs);
         if (trace != null) {
-            trace.note("group membership of " + user + ": "
-                    + (userGroups.isEmpty() ? "none (in no store, or no groups)" : String.join(", ", userGroups)));
+            trace.note(
+                    Tracer.Stage.GROUP,
+                    "group membership of " + user + ": "
+                            + (userGroups.isEmpty()
+                                    ? "none (in no store, or no groups)"
+                                    : String.join(", ", userGroups)));
             explain(trace, d, user, device);
             tracer.finishTacacs(trace, d.permitted(), false);
         }
@@ -216,9 +220,12 @@ final class TacacsAuthorizer extends SlotWorker {
             trace.because("rule: none of the TACACS+ rules matches " + user + " on " + device);
             return;
         }
-        trace.note("rule at line " + d.line() + " of the TACACS+ rules matches " + user + " on " + device);
+        trace.note(
+                Tracer.Stage.RULE,
+                "rule at line " + d.line() + " of the TACACS+ rules matches " + user + " on " + device);
         if (d.permitted()) {
             trace.note(
+                    Tracer.Stage.RULE,
                     d.pattern() != null
                             ? "rule permits it: command set " + d.commandSet() + ", pattern " + d.pattern()
                             : "rule permits it: " + d.reason()

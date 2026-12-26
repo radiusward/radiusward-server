@@ -63,7 +63,8 @@ final class AddressAssignment {
             device = user; // without Calling-Station-Id the user is the device
         }
         if (context.dry()) { // a test of a login: which pool, no lease
-            StoreAccessHandler.note(context, "address from pool " + pool.name() + ": ", "not leased in a test");
+            StoreAccessHandler.note(
+                    context, Tracer.Stage.POOL, "address from pool " + pool.name() + ": ", "not leased in a test");
             return AccessHandler.ACCEPT;
         }
         String address;
@@ -83,7 +84,7 @@ final class AddressAssignment {
             StoreAccessHandler.because(context, "IP pool has no free address: ", pool.name());
             return pool.exhausted() ? AccessHandler.ACCEPT : AccessHandler.REJECT;
         }
-        StoreAccessHandler.note(context, "address from pool " + pool.name() + ": ", address);
+        StoreAccessHandler.note(context, Tracer.Stage.POOL, "address from pool " + pool.name() + ": ", address);
         a.reply().add(new AttributeItem(pool.attribute(), "=", address));
         return AccessHandler.ACCEPT;
     }
