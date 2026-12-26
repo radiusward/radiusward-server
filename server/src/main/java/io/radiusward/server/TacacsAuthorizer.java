@@ -171,7 +171,7 @@ final class TacacsAuthorizer extends SlotWorker {
                         () -> "TACACS+ authorization of "
                                 + (shownCmd == null || shownCmd.isEmpty()
                                         ? "a shell"
-                                        : Tracer.withoutSecrets(TacacsRules.commandLine(shownCmd, cmdArgs)))
+                                        : TacacsRules.withoutSecrets(TacacsRules.commandLine(shownCmd, cmdArgs)))
                                 + (shownService == null ? "" : ", service " + shownService)
                                 + ", privilege " + privilege
                                 + (remote.isEmpty() ? "" : ", from " + remote));
@@ -195,7 +195,9 @@ final class TacacsAuthorizer extends SlotWorker {
         }
         AuthLog log = slots.authLog();
         if (log != null) {
-            String what = cmd == null || cmd.isEmpty() ? "shell" : TacacsRules.commandLine(cmd, cmdArgs);
+            String what = cmd == null || cmd.isEmpty()
+                    ? "shell"
+                    : TacacsRules.withoutSecrets(TacacsRules.commandLine(cmd, cmdArgs)); // the log keeps no secrets
             log.record(new AuthLog.Entry(
                     java.time.Instant.now(),
                     virtualServers.apply(slots.device[slot]), // the device's, not default's

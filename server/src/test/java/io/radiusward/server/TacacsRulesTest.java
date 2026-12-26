@@ -256,4 +256,20 @@ class TacacsRulesTest {
                 .as("in no group: only the deny rule, which names every device, matches it")
                 .isFalse();
     }
+
+    @Test
+    void secretsInACommandAreHiddenForTheTraceAndTheLog() {
+        assertThat(TacacsRules.withoutSecrets("username bob secret 5 $1$abc"))
+                .isEqualTo("username bob secret 5 <hidden>");
+        assertThat(TacacsRules.withoutSecrets("enable secret Cl3ar")).isEqualTo("enable secret <hidden>");
+        assertThat(TacacsRules.withoutSecrets("snmp-server community PUBLIC RO"))
+                .isEqualTo("snmp-server community <hidden> RO");
+        assertThat(TacacsRules.withoutSecrets("tacacs-server key 7 0822455D0A16"))
+                .isEqualTo("tacacs-server key 7 <hidden>");
+        assertThat(TacacsRules.withoutSecrets("snmp-server user u g v3 auth sha AuthPass priv aes 128 PrivPass"))
+                .isEqualTo("snmp-server user u g v3 auth sha <hidden> priv aes 128 <hidden>");
+        assertThat(TacacsRules.withoutSecrets("Password Topsecret")).isEqualTo("Password <hidden>");
+        assertThat(TacacsRules.withoutSecrets("show running-config")).isEqualTo("show running-config");
+        assertThat(TacacsRules.withoutSecrets("key")).as("nothing after it").isEqualTo("key");
+    }
 }
