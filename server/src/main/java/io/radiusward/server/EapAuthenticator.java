@@ -433,7 +433,7 @@ final class EapAuthenticator {
                 "abandoned",
                 0,
                 null,
-                Tracer.stepsJson(List.<String[]>of(new String[] {
+                TraceText.stepsJson(List.<String[]>of(new String[] {
                     "eap",
                     "EAP " + abandoned(c) + "; the device's last answer was " + (now - c.lastRound) / 1000 + " s before"
                 })),

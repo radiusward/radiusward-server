@@ -329,11 +329,11 @@ class TracerTest {
     /** A NUL fails a whole batch in PostgreSQL, and a long value fills the queue: neither reaches the row. */
     @Test
     void aKeptTraceHasNoNulAndStaysSmall() {
-        assertThat(Tracer.storable("a\0b", 10)).isEqualTo("a\uFFFDb");
-        assertThat(Tracer.storable("x".repeat(12), 10)).isEqualTo("xxxxxxxxxx… (12 characters)");
-        assertThat(Tracer.storable(null, 10)).isNull();
-        assertThat(Tracer.storable("short", 10))
-                .isSameAs(Tracer.storable("short", 10))
+        assertThat(TraceText.storable("a\0b", 10)).isEqualTo("a\uFFFDb");
+        assertThat(TraceText.storable("x".repeat(12), 10)).isEqualTo("xxxxxxxxxx… (12 characters)");
+        assertThat(TraceText.storable(null, 10)).isNull();
+        assertThat(TraceText.storable("short", 10))
+                .isSameAs(TraceText.storable("short", 10))
                 .isEqualTo("short");
 
         Tracer tracer = new Tracer(HandlerFixture.DICTIONARY, List.of(), () -> 1000);
@@ -341,7 +341,7 @@ class TracerTest {
         RadiusPacket request = request("al\0ce", "x".repeat(200));
         Tracer.Trace trace = tracer.start(request, NAS);
         for (int i = 0; i < 40; i++) {
-            trace.note("check " + i + ": " + "v".repeat(Tracer.MAX_TEXT));
+            trace.note("check " + i + ": " + "v".repeat(TraceText.MAX_TEXT));
         }
         Tracer.Row row = tracer.row(trace, AccessHandler.REJECT);
         assertThat(row.user()).isEqualTo("al\uFFFDce");
@@ -350,7 +350,7 @@ class TracerTest {
                 .doesNotContain("\\u0000")
                 .contains("characters)")
                 .contains("further steps left out of the kept trace");
-        assertThat(row.steps().length()).isLessThan(Tracer.MAX_STEPS_TEXT + 2 * Tracer.MAX_TEXT);
+        assertThat(row.steps().length()).isLessThan(TraceText.MAX_STEPS_TEXT + 2 * TraceText.MAX_TEXT);
         assertThat(trace.steps.toString()).as("the log line keeps every step").contains("check 39: ");
     }
 
