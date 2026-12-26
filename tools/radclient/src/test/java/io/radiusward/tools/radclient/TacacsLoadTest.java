@@ -140,6 +140,7 @@ class TacacsLoadTest {
     @Test
     void everyRecordIsAcknowledgedInTheEndAndSentAgainUnchanged() throws Exception {
         // every 4th request refused, the 6th not answered at all: the connection closed under it
+        // both connections share that count, so one record may meet every refusal: 7 until the 20 are acknowledged
         server = new FakeAccounting(
                 n -> n == 6 ? FakeAccounting.DROP : n % 4 == 0 ? Tacacs.ACCT_STATUS_ERROR : Tacacs.ACCT_STATUS_SUCCESS);
         Path acks = dir.resolve("acks.csv");
@@ -155,6 +156,8 @@ class TacacsLoadTest {
                         "2",
                         "--task-prefix",
                         "t",
+                        "--retries",
+                        "7",
                         "--ack-log",
                         acks.toString()));
 
