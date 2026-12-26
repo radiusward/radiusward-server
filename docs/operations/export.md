@@ -85,8 +85,10 @@ put the plug-in and its driver into `export.plugins.dir` (`/opt/radiusward/plugi
   stay where they are. What they cost the sink: an event insert about 11 % more (`log_position` only grows, so each
   insert lands at the index's end), an Interim's session update nothing measurable (no indexed column changes, so
   PostgreSQL updates the row in place), a Stop about 17 % more. An index on events by user name was left out: it made
-  event inserts 70 % slower. Upgrading to version 11 builds the indexes on the existing rows, each partition locked
-  against writes while its index is built (about 2 s per 10 million events); the exporter catches up afterwards.
+  event inserts 70 % slower. Upgrading to version 11 builds the indexes on the existing rows in one transaction, as every
+  migration runs: the events table takes no writes until the last partition's index is built (about 2 s per 10
+  million events, so minutes for a long history); the sink is still opening then, and the exporter catches up
+  afterwards.
 - **Attributes:** typed columns for the common ones; the rest as JSON (`attributes=json`), raw bytes (`raw`) or
   not at all (`none`). Query JSON with `attributes->'Cisco.AVPair'->>0` (every attribute is an array).
 - **Examples:** [deploy/compose/sql/examples.sql](../../deploy/compose/sql/examples.sql).

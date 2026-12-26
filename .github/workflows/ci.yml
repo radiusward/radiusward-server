@@ -221,6 +221,7 @@ jobs:
           done
       - name: Lint and validate (defaults, everything on; Kubernetes 1.31 and 1.35)
         run: |
+          set -o pipefail # a helm template that fails must not leave kubeconform an empty input to pass
           chart=deploy/helm/radiusward
           cache=~/.cache/kubeconform
           for values in "" "-f $chart/ci/all-on-values.yaml"; do
@@ -238,7 +239,8 @@ jobs:
                   break
                 fi
                 cat kubeconform.out
-                if [ $attempt = 3 ] || ! grep -q 'failed downloading schema' kubeconform.out; then
+                # a download that failed, or answered an HTTP error (a 429 or 5xx from GitHub's raw files)
+                if [ $attempt = 3 ] || ! grep -qE 'failed downloading schema|error while downloading schema' kubeconform.out; then
                   exit 1
                 fi
                 echo "a schema could not be downloaded: trying again in $((attempt * 10)) s"

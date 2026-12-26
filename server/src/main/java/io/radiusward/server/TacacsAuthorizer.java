@@ -39,53 +39,39 @@ final class TacacsAuthorizer extends SlotWorker {
     /** A user's groups as the identity stores asked for a device's requests know them. */
     @FunctionalInterface
     interface Groups {
-        List<String> of(String device, String user) throws StoreUnavailableException;
 
         /**
-         * The store, in the device's order, that knows the user: for the dry run, which says so when none does;
-         * empty without stores to ask.
+         * What one lookup found: the store, in the device's order, that knows the user ({@code null}: none does, or
+         * there was none to ask) and the user's groups there.
          */
-        default Optional<String> knownIn(String device, String user) throws StoreUnavailableException {
-            return Optional.empty();
+        record Found(String store, List<String> groups) {
+            static final Found NONE = new Found(null, List.of());
         }
 
-        Groups NONE = (device, user) -> List.of();
+        Found find(String device, String user) throws StoreUnavailableException;
+
+        default List<String> of(String device, String user) throws StoreUnavailableException {
+            return find(device, user).groups();
+        }
+
+        Groups NONE = (device, user) -> Found.NONE;
     }
 
     /** The groups of the first store, in the device's order, that knows the user (ADR 0021); none: no groups. */
     static Groups of(StoreAccessHandler handler) {
-        return new Groups() {
-            @Override
-            public List<String> of(String device, String user) throws StoreUnavailableException {
-                Optional<UserRecord> found = first(device, user);
-                return found.isEmpty()
-                        ? List.of()
-                        : found.get().groups().stream()
-                                .map(UserRecord.Group::name)
-                                .toList();
-            }
-
-            @Override
-            public Optional<String> knownIn(String device, String user) throws StoreUnavailableException {
-                AuthStores stores = handler.stores();
-                for (String name : stores.storesFor(device)) {
-                    if (stores.stores().get(name).lookup(user).isPresent()) {
-                        return Optional.of(name);
-                    }
+        return (device, user) -> {
+            AuthStores stores = handler.stores();
+            for (String name : stores.storesFor(device)) {
+                Optional<UserRecord> found = stores.stores().get(name).lookup(user);
+                if (found.isPresent()) {
+                    return new Groups.Found(
+                            name,
+                            found.get().groups().stream()
+                                    .map(UserRecord.Group::name)
+                                    .toList());
                 }
-                return Optional.empty();
             }
-
-            private Optional<UserRecord> first(String device, String user) throws StoreUnavailableException {
-                AuthStores stores = handler.stores();
-                for (String name : stores.storesFor(device)) {
-                    Optional<UserRecord> found = stores.stores().get(name).lookup(user);
-                    if (found.isPresent()) {
-                        return found;
-                    }
-                }
-                return Optional.empty();
-            }
+            return Groups.Found.NONE;
         };
     }
 

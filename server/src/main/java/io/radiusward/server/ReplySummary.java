@@ -12,8 +12,9 @@ import org.agrona.DirectBuffer;
 /**
  * What an Access-Accept gives the device, in a few words, for the authentication log (ADR 0058, amended): the VLAN
  * (Tunnel-Private-Group-Id), Session-Timeout, Filter-Id, the speed (WISPr's Bandwidth-Max-Down and -Up, Huawei's
- * Output- and Input-Average-Rate, MikroTik's Rate-Limit) and the address (Framed-IP-Address). Read from the reply as it
- * is sent; built only when the log is written. Secrets and other attributes are left out.
+ * Output- and Input-Average-Rate, one vendor's pair and never mixed; MikroTik's Rate-Limit as it is written) and the
+ * address (Framed-IP-Address). Read from the reply as it is sent; built only when the log is written. Secrets and
+ * other attributes are left out; a control character in a value is {@code ?}.
  */
 final class ReplySummary {
 
@@ -42,8 +43,10 @@ final class ReplySummary {
         String filter = null;
         long timeout = -1;
         String address = null;
-        long down = -1;
-        long up = -1;
+        long wisprDown = -1;
+        long wisprUp = -1;
+        long huaweiDown = -1;
+        long huaweiUp = -1;
         String rateLimit = null;
         int at = RadiusPacket.HEADER_LENGTH;
         int end = RadiusPacket.HEADER_LENGTH + length;
@@ -91,13 +94,13 @@ final class ReplySummary {
                         int subLength = subSize - 2;
                         long number = subLength == 4 ? reply.getInt(subValue, ByteOrder.BIG_ENDIAN) & 0xFFFFFFFFL : -1;
                         if (vendor == WISPR && subType == WISPR_BANDWIDTH_MAX_DOWN && number >= 0) {
-                            down = number;
+                            wisprDown = number;
                         } else if (vendor == WISPR && subType == WISPR_BANDWIDTH_MAX_UP && number >= 0) {
-                            up = number;
+                            wisprUp = number;
                         } else if (vendor == HUAWEI && subType == HUAWEI_OUTPUT_AVERAGE_RATE && number >= 0) {
-                            down = number;
+                            huaweiDown = number;
                         } else if (vendor == HUAWEI && subType == HUAWEI_INPUT_AVERAGE_RATE && number >= 0) {
-                            up = number;
+                            huaweiUp = number;
                         } else if (vendor == MIKROTIK && subType == MIKROTIK_RATE_LIMIT && subLength > 0) {
                             rateLimit = text(reply, subValue, subLength);
                         }
@@ -110,6 +113,10 @@ final class ReplySummary {
             }
             at += size;
         }
+        // one vendor's pair, never one vendor's down with another's up: WISPr's, else Huawei's
+        boolean wispr = wisprDown >= 0 || wisprUp >= 0;
+        long down = wispr ? wisprDown : huaweiDown;
+        long up = wispr ? wisprUp : huaweiUp;
         StringBuilder out = new StringBuilder();
         if (vlan != null) {
             out.append("VLAN ").append(vlan);
@@ -131,7 +138,8 @@ final class ReplySummary {
             if (up >= 0) {
                 out.append(down >= 0 ? ", " : "").append(rate(up)).append(" up");
             }
-        } else if (rateLimit != null) { // MikroTik's own words: rx/tx as the router sees them, e.g. 2M/10M
+        }
+        if (rateLimit != null) { // MikroTik's own words: rx/tx as the router sees them, e.g. 2M/10M
             out.append(out.isEmpty() ? "" : " · ").append("Rate-Limit ").append(rateLimit);
         }
         if (address != null) {
@@ -154,9 +162,15 @@ final class ReplySummary {
         return bitsPerSecond + " bit/s";
     }
 
+    /** A value as text; a control character (a NUL fails the log's batch in PostgreSQL) is {@code ?}. */
     private static String text(DirectBuffer reply, int offset, int length) {
         byte[] bytes = new byte[Math.max(0, length)];
         reply.getBytes(offset, bytes);
+        for (int i = 0; i < bytes.length; i++) {
+            if ((bytes[i] & 0xFF) < 0x20 || bytes[i] == 0x7F) {
+                bytes[i] = '?';
+            }
+        }
         return new String(bytes, StandardCharsets.UTF_8);
     }
 }
