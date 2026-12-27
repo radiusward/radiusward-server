@@ -41,6 +41,9 @@ class AuthLogIndexIT {
                     log.record(new AuthLog.Entry(Instant.now(), "ap-1", "gina", null, true, null));
                     String index = table.equals("auth_log") ? "auth_log_user_login" : "audit.audit_logins_user_login";
                     Await.until(Duration.ofSeconds(20), "index " + index, () -> number(c, VALID.formatted(index)) == 1);
+                    assertThat(number(c, "SELECT count(*) FROM " + table))
+                            .as("the entry that started it")
+                            .isEqualTo(1);
                 }
             }
         }
