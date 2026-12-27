@@ -107,6 +107,14 @@ class UsersApiPostgresIT {
                                     .statusCode())
                             .isEqualTo(412);
 
+                    // a page is counted unless asked not to be
+                    assertThat(send(client, "GET", api + "/staff?limit=1", null, null)
+                                    .body())
+                            .startsWith("{\"total\":1,\"users\":[{\"name\":\"j.meyer\"");
+                    assertThat(send(client, "GET", api + "/staff?limit=1&total=false", null, null)
+                                    .body())
+                            .startsWith("{\"users\":[{\"name\":\"j.meyer\"");
+
                     // a group deleted gives its member a new version: a change read before is refused
                     assertThat(send(client, "POST", api + "/groups/staff", "{\"name\":\"staff\"}", null)
                                     .statusCode())

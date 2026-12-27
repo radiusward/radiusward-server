@@ -57,7 +57,10 @@ public interface EditableStore {
         }
     }
 
-    /** A page of users in name order; {@code next}: the name to go on after, or {@code null} at the end. */
+    /**
+     * A page of users in name order; {@code total}: how many there are in all, negative when not counted;
+     * {@code next}: the name to go on after, or {@code null} at the end.
+     */
     record Page(List<StoredUser> users, long total, String next) {}
 
     /** Why a change was not made: no such user (404), one of that name already (409), another version (412). */
@@ -87,6 +90,15 @@ public interface EditableStore {
      * after the name {@code after}, at most {@code limit}.
      */
     Page list(String query, String group, Kind kind, int limit, String after) throws StoreUnavailableException;
+
+    /**
+     * As {@link #list}, for a caller that does not need {@link Page#total()}: a store that counts slowly leaves it out
+     * (negative).
+     */
+    default Page listUncounted(String query, String group, Kind kind, int limit, String after)
+            throws StoreUnavailableException {
+        return list(query, group, kind, limit, after);
+    }
 
     /**
      * How a device's MAC address is written as its name, as the NAS clients send it as User-Name in MAC

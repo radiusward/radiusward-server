@@ -30,7 +30,7 @@ import java.util.regex.Pattern;
  * <pre>
  * GET    /users/stores                      the writable stores, with the virtual servers that ask them
  * GET    /users/stores/{store}/groups       the groups of a store
- * GET    /users/{store}?q=&amp;group=&amp;limit=&amp;after=  users in name order
+ * GET    /users/{store}?q=&amp;group=&amp;limit=&amp;after=  users in name order (total=false: not counted)
  * GET    /users/{store}/{name}              one user, with its version
  * POST   /users/{store}                     add: {"name", "fullName", "groups", "logsInWith", "password" or
  *                                           "generatePassword", "passwordWorksWith", "disabled", "expiration",
@@ -284,13 +284,16 @@ final class UsersApi implements HttpHandler {
                 throw new ConfigWrites.Refused(
                         422, List.of(new ConfigWrites.Problem("kind", "all, people or devices")));
         };
-        EditableStore.Page page = store.list(
-                q.getOrDefault("q", ""),
-                q.getOrDefault("group", ""),
-                kind,
-                limit,
-                after == null || after.isEmpty() ? null : after);
-        JsonWriter json = new JsonWriter().field("total", page.total());
+        String find = q.getOrDefault("q", "");
+        String group = q.getOrDefault("group", "");
+        String from = after == null || after.isEmpty() ? null : after;
+        EditableStore.Page page = "false".equals(q.get("total"))
+                ? store.listUncounted(find, group, kind, limit, from)
+                : store.list(find, group, kind, limit, from);
+        JsonWriter json = new JsonWriter();
+        if (page.total() >= 0) {
+            json.field("total", page.total());
+        }
         if (page.next() != null) {
             json.field("next", page.next());
         }

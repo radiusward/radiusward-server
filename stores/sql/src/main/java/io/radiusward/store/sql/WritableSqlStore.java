@@ -158,7 +158,8 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
         final String groupChecksOf = groupItems(groupCheck, " WHERE groupname = ?");
         final String groupReplies = groupItems(groupReply, "");
         final String groupRepliesOf = groupItems(groupReply, " WHERE groupname = ?");
-        final String members = "SELECT groupname, count(DISTINCT username) FROM " + userGroup + " GROUP BY groupname";
+        final String members = "SELECT groupname, count(*) FROM (SELECT DISTINCT groupname, username FROM " + userGroup
+                + ") m GROUP BY groupname"; // several times faster than count(DISTINCT username)
         final String membersOf = "SELECT groupname, count(DISTINCT username) FROM " + userGroup
                 + " WHERE groupname = ? GROUP BY groupname";
         final String groupInfos = "SELECT groupname, changed_at, version FROM " + groupInfo;
@@ -267,21 +268,24 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
 
     @Override
     public Page list(String query, String group, Kind kind, int limit, String after) throws StoreUnavailableException {
+        return list(query, group, kind, limit, after, true);
+    }
+
+    @Override
+    public Page listUncounted(String query, String group, Kind kind, int limit, String after)
+            throws StoreUnavailableException {
+        return list(query, group, kind, limit, after, false);
+    }
+
+    private Page list(String query, String group, Kind kind, int limit, String after, boolean counted)
+            throws StoreUnavailableException {
         String q = query == null ? "" : query.strip();
         String g = group == null ? "" : group.strip();
         String like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
         int k = (kind == null ? Kind.ALL : kind).ordinal();
         int size = Math.max(1, limit);
         return with(false, c -> {
-            long total;
-            try (PreparedStatement st = c.prepareStatement(sql.count.get(k))) {
-                st.setQueryTimeout(queryTimeoutSeconds);
-                bindFilter(st, q, like, g);
-                try (ResultSet r = st.executeQuery()) {
-                    r.next();
-                    total = r.getLong(1);
-                }
-            }
+            long total = counted ? count(c, k, q, like, g) : -1;
             List<String> page = new ArrayList<>();
             try (PreparedStatement st = c.prepareStatement(sql.page.get(k))) {
                 st.setQueryTimeout(queryTimeoutSeconds);
@@ -302,6 +306,17 @@ final class WritableSqlStore extends SqlStore implements EditableStore {
             return new Page(
                     shown.stream().map(users::get).filter(Objects::nonNull).toList(), total, next);
         });
+    }
+
+    private long count(Connection c, int kind, String q, String like, String g) throws SQLException {
+        try (PreparedStatement st = c.prepareStatement(sql.count.get(kind))) {
+            st.setQueryTimeout(queryTimeoutSeconds);
+            bindFilter(st, q, like, g);
+            try (ResultSet r = st.executeQuery()) {
+                r.next();
+                return r.getLong(1);
+            }
+        }
     }
 
     private static int bindFilter(PreparedStatement st, String q, String like, String g) throws SQLException {

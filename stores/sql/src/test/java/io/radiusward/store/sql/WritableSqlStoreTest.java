@@ -204,6 +204,9 @@ class WritableSqlStoreTest {
             assertThat(first.users()).extracting(StoredUser::name).containsExactly("anna", "bert");
             assertThat(first.total()).isEqualTo(5);
             assertThat(first.next()).isEqualTo("bert");
+            assertThat(users.listUncounted("", "", EditableStore.Kind.ALL, 2, null))
+                    .as("the same page, not counted")
+                    .isEqualTo(new EditableStore.Page(first.users(), -1, "bert"));
             assertThat(users.list("", "", EditableStore.Kind.ALL, 2, first.next())
                             .users())
                     .extracting(StoredUser::name)
