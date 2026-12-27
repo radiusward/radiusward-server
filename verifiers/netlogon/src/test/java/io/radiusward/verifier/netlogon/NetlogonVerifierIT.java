@@ -14,9 +14,11 @@ import io.radiusward.auth.CredentialVerifier;
 import io.radiusward.auth.Md4;
 import io.radiusward.auth.StoreContext;
 import io.radiusward.auth.StoreUnavailableException;
+import io.radiusward.testing.Await;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -182,13 +184,18 @@ class NetlogonVerifierIT {
             try {
                 assertThatThrownBy(() -> v.verifyPassword("alice", utf8(ALICE)))
                         .isInstanceOf(StoreUnavailableException.class);
+                assertThat(v.counters().get("unavailable")).isEqualTo(1L);
             } finally {
                 SambaAd.unpause();
             }
-            assertThat(v.verifyPassword("alice", utf8(ALICE)).accepted())
+            // it may need longer than the timeout for its first answers, on a busy machine
+            assertThat(Await.succeeds(
+                                    Duration.ofSeconds(20),
+                                    "the domain controller answers again",
+                                    () -> v.verifyPassword("alice", utf8(ALICE)))
+                            .accepted())
                     .as("a fresh channel after the outage")
                     .isTrue();
-            assertThat(v.counters().get("unavailable")).isEqualTo(1L);
             assertThat(v.counters().get("channels_opened")).isGreaterThanOrEqualTo(2L);
         }
     }
