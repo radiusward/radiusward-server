@@ -38,7 +38,11 @@ TACACS+ accounting, the command audit trail the sinks keep (ADR 0070), still rec
 
 Each entry also says which RADIUS server answered (`server_id` in the table, its `server.id`), the method (`PAP`, `CHAP`,
 `MS-CHAPv2`, `PEAP`, `EAP-TLS`, …) and the request's NAS-Port-Type, by fixed names so nothing is allocated per request;
-the table gets an index on `authdate`, which every search by time uses. A wrong password, a request without a password
+the table gets an index on `authdate`, which every search by time uses. Since 2026-12-27 it also gets one by user, result
+and time (`auth_log_user_login`), so the last logins of many users are found without reading the log, which is never
+shortened: for 2,000 users in 5 million entries 40 ms instead of 1 s. It takes about half the table's size again. One
+server builds it with `CREATE INDEX CONCURRENTLY` after its first entry, on a connection of its own, so logging goes on;
+one left half built by a stop is built again. A wrong password, a request without a password
 or user name, and a failed EAP method now say so, instead of `credentials or method rejected`, which stays for a reject
 nothing named.
 

@@ -421,6 +421,7 @@ final class AuthLog implements AutoCloseable {
                     s.execute(create);
                 }
                 tableReady = true;
+                new AuthLogIndex(url, properties, table).start();
             }
             try (PreparedStatement s = c.prepareStatement(insert)) {
                 for (Entry e : batch) {

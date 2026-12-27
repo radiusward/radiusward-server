@@ -40,7 +40,8 @@ belongs to them, like NAS clients ([ADR 0075](0075-nas-clients-in-the-database.m
   logins use.
 - **Endpoints** on the management port with `config.api.token` (a virtual server's own token reads and writes
   nothing here): `GET /users/stores` (the writable stores and the virtual servers that ask them),
-  `GET /users/<store>?q=&group=&limit=&after=` (names, full names, groups, disabled, expiry; ordered by name),
+  `GET /users/<store>?q=&group=&limit=&after=` (names, full names, groups, disabled, expiry; ordered by name; with
+  `total=false` they are not counted, which on 100,000 users takes longer than reading a page),
   `GET /users/stores/<store>/groups` (their names), `GET`, `POST`, `PUT`, `DELETE /users/<store>/<name>`.
 - **Groups** the same way, under `/users/groups/<store>`: their check items (allowed hours, devices at once, address
   pool, and conditions — comparisons with request attributes, so a group applies only to the requests that match,
