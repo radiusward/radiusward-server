@@ -60,13 +60,13 @@ final class ResponseCache {
         return states.get(key);
     }
 
-    /** A request on its way to the cluster: known until it is {@link #committed} or {@link #remove removed}. */
-    void pending(long key, long correlationId) {
+    /** A request on its way to the cluster: known until it is {@link #putCommitted committed} or {@link #remove removed}. */
+    void putPending(long key, long correlationId) {
         states.put(key, pendingOf(correlationId));
     }
 
     /** An answered request, kept until {@code expiryNanos}; the oldest answer makes room when the cache is full. */
-    void committed(long key, long expiryNanos) {
+    void putCommitted(long key, long expiryNanos) {
         if (count == maxCommitted) {
             dropOldest();
         }

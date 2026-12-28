@@ -504,7 +504,7 @@ final class UdpAgent implements Agent {
             stats.incrementShared(Counter.RING_FULL);
             return;
         }
-        cache.pending(cacheKey, correlationId);
+        cache.putPending(cacheKey, correlationId);
         stats.increment(Counter.SUBMITTED);
     }
 
@@ -619,7 +619,8 @@ final class UdpAgent implements Agent {
         int length = encoder.finish();
         authenticator.signResponse(sending, 0, length, ma, pending.authenticators(), slot * 16, nas.secret());
         send(pending.sender(slot), pending.route(slot), length);
-        cache.committed(pending.cacheKey(slot), now + config.responseCacheTtl().toNanos());
+        cache.putCommitted(
+                pending.cacheKey(slot), now + config.responseCacheTtl().toNanos());
         pending.release(slot);
     }
 
