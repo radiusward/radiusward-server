@@ -27,6 +27,7 @@ public record ServerConfig(
         Duration pendingTimeout,
         Duration resubmitAfter,
         Duration responseCacheTtl,
+        int responseCacheEntries,
         boolean dedicatedThreads,
         String idleStrategy,
         String aeronDir,
@@ -34,7 +35,7 @@ public record ServerConfig(
         Duration debugResponseDelay,
         Duration answerTimeout) {
 
-    /** With the default answer timeout ({@code server.cluster.answer.timeout}). */
+    /** With the profile's response cache and the default answer timeout ({@code server.cluster.answer.timeout}). */
     public ServerConfig(
             int serverId,
             String listenHost,
@@ -66,6 +67,7 @@ public record ServerConfig(
                 pendingTimeout,
                 resubmitAfter,
                 responseCacheTtl,
+                profile.cachedResponses(),
                 dedicatedThreads,
                 idleStrategy,
                 aeronDir,
@@ -101,6 +103,7 @@ public record ServerConfig(
                 config.duration("server.pending.timeout", Duration.ofSeconds(5)),
                 config.duration("server.retransmit.resubmit.after", Duration.ofSeconds(1)),
                 config.duration("server.response.cache.ttl", Duration.ofSeconds(30)),
+                config.integer("server.response.cache.entries", profile.cachedResponses(), 1, 1 << 24),
                 threading.equals("dedicated"),
                 idle,
                 config.string(

@@ -12,7 +12,8 @@ retransmits quickly.
   used here; it is used only inside Log4j2 (ADR 0013).
 - **Response cache** (RFC 5080) keyed by source address, port, Identifier and Request Authenticator stores
   only a state: `PENDING` (with the correlation id) or `COMMITTED`. The Accounting-Response is deterministic,
-  so a COMMITTED retransmit is answered by re-encoding it from the incoming packet (~32 bytes per entry).
+  so a COMMITTED retransmit is answered by re-encoding it from the incoming packet (~48 bytes per entry; limited
+  since 2026-12-28, see below).
 - **Pending slab**: preallocated slots hold what the response needs (sender, Identifier, Request
   Authenticator, Proxy-State, Message-Authenticator flag); correlation id = slot + generation.
 - **Resubmission**: a retransmit of a request pending longer than `server.retransmit.resubmit.after`
@@ -37,6 +38,16 @@ after about 30 s, every command unanswered meanwhile. Every command a RADIUS ser
 client now drops the session and connects again when commands wait `server.cluster.answer.timeout` (5 s, above a
 failover) without a word from the cluster — no reply, no new leader — counted as `cluster_unanswered`; the waiting
 requests are submitted again as after a new leader. `LeaderRestartIT` covers it (answered within 15 s; 30 s before).
+
+## A limit for the response cache (2026-12-28)
+The cache was limited by time alone (30 s). Offered 32,000 requests/s, a RADIUS server of the small profile reached
+about 680,000 entries, where the next doubling of its maps no longer fitted the 128 MiB heap: it stopped with
+`OutOfMemoryError`, as in the weekly benchmark's overload steps. Now it keeps at most `server.response.cache.entries`
+answers (small: 262,144, which is 30 s at 8,700 requests/s per RADIUS server, 8 s at 32,000) and forgets the oldest
+first. Nothing is dropped for it: a retransmission of a forgotten answer is submitted again and answered as a duplicate
+by the cluster. Pending requests are never forgotten; they are limited by the pending table and leave the cache with
+their slot. Each request is now in one map and once in the ring, not in two maps and twice in the ring: a full cache of
+the small profile takes 12 MiB.
 
 ## Consequences
 - Failover with `kill -9` of the leader under load: every event acknowledged within the NAS retry window

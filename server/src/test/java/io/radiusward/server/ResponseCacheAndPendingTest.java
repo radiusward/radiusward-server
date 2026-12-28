@@ -6,6 +6,7 @@ package io.radiusward.server;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.radiusward.common.Profile;
 import java.net.InetSocketAddress;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.jupiter.api.Test;
@@ -14,25 +15,29 @@ class ResponseCacheAndPendingTest {
 
     @Test
     void cacheStatesAndExpiry() {
-        ResponseCache cache = new ResponseCache();
+        ResponseCache cache = new ResponseCache(10_000);
         long key = ResponseCache.key(0x0A000001, 1812, 7, 11, 22);
         assertThat(cache.get(key)).isEqualTo(ResponseCache.MISSING);
-        cache.put(key, ResponseCache.PENDING, 100);
-        cache.put(key, ResponseCache.COMMITTED, 300); // refreshed later
-        cache.evict(150);
+        cache.pending(key, 42);
+        cache.evict(Long.MAX_VALUE / 2);
         assertThat(cache.get(key))
-                .as("older ring entry must not evict the newer state")
-                .isEqualTo(ResponseCache.COMMITTED);
+                .as("a pending request goes with its slot, not with time")
+                .isEqualTo(ResponseCache.pendingOf(42));
+        cache.committed(key, 300);
+        cache.evict(299);
+        assertThat(cache.get(key)).isEqualTo(ResponseCache.COMMITTED);
         cache.evict(300);
         assertThat(cache.get(key)).isEqualTo(ResponseCache.MISSING);
         for (int i = 0; i < 5000; i++) {
-            cache.put(ResponseCache.key(i, 1, 1, i, i), ResponseCache.PENDING, 1000 + i);
+            cache.committed(ResponseCache.key(i, 1, 1, i, i), 1000 + i);
         }
         assertThat(cache.size()).isEqualTo(5000);
         cache.evict(3500);
         assertThat(cache.size()).isEqualTo(2499);
-        cache.remove(ResponseCache.key(4999, 1, 1, 4999, 4999));
-        assertThat(cache.size()).isEqualTo(2498);
+        cache.pending(key, 43);
+        cache.remove(key);
+        assertThat(cache.get(key)).isEqualTo(ResponseCache.MISSING);
+        assertThat(cache.size()).isEqualTo(2499);
         assertThat(ResponseCache.key(1, 2, 3, 4, 5)).isNotEqualTo(ResponseCache.key(1, 2, 4, 4, 5));
         long corr = (0x3FFF_FFFFL << 32) | 12345;
         long value = ResponseCache.pendingOf(corr);
@@ -66,15 +71,62 @@ class ResponseCacheAndPendingTest {
     }
 
     @Test
+    void aFullCacheForgetsItsOldestAnswersAndStopsGrowing() {
+        int max = 5_000;
+        ResponseCache cache = new ResponseCache(max);
+        long waiting = ResponseCache.key(1, 1812, 1, -1, -1);
+        cache.pending(waiting, 7);
+        for (int i = 0; i < max; i++) {
+            cache.committed(ResponseCache.key(i, 1812, i & 0xFF, i, ~i), 1_000_000);
+        }
+        long first = ResponseCache.key(0, 1812, 0, 0, ~0);
+        assertThat(cache.get(first)).as("just full: nothing forgotten").isEqualTo(ResponseCache.COMMITTED);
+        long full = cache.capacity();
+        int sent = max * 20;
+        for (int i = max; i < sent; i++) {
+            cache.committed(ResponseCache.key(i, 1812, i & 0xFF, i, ~i), 1_000_000);
+        }
+        assertThat(cache.size()).as("the answers kept and the pending request").isEqualTo(max + 1);
+        assertThat(cache.capacity())
+                .as("twenty times the answers, no more memory")
+                .isEqualTo(full);
+        for (int i = 0; i < sent; i++) {
+            assertThat(cache.get(ResponseCache.key(i, 1812, i & 0xFF, i, ~i)))
+                    .as("answer %d of %d", i, sent)
+                    .isEqualTo(i < sent - max ? ResponseCache.MISSING : ResponseCache.COMMITTED);
+        }
+        assertThat(cache.get(waiting))
+                .as("a pending request is never forgotten")
+                .isEqualTo(ResponseCache.pendingOf(7));
+        cache.evict(1_000_000);
+        assertThat(cache.size()).as("only the pending request").isEqualTo(1);
+    }
+
+    /** The default of the small profile, whose heap is 128 MiB: an overloaded RADIUS server ran out of it. */
+    @Test
+    void aFullCacheOfTheSmallProfileTakesTwelveMebibytes() {
+        int max = Profile.SMALL.cachedResponses();
+        ResponseCache cache = new ResponseCache(max);
+        for (int i = 0; i < Profile.SMALL.pendingRequests(); i++) {
+            cache.pending(ResponseCache.key(i, 1813, 1, i, i), i);
+        }
+        for (int i = 0; i < 3 * max; i++) {
+            cache.committed(ResponseCache.key(i, 1812, i & 0xFF, i, ~i), 1_000);
+        }
+        assertThat(cache.size()).isEqualTo(max + Profile.SMALL.pendingRequests());
+        assertThat(cache.capacity() * 16).isEqualTo(12L << 20);
+    }
+
+    @Test
     void theCacheShrinksOnceABurstHasExpired() {
-        ResponseCache cache = new ResponseCache();
+        ResponseCache cache = new ResponseCache(1 << 18);
         long idle = cache.capacity();
         int burst = 200_000;
         for (int i = 0; i < burst; i++) {
-            cache.put(ResponseCache.key(i, 1812, i & 0xFF, i, ~i), ResponseCache.COMMITTED, 1_000 + i);
+            cache.committed(ResponseCache.key(i, 1812, i & 0xFF, i, ~i), 1_000 + i);
         }
         long full = cache.capacity();
-        assertThat(full).isGreaterThan(burst * 3L);
+        assertThat(full).isGreaterThan(burst * 2L);
         cache.evict(1_000 + burst - 1_001); // a thousand entries left
         assertThat(cache.size()).isEqualTo(1_000);
         for (int i = 0; i < 20; i++) {
@@ -92,9 +144,9 @@ class ResponseCacheAndPendingTest {
         }
         assertThat(cache.size()).isZero();
         assertThat(cache.capacity()).as("back to its starting size").isLessThanOrEqualTo(idle + 2 * 1024);
-        cache.put(1, ResponseCache.PENDING, 5_000_000);
+        cache.committed(1, 5_000_000);
         cache.evict(4_000_000);
-        assertThat(cache.get(1)).isEqualTo(ResponseCache.PENDING);
+        assertThat(cache.get(1)).isEqualTo(ResponseCache.COMMITTED);
     }
 
     @Test

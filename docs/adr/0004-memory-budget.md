@@ -60,4 +60,6 @@ primitive collections, streamed snapshots, explicit JVM flags (`-Xmx`, `MaxMetas
   leader killed under 12,000 requests/s answered every request with no full GC and peak memory 267 MiB per server
   (310 MiB with 192m); 8,000 accounting + 1,000 Access-Requests/s peaked at 257–265 MiB (284–304 MiB), the longest
   pause 16 ms (51 ms).
+- Since 2026-12-28 the response cache is limited by number as well as by time (small: 262,144 answers, 12 MiB; ADR 0011).
+  Before, a RADIUS server offered 32,000 requests/s filled its 128m heap within half a minute and stopped.
 - Profiles appear as Helm values and compose files.

@@ -464,6 +464,76 @@ class UdpAgentTest {
                 .contains(HexFormat.of().formatHex("proxy-b".getBytes()));
     }
 
+    /** A full response cache forgets its oldest answer: that retransmission goes to the cluster, which knows the event. */
+    @Test
+    void aRetransmissionOfAnAnswerForgottenByAFullCacheIsAnsweredByTheCluster() throws Exception {
+        ServerConfig c = config(Duration.ZERO, 1024);
+        start(
+                new ServerConfig(
+                        c.serverId(),
+                        c.listenHost(),
+                        c.listenPort(),
+                        c.socketReceiveBuffer(),
+                        c.clusterMembers(),
+                        c.clusterBasePort(),
+                        c.egressHost(),
+                        c.profile(),
+                        c.pendingCapacity(),
+                        c.pendingTimeout(),
+                        c.resubmitAfter(),
+                        c.responseCacheTtl(),
+                        2,
+                        c.dedicatedThreads(),
+                        c.idleStrategy(),
+                        c.aeronDir(),
+                        c.dictionaryDir(),
+                        c.debugResponseDelay(),
+                        c.answerTimeout()),
+                registry(NasClient.MessageAuthenticatorPolicy.OPTIONAL));
+        byte[][] packets = new byte[3][];
+        long firstKey = 0;
+        for (int i = 0; i < 3; i++) {
+            packets[i] = request(i, false, "s-" + i, 3);
+            send(packets[i]);
+            Command command = commands().get(0);
+            firstKey = i == 0 ? command.exactHi() : firstKey;
+            commit(command.correlationId(), Outcome.APPLIED);
+            assertThat(receive()).isNotNull();
+        }
+        send(packets[2]);
+        assertThat(verifiesAgainst(receive(), packets[2])).as("still kept").isTrue();
+        assertThat(commands()).isEmpty();
+
+        send(packets[0]);
+        assertThat(receive()).as("no answer without a commit").isNull();
+        List<Command> again = commands();
+        assertThat(again).hasSize(1);
+        assertThat(again.get(0).exactHi()).as("the same event").isEqualTo(firstKey);
+        commit(again.get(0).correlationId(), Outcome.DUPLICATE);
+        assertThat(verifiesAgainst(receive(), packets[0])).isTrue();
+        assertThat(stats.get(ServerStats.Counter.CACHE_HITS)).isEqualTo(1);
+    }
+
+    /** The resubmission itself finds the ring full: the request is forgotten, not remembered as pending for good. */
+    @Test
+    void aResubmissionThatFindsTheRingFullIsForgotten() throws Exception {
+        start();
+        byte[] packet = request(5, false, "s-lost", 3);
+        send(packet);
+        assertThat(commands()).hasSize(1);
+        clock[0] += Duration.ofMillis(1500).toNanos();
+        UnsafeBuffer filler = new UnsafeBuffer(new byte[4096]);
+        while (toCluster.write(99, filler, 0, 4096) || toCluster.write(99, filler, 0, 8)) {
+            // to the last bytes
+        }
+        send(packet);
+        assertThat(stats.get(ServerStats.Counter.RING_FULL)).isEqualTo(1);
+        clock[0] += Duration.ofSeconds(5).toNanos();
+        agent.doWork();
+        assertThat(stats.pending()).isZero();
+        assertThat(stats.cacheSize()).isZero();
+    }
+
     @Test
     void retransmitOfALongPendingRequestIsResubmitted() throws Exception {
         start();

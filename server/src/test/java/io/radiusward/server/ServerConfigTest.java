@@ -30,6 +30,7 @@ class ServerConfigTest {
         assertThat(c.pendingTimeout()).isEqualTo(Duration.ofSeconds(5));
         assertThat(c.resubmitAfter()).isEqualTo(Duration.ofSeconds(1));
         assertThat(c.responseCacheTtl()).isEqualTo(Duration.ofSeconds(30));
+        assertThat(c.responseCacheEntries()).isEqualTo(262_144);
         assertThat(c.dedicatedThreads()).isFalse();
         assertThat(c.idleStrategy()).isEqualTo("backoff-100us");
         assertThat(c.debugResponseDelay()).isZero();
@@ -51,6 +52,7 @@ class ServerConfigTest {
         assertThat(c.listenPort()).isEqualTo(1814);
         assertThat(c.egressHost()).isEqualTo("10.0.0.9");
         assertThat(c.dedicatedThreads()).as("large profile").isTrue();
+        assertThat(c.responseCacheEntries()).as("large profile").isEqualTo(2_097_152);
         assertThat(c.idleStrategy()).isEqualTo("busy-spin");
         assertThat(c.debugResponseDelay()).isEqualTo(Duration.ofMillis(500));
     }
@@ -66,5 +68,11 @@ class ServerConfigTest {
         assertThatThrownBy(() -> ServerConfig.from(Config.of(Map.of("server.idle.strategy", "yield"))))
                 .isInstanceOf(ConfigException.class)
                 .hasMessageContaining("backoff-100us");
+        assertThatThrownBy(() -> ServerConfig.from(Config.of(Map.of("server.response.cache.entries", "0"))))
+                .isInstanceOf(ConfigException.class)
+                .hasMessageContaining("server.response.cache.entries");
+        assertThat(ServerConfig.from(Config.of(Map.of("server.response.cache.entries", "1000")))
+                        .responseCacheEntries())
+                .isEqualTo(1000);
     }
 }

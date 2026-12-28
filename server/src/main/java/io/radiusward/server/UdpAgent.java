@@ -89,7 +89,7 @@ final class UdpAgent implements Agent {
     private final AccountingFields fields = new AccountingFields();
     private final EventKeys keys = new EventKeys();
     private final DeviceIdentity device = new DeviceIdentity();
-    private final ResponseCache cache = new ResponseCache();
+    private final ResponseCache cache;
     private final PendingTable pending;
 
     private final MessageHeaderEncoder headerEncoder = new MessageHeaderEncoder();
@@ -144,6 +144,7 @@ final class UdpAgent implements Agent {
         this.clock = clock;
         this.extractor = new AccountingAttributeExtractor(vendorFormats);
         this.pending = new PendingTable(config.pendingCapacity());
+        this.cache = new ResponseCache(config.responseCacheEntries());
         this.delayed = new int[Integer.highestOneBit(Math.max(1, config.pendingCapacity()) * 2)];
     }
 
@@ -362,6 +363,7 @@ final class UdpAgent implements Agent {
             if (previous >= 0) {
                 pending.release(previous);
             }
+            cache.remove(cacheKey);
             stats.increment(Counter.RESUBMITTED);
         }
         return false;
@@ -502,10 +504,7 @@ final class UdpAgent implements Agent {
             stats.incrementShared(Counter.RING_FULL);
             return;
         }
-        cache.put(
-                cacheKey,
-                ResponseCache.pendingOf(correlationId),
-                now + config.pendingTimeout().toNanos());
+        cache.pending(cacheKey, correlationId);
         stats.increment(Counter.SUBMITTED);
     }
 
@@ -620,10 +619,7 @@ final class UdpAgent implements Agent {
         int length = encoder.finish();
         authenticator.signResponse(sending, 0, length, ma, pending.authenticators(), slot * 16, nas.secret());
         send(pending.sender(slot), pending.route(slot), length);
-        cache.put(
-                pending.cacheKey(slot),
-                ResponseCache.COMMITTED,
-                now + config.responseCacheTtl().toNanos());
+        cache.committed(pending.cacheKey(slot), now + config.responseCacheTtl().toNanos());
         pending.release(slot);
     }
 
