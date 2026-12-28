@@ -206,7 +206,39 @@ class StreamLoadTest {
             assertThat(responder.connections.get()).as("four, then four again").isEqualTo(8);
             assertThat(out.toString(StandardCharsets.UTF_8))
                     .contains("reconnecting every connection at")
-                    .contains("every connection open again after");
+                    .contains("every connection open again after")
+                    .contains("given up before the reconnect 0, after it 0");
+        }
+    }
+
+    /** Requests given up before the reconnect are not the reconnect's: a server too slow for the rate loses them anyway. */
+    @Test
+    void whatWasGivenUpBeforeTheReconnectIsToldFromWhatCameAfter() throws Exception {
+        try (StreamResponder responder = new StreamResponder(SECRET, null, 0)) {
+            responder.silent.set(true);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            LoadGenerator.Settings settings = LoadGenerator.Settings.builder(List.of(at(responder.address())), SECRET)
+                    .nas(2)
+                    .sessions(50)
+                    .rate(100)
+                    .duration(Duration.ofSeconds(3))
+                    .interim(Duration.ofSeconds(1))
+                    .timeout(Duration.ofMillis(300))
+                    .retries(0)
+                    .transport(new Transport(Transport.Kind.TCP, 2, null))
+                    .reconnectAt(Duration.ofMillis(1_500))
+                    .build();
+            LoadGenerator.Result r =
+                    new LoadGenerator(settings, new PrintStream(out, true, StandardCharsets.UTF_8)).run();
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                            "load: given up before the reconnect (\\d+), after it (\\d+)")
+                    .matcher(out.toString(StandardCharsets.UTF_8));
+            assertThat(m.find()).isTrue();
+            long before = Long.parseLong(m.group(1));
+            long after = Long.parseLong(m.group(2));
+            assertThat(before).isPositive();
+            assertThat(after).isPositive();
+            assertThat(before + after).isEqualTo(r.failed()).isEqualTo(r.sent());
         }
     }
 

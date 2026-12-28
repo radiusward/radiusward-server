@@ -237,6 +237,9 @@ public final class LoadGenerator {
     }
 
     private long failed;
+    /** Those of {@link #failed} given up before every connection was closed and opened again. */
+    private long failedBeforeReconnect;
+
     private final List<Long> latencies = new ArrayList<>();
 
     /** One request in flight. */
@@ -315,6 +318,7 @@ public final class LoadGenerator {
                 log.write("session_id,status,session_time,acked,attempts,latency_ms,nas_identifier\n");
             }
             boolean stopping = false;
+            boolean reconnected = false;
             long reconnectDue = settings.reconnectAt() == null || !settings.transport().stream()
                     ? Long.MAX_VALUE
                     : start + settings.reconnectAt().toNanos();
@@ -322,6 +326,8 @@ public final class LoadGenerator {
                 long now = System.nanoTime();
                 if (now >= reconnectDue) {
                     reconnectDue = Long.MAX_VALUE;
+                    failedBeforeReconnect = failed;
+                    reconnected = true;
                     out.printf("load: reconnecting every connection at %.1fs%n", (now - start) / 1e9);
                     ports.reconnectAll();
                 }
@@ -376,6 +382,11 @@ public final class LoadGenerator {
                     failed++;
                     record(log, r, false, 0);
                 });
+            }
+            if (reconnected) {
+                out.printf(
+                        "load: given up before the reconnect %d, after it %d%n",
+                        failedBeforeReconnect, failed - failedBeforeReconnect);
             }
             retransmissions = ports.retransmissions();
             unmatched = ports.unmatched();

@@ -28,6 +28,7 @@ The image is `radiusward:dev` (`--image` or `RADIUSWARD_IMAGE` for another). Res
 | `--eap-steps` | `50,100,200,400,800,1600` | EAP workloads: target logins per second (`--quick`: `50,200,800`) |
 | `--radsec-connections` | `4` | RadSec, TCP and DTLS workloads: links per generator and RADIUS server |
 | `--storm-connections` | `16` | reconnect storm: TLS connections per generator and RADIUS server (with 4 generators and 2 servers: 128) |
+| `--storm-warmup` | `20` | seconds of RadSec accounting before the reconnect storm on a fresh stack, not recorded; `0`: none |
 | `--no-storm` | | skip the reconnect storm |
 | `--p99-limit` | `500` | ms; above it a step fails |
 | `--step-retries` | `1` | a step that failed on latency alone (every request answered, nothing restarted) runs again this often; the try after it decides |
@@ -141,7 +142,11 @@ and the harness waits until every member is ready again.
   server, every one closed and opened again at once halfway through (`--reconnect-at`), as when every NAS reconnects
   after a RADIUS server restart. It records how long until each generator's connections were all open again (the
   longest and the median, `reconnect_ms`), the gap as the maximum latency, and fails on requests left unanswered;
-  requests in flight on a closed connection are sent again on the new one.
+  requests in flight on a closed connection are sent again on the new one. Over RadSec and TCP a request has one
+  attempt of 3 s, since it is not sent again on its connection (RFC 6613 §2.6.1); one answered later counts as
+  unanswered too. `given_up` tells those given up before the reconnect from those after it: only the latter can be the
+  reconnect's. On a fresh stack accounting runs for `--storm-warmup` seconds first, unrecorded: at half the ceiling from
+  its first second, a cold stack falls seconds behind.
 - **JMH** (`--jmh`): the codec and hot-path micro-benchmarks, as scores with their error. The pages show the RADIUS
   packet path (`CodecBenchmark`); the TACACS+ codec's scores (`TacacsCodecBenchmark`) are in the JSON only.
 

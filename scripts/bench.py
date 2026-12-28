@@ -57,6 +57,7 @@ FIRST_SESSION = {"accounting": 0, "accounting-vendor": 320_000_000, "mix": 640_0
 # accounting whose every NAS adds the attributes a Cisco BNG sends (radclient load --vendor): realistic packet sizes
 VENDOR_WORKLOADS = {"accounting-vendor": "cisco-bng"}
 STORM_FIRST_SESSION = 2_100_000_000
+STORM_WARMUP_FIRST_SESSION = STORM_FIRST_SESSION + PROBE_SESSIONS
 RESTART_LOG_LINES = 40  # kept per restarted container: enough for a stack trace's head
 EXTRA_FILES = []                           # compose.radsec.yaml once a RadSec workload runs
 # the compose plugin (GitHub runners, Docker Desktop) or the standalone docker-compose (e.g. Colima)
@@ -74,10 +75,14 @@ MAX_PROBES = 19                            # per workload: 20M session ids each 
 # answer before the commit) -- not a record that was acknowledged and then went missing; this harness cannot see that.
 RETRIES = 3
 ATTEMPTS = RETRIES + 1
+TIMEOUT_S = 3  # per attempt (--timeout)
+# over a stream a request is not sent again on its connection (RFC 6613 2.6.1): one attempt, given up after TIMEOUT_S
+STREAM_WORKLOADS = ("radsec", "tcp")
 
 LOAD = re.compile(r"^load: sent (\d+), acked (\d+), failed (\d+), retransmissions (\d+) in ([\d.]+)s \(([\d.]+) req/s\);"
                   r" latency p50 ([\d.]+) ms, p99 ([\d.]+) ms, max ([\d.]+) ms")
 STORM = re.compile(r"^load: every connection open again after ([\d.]+) ms")
+STORM_FAILED = re.compile(r"^load: given up before the reconnect (\d+), after it (\d+)")
 EAP = re.compile(r"^eap: started (\d+), accepted (\d+), rejected (\d+), failed (\d+) in ([\d.]+)s \(([\d.]+) logins/s,"
                  r" (\d+) resumed, (\d+) rounds on average\); latency p50 ([\d.]+) ms, p99 ([\d.]+) ms")
 EAP_SPREAD = re.compile(r"^eap: latency p90 ([\d.]+) ms, p99\.9 ([\d.]+) ms, max ([\d.]+) ms; over (\d+) ms (\d+)"
@@ -494,7 +499,7 @@ def generators(workload, rate, seconds, count, image, first_session, interim, co
         else:
             args = ["radclient", "load", "--server", ",".join(f"{gw}:1813" for gw in STACK.servers()),
                     "--retry-other-server", "--secret", ARGS.secret]
-        args += ["--nas", "20", "--duration", f"{seconds}s", "--timeout", "3s",
+        args += ["--nas", "20", "--duration", f"{seconds}s", "--timeout", f"{TIMEOUT_S}s",
                  "--retries", str(RETRIES), "--first-session", str(first_session + g * GENERATOR_SESSIONS)]
         if eap:  # logins instead of accounting, over UDP to the RADIUS servers' port 1812
             method, resume = EAP_WORKLOADS[workload]
@@ -547,11 +552,13 @@ class Remote(threading.Thread):
 
 def combine(outputs, target, workload, seconds):
     """The generators' summaries as one step; the achieved rate counts answered requests over the step's length."""
-    loads, accesses, storms, eaps, spreads, steadies = [], [], [], [], [], []
+    loads, accesses, storms, eaps, spreads, steadies, given_up = [], [], [], [], [], [], []
     for out in outputs:
         for line in out.splitlines():
             if (m := STORM.match(line)):
                 storms.append(float(m.group(1)))
+            if (m := STORM_FAILED.match(line)):
+                given_up.append((int(m.group(1)), int(m.group(2))))
             if (m := LOAD.match(line)):
                 loads.append([float(x) for x in m.groups()])
             if (m := ACCESS.match(line)):
@@ -572,6 +579,8 @@ def combine(outputs, target, workload, seconds):
             "rps": round(sum(l[1] for l in loads) / seconds, 1),
             "p50_ms": round(statistics.median(l[6] for l in loads), 1), "p99_ms": round(max(l[7] for l in loads), 1),
             "max_ms": round(max(l[8] for l in loads), 1)}
+        if workload in STREAM_WORKLOADS:
+            step["accounting"]["attempts"] = 1
         rps += step["accounting"]["rps"]
         p99s.append(step["accounting"]["p99_ms"])
         p50s.append(step["accounting"]["p50_ms"])
@@ -612,6 +621,8 @@ def combine(outputs, target, workload, seconds):
     if storms:  # each generator: from closing its connections until every one of them was open again
         step["reconnect_ms"] = {"max": round(max(storms)), "median": round(statistics.median(storms)),
                                 "generators": len(storms)}
+    if given_up:  # before: a stack not keeping up with the rate; after: the reconnect's own doing
+        step["given_up"] = {"before_reconnect": sum(g[0] for g in given_up), "after_reconnect": sum(g[1] for g in given_up)}
     if not loads and not accesses and not eaps:
         step["error"] = "no generator summary: " + " | ".join(o.strip().splitlines()[-1] if o.strip() else "" for o in outputs)
     return step
@@ -688,7 +699,10 @@ def verdict(step, limit_ms):
         server = True
     a, x = step.get("accounting", {}), step.get("access", {})
     if a.get("failed"):
-        reasons.append(f"{a['failed']} accounting requests unanswered after {ATTEMPTS} attempts")
+        g = step.get("given_up")
+        reasons.append(f"{a['failed']} accounting requests unanswered "
+                       + (f"within {TIMEOUT_S} s" if a.get("attempts") == 1 else f"after {ATTEMPTS} attempts")
+                       + (f" ({g['before_reconnect']} before the reconnect, {g['after_reconnect']} after it)" if g else ""))
         server = True
     if x.get("timeouts") or x.get("unexpected"):
         reasons.append(f"{x.get('timeouts', 0)} Access-Request timeouts, {x.get('unexpected', 0)} wrong answers")
@@ -915,7 +929,9 @@ def failover(ceiling, args, image):
 def storm(ceiling, args, image):
     """A reconnect storm: RadSec accounting at half its ceiling over many connections, every one of them closed and
     opened again at once halfway through, as when every NAS reconnects after a RADIUS server restart. Measures how long
-    until each generator's connections were all open again, and whether a request went unanswered."""
+    until each generator's connections were all open again, and whether a request went unanswered. A fresh stack is
+    warmed up first, unrecorded: at half the ceiling from its first second a cold one falls seconds behind, which would
+    be counted as the reconnect's."""
     rate = int(ceiling * 0.5)
     if rate < 50:
         return {"skipped": "no RadSec accounting ceiling"}
@@ -923,6 +939,10 @@ def storm(ceiling, args, image):
     connections = args.storm_connections * args.generators * len(STACK.servers())
     log(f"reconnect storm: {rate}/s of RadSec accounting over {connections} connections, all reconnected after "
         f"{seconds // 2} s")
+    if args.reset and args.storm_warmup:
+        log(f"  warm-up: {args.storm_warmup} s at {rate}/s, not recorded")
+        generators("radsec", rate, args.storm_warmup, args.generators, image, STORM_WARMUP_FIRST_SESSION, args.interim)
+        time.sleep(args.pause)
     counters_before, cpu_before = radsec_counters(STACK.server_urls()), STACK.cpu_stats()
     with Sampler(enabled=not STACK.remote):
         outputs = generators("radsec", rate, seconds, args.generators, image, STORM_FIRST_SESSION, args.interim,
@@ -985,6 +1005,8 @@ def main():
                    help="RadSec, TCP and DTLS workloads: links per generator and RADIUS server")
     p.add_argument("--storm-connections", type=int, default=16,
                    help="reconnect storm: TLS connections per generator and RADIUS server")
+    p.add_argument("--storm-warmup", type=int, default=20,
+                   help="seconds of RadSec accounting before the reconnect storm on a fresh stack, not recorded; 0: none")
     p.add_argument("--no-storm", action="store_true", help="skip the RadSec reconnect storm")
     p.add_argument("--p99-limit", type=float, default=500.0, help="ms; above it a step fails")
     p.add_argument("--step-retries", type=int, default=1,
