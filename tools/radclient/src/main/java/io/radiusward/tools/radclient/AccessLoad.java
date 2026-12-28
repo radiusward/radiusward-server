@@ -15,11 +15,11 @@ import io.radiusward.radius.codec.RadiusPacketEncoder;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.net.InetSocketAddress;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Random;
 import org.agrona.concurrent.UnsafeBuffer;
 
 /**
@@ -62,7 +62,7 @@ final class AccessLoad {
 
     private final Settings settings;
     private final PrintStream out;
-    private final Random random = new java.security.SecureRandom(); // request authenticators must not be predictable
+    private final SecureRandom random = new SecureRandom(); // request authenticators must not be predictable
     private final Credentials credentials = new Credentials(random);
     private final RadiusAuthenticator authenticator = new RadiusAuthenticator();
     private final RadiusPacketEncoder encoder = new RadiusPacketEncoder();
