@@ -101,6 +101,11 @@ class VerdictTest(unittest.TestCase):
 
     def test_unanswered_requests_latency_and_errors_are_the_servers(self):
         for step, text in ((self.step(accounting={"failed": 3}), "3 accounting requests unanswered after 4 attempts"),
+                           (self.step(accounting={"failed": 3, "attempts": 1}),
+                            "3 accounting requests unanswered within 3 s"),
+                           (self.step(accounting={"failed": 3, "attempts": 1},
+                                      given_up={"before_reconnect": 1, "after_reconnect": 2}),
+                            "3 accounting requests unanswered within 3 s (1 before the reconnect, 2 after it)"),
                            (self.step(access={"timeouts": 2}), "2 Access-Request timeouts"),
                            (self.step(p99_ms=900.0), "p99 900.0 ms > 500 ms"),
                            (self.step(error="no generator summary"), "no generator summary")):
@@ -527,6 +532,18 @@ class RadsecTest(unittest.TestCase):
         step = bench.combine(outputs, 200, "radsec", 60)
         self.assertEqual(step["reconnect_ms"], {"max": 1250, "median": 831, "generators": 2})
         self.assertNotIn("reconnect_ms", bench.combine([load_line(1, 1, 0, 1, 1.0, 1.0)], 1, "radsec", 1))
+        self.assertNotIn("given_up", step)
+
+    def test_what_was_given_up_before_and_after_the_reconnect_is_added_up(self):
+        step = bench.combine(["load: given up before the reconnect 40, after it 2\n" + load_line(9, 9, 0, 1, 1.0, 1.0),
+                              "load: given up before the reconnect 2, after it 0\n" + load_line(9, 9, 0, 1, 1.0, 1.0)],
+                             18, "radsec", 1)
+        self.assertEqual(step["given_up"], {"before_reconnect": 42, "after_reconnect": 2})
+
+    def test_only_a_stream_gives_a_request_one_attempt(self):
+        for workload, attempts in (("radsec", 1), ("tcp", 1), ("dtls", None), ("accounting", None)):
+            step = bench.combine([load_line(1, 1, 0, 1, 1.0, 1.0)], 1, workload, 1)
+            self.assertEqual(step["accounting"].get("attempts"), attempts, workload)
 
     def test_the_storm_runs_at_half_the_ceiling_and_fails_without_reconnect_times(self):
         calls = []
@@ -535,13 +552,19 @@ class RadsecTest(unittest.TestCase):
             calls.append((workload, rate, seconds, connections, reconnect_at))
             return [load_line(rate * seconds, rate * seconds, 0, seconds, 2.0, 50.0)]
 
-        args = types.SimpleNamespace(quick=False, duration=60, generators=1, storm_connections=16, interim=10)
+        args = types.SimpleNamespace(quick=False, duration=60, generators=1, storm_connections=16, interim=10,
+                                     storm_warmup=20, pause=0, reset=False)
         stack = types.SimpleNamespace(remote=True, servers=lambda: ["a", "b"], server_urls=lambda: [],
                                       cpu_stats=lambda: {})
         with mock.patch.object(bench, "STACK", stack), mock.patch.object(bench, "generators", fake), \
                 mock.patch.object(bench, "log", lambda m: None):
             step = bench.storm(4000, args, "image")
             self.assertEqual(calls, [("radsec", 2000, 60, 16, 30)])
+            args.reset = True
+            bench.storm(4000, args, "image")
+            self.assertEqual(calls[1:], [("radsec", 2000, 20, None, None), ("radsec", 2000, 60, 16, 30)],
+                             "a fresh stack is warmed up first")
+            self.assertLess(bench.STORM_WARMUP_FIRST_SESSION + bench.PROBE_SESSIONS, 1 << 31)
             self.assertEqual(step["connections"], 32)
             self.assertIn("no generator reported its connections open again", step["problems"])
             self.assertEqual(bench.storm(0, args, "image"), {"skipped": "no RadSec accounting ceiling"})
