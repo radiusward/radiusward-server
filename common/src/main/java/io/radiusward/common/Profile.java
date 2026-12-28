@@ -15,12 +15,13 @@ import org.agrona.concurrent.SleepingMillisIdleStrategy;
  * Resource profiles (ADR 0004). {@link #SMALL} is the default and fits a cluster node in 1 GiB. Each sets the Aeron
  * term length for UDP channels (log, ingress, egress, replication), the term length for IPC channels (service log
  * replay, snapshots), the media driver's threading mode, the Log4j2 async logger's ring buffer slots (a power of
- * two), the session store's capacity per cluster and the in-flight requests per RADIUS server.
+ * two), the session store's capacity per cluster, and per RADIUS server the in-flight requests and the answers kept
+ * for retransmissions.
  */
 public enum Profile {
-    SMALL(2 << 20, 2 << 20, "SHARED", 8192, 2_000_000, 16_384),
-    STANDARD(8 << 20, 8 << 20, "SHARED_NETWORK", 65_536, 5_000_000, 65_536),
-    LARGE(16 << 20, 16 << 20, "DEDICATED", 262_144, 20_000_000, 262_144);
+    SMALL(2 << 20, 2 << 20, "SHARED", 8192, 2_000_000, 16_384, 1 << 18),
+    STANDARD(8 << 20, 8 << 20, "SHARED_NETWORK", 65_536, 5_000_000, 65_536, 1 << 20),
+    LARGE(16 << 20, 16 << 20, "DEDICATED", 262_144, 20_000_000, 262_144, 1 << 21);
 
     private final int termLength;
     private final int ipcTermLength;
@@ -28,6 +29,7 @@ public enum Profile {
     private final int loggingRingSize;
     private final int maxSessions;
     private final int pendingRequests;
+    private final int cachedResponses;
 
     Profile(
             int termLength,
@@ -35,13 +37,15 @@ public enum Profile {
             String threadingMode,
             int loggingRingSize,
             int maxSessions,
-            int pendingRequests) {
+            int pendingRequests,
+            int cachedResponses) {
         this.termLength = termLength;
         this.ipcTermLength = ipcTermLength;
         this.threadingMode = threadingMode;
         this.loggingRingSize = loggingRingSize;
         this.maxSessions = maxSessions;
         this.pendingRequests = pendingRequests;
+        this.cachedResponses = cachedResponses;
     }
 
     public int termLength() {
@@ -66,6 +70,11 @@ public enum Profile {
 
     public int pendingRequests() {
         return pendingRequests;
+    }
+
+    /** Answers a RADIUS server keeps for retransmissions, at 32 to 48 bytes each. */
+    public int cachedResponses() {
+        return cachedResponses;
     }
 
     /** Idle strategies by name, for {@code server.idle.strategy}. */

@@ -118,7 +118,7 @@ Names carry the unit (`_bytes`, `_seconds`); counters end in `_total`. Members a
 | `radiusward_server_access_reply_items_filtered_total{nas}` | counter | vendor attributes left out of Access-Accepts because the NAS entry is of another vendor (`nas.<name>.reply.vendors`) — expected for mixed-vendor groups; a NAS missing an attribute shows here |
 | `radiusward_server_packets_total{result}` | counter | `received`, `committed`, `cache_hits`, `duplicates`, `stale`, `rejected`, `pending_full`, `ring_full`, `resubmitted`, `resubmitted_on_new_leader`, `malformed`, `unknown_nas`, `authenticator_failed`, `identity_missing`, `identity_fallback`, `device_refused` (a blocked device, or one not registered where unknown devices are refused, ADR 0077), `status_server`, `status_server_ignored` (Status-Server on the accounting port, ADR 0024), `cluster_unanswered` (the cluster session dropped and connected again: commands waited `server.cluster.answer.timeout` without a word from the cluster), … (all RADIUS server counters) |
 | `radiusward_server_pending_requests` | gauge | requests waiting for a commit |
-| `radiusward_server_response_cache_entries` | gauge | RFC 5080 response cache size |
+| `radiusward_server_response_cache_entries` | gauge | RFC 5080 response cache size: the answers kept, at most `server.response.cache.entries`, and the pending requests |
 | `radiusward_server_cluster_connected` | gauge | 1 while connected to the cluster |
 
 ### Every process
