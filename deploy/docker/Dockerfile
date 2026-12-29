@@ -3,7 +3,7 @@
 #
 # radiusward image (ADR 0015). Build from the repository root after `./mvnw package`:
 #   docker build -f deploy/docker/Dockerfile -t radiusward:dev .
-FROM eclipse-temurin:25-jre-noble@sha256:22979b66470fe2b26bfe2716793388ddcc131cc6965772f1d0383c8154138fdd
+FROM eclipse-temurin:25-jre-noble@sha256:e1f573688f5faf6da5726c0edc3a52bfd8b160f512532ba3aa5a37a79d5c9ffb
 
 ARG VERSION=dev
 ARG REVISION=unknown
