@@ -60,7 +60,7 @@ variable "server_users" {
 
 variable "image" {
   type    = string
-  default = "ghcr.io/radiusward/radiusward-server:0.5.0"
+  default = "ghcr.io/radiusward/radiusward-server:0.6.0"
 }
 
 variable "profile" {
