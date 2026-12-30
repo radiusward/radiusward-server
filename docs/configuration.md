@@ -267,14 +267,19 @@ nas.harbour-aps.virtual-server = harbour-guests
   has its connections closed, as an open plain connection would go on with a key the device no longer uses; up to
   65,535 devices may be given an index between restarts.
 
-  Still with a restart only, and refused by a reload that changes them rather than accepted and ignored: `default`'s
-  address, ports and pools (`server.listen.*`, `server.auth.port`, `radsec.port`, `radsec.connections`,
-  `radsec.dtls.enabled`, `radsec.dtls.port`, `radsec.dtls.associations`, `radius.tcp.*` ports, `tacacs.*` ports, `tacacs.connections`); turning authentication, RadSec, DTLS,
-  TCP or TACACS+ on or off; `default`'s certificates; an existing virtual server's proxy settings (`proxy`, `realm`,
-  `pool`, `home`), a new virtual server with its own; giving an existing virtual server authentication settings of its
-  own or taking them away; a TACACS+ TLS port of a virtual server left without a certificate, its own or `default`'s;
-  and API tokens (a reload that tries any but the last is refused and changes nothing). A removed virtual server's number is not given to another until a restart; after 255 added since start a
-  reload asks for one. Its own stores close 30 s after it is removed, so requests already with the workers finish.
+  Still with a restart only, and refused by a reload that changes them (it then changes nothing): `default`'s address,
+  ports and pools (`server.listen.*`, `server.auth.port`, `radsec.port`, `radsec.connections`, `radsec.dtls.port`,
+  `radsec.dtls.associations`, the `radius.tcp.*` and `tacacs.*` ports, `tacacs.connections`); turning authentication,
+  RadSec, DTLS, TCP or TACACS+ on or off; the CoA relay's listener (`proxy.coa.port`, and whether a home server relays
+  CoA). A reload that leaves a virtual server's TACACS+ TLS port without a certificate, its own or `default`'s, is
+  refused too.
+
+  Not refused, but read at a restart only: `default`'s certificate settings (`radsec.*`, `tacacs.tls.*`; the files they
+  name are read again when they change, `radsec.reload`) and the APIs' own tokens (`config.api.token`, `coa.api.token`,
+  `trace.api.token`, `reload.api.token`). A virtual server's certificates and its `api.token` change with a reload.
+
+  A removed virtual server's number is not given to another until a restart; after 255 added since start a reload asks
+  for one. Its own stores close 30 s after it is removed, so requests already with the workers finish.
 - **Renaming** a virtual server is removing one and adding another: open sessions keep the old name's user keys, so
   Simultaneous-Use and CoA by user under the new name do not see them until they end.
 - **Seen in** `/state` (`virtualServers`: ports, their state, `draining` ports and the reason a new one `failed`,
@@ -384,8 +389,8 @@ changed, never a value or a secret.
 | `POST /virtual-servers/{name}/store-check` with `{"store": "staff", "settings": {"type": "sql", "url": "jdbc:postgresql://db/radius", "user": "radius"}, "secrets": {"password": "…"}}` | whether that identity store opens and answers with the settings as typed, before they are saved: built as a reload builds it, asked once for a user nobody has, closed; `{"ok": true, "millis": 40}` or `{"ok": false, "message": "not reached: …"}`, at most 10 s; a secret not sent is the one sealed for that store, if it has one; nothing is stored |
 | `POST /virtual-servers/{name}/login-test` with `{"user": "nemo", "password": "…", "nas": "lobby-ap", "attributes": {"Called-Station-Id": "…"}}` | how it would decide that PAP login, without a device: its own handler decides it as a request from the network, from NAS entry `nas` of it (optional; a stand-in with default settings without), and `{"decision": "Access-Accept", "reason": "…", "steps": [...]}` tells how, as a trace does (the request, the store that knew the user, limits, pools, rules, the reply), never the password. Nothing is leased from a pool, no place is held for Simultaneous-Use, the authentication log is not written; the full token only, and each test is logged with its user and decision |
 
-A refused write answers `422` with `[{"field": "auth.port", "message": "..."}]`. A row holds no `api.token` (tokens take
-effect at a restart: set them in the file). `GET` hides a setting that names a secret (`password`, `secret`,
+A refused write answers `422` with `[{"field": "auth.port", "message": "..."}]`. A row holds no `api.token` (make
+one with `api-token/rotate`). `GET` hides a setting that names a secret (`password`, `secret`,
 `token`, `key`) unless it is an `${env:...}` reference, and shows a stored row this server has not applied, with
 `"applied": false` and why. `DELETE` of a virtual server the file's NAS entries still name is `409`, as is a second
 rotation while the previous secret is still accepted (end the overlap first), on whichever server it is asked: the
