@@ -38,7 +38,7 @@ see the [roadmap](docs/plans/roadmap.md). The Linux fault-injection tests (`-Pli
                                                 # rewrite fixture packet: lines after editing a fixture
 ./mvnw -pl cluster-service -am test -Dtest=SnapshotFixtureTest -Dsnapshot.release=X.Y.Z -Dsurefire.failIfNoSpecifiedTests=false
                                                 # at a release: keep its snapshot, read by every later version
-./mvnw -pl sinks/postgres -am test -Dtest=ReleasedMigrationsTest -Dmigrations.update=true -Dsurefire.failIfNoSpecifiedTests=false
+./mvnw -pl sinks/postgres,server -am test -Dtest='Released*MigrationsTest' -Dmigrations.update=true -Dsurefire.failIfNoSpecifiedTests=false
                                                 # at a release with new SQL migrations: freeze them
 ./mvnw -Pbench -pl testing/benchmarks -am package -DskipTests && java -jar testing/benchmarks/target/benchmarks.jar
 ./mvnw -Pe2e verify                             # end-to-end tests against separate radiusward processes

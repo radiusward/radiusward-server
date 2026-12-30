@@ -17,7 +17,8 @@
 **Releases:** `0.1.0-rc.1` (2026-11-11), `0.1.0-rc.2` (2026-11-20), `0.1.0` (2026-11-30), `0.2.0` (2026-12-05, the
 Kafka sink), `0.3.0` (2026-12-08, the bounded sweep and less allocation in the RADIUS servers, EAP and the exporter), `0.4.0`
 (2026-12-10, one implementation where there were several, strict settings and their fixes), `0.5.0` (2026-12-11,
-TACACS+ for device administration):
+TACACS+ for device administration), `0.6.0` (2026-12-30, virtual servers, the configuration database and the APIs
+to operate them):
 the container image, the Helm chart, `radiusward.jar` and the libraries for developers
 ([releases](https://github.com/radiusward/radiusward-server/releases), [release.md](../operations/release.md)).
 
@@ -33,8 +34,9 @@ there is a client to use it. Until then, logins without a password are EAP-TLS w
 
 State-machine versions are gated since 2026-11-09 ([ADR 0005](../adr/0005-log-determinism-versioning.md)): version 5 is
 the baseline of the first release; every later rule change gets a new version and `atLeast(n)`, activated by the
-cluster once all members run it. Version 12 is current (10: TACACS+ accounting and the export-lag guard; 11: a sweep over its limit closes the idle
-sessions with the smallest keys; 12: an Interim without progress counts as the session seen).
+cluster once all members run it. Version 13 is current (10: TACACS+ accounting and the export-lag guard; 11: a sweep over its limit closes the idle
+sessions with the smallest keys; 12: an Interim without progress counts as the session seen; 13: an
+operator closes a session its NAS no longer has).
 
 ## Sinks
 
