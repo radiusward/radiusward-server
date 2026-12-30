@@ -185,6 +185,42 @@ class EapolTestIT {
                 """));
     }
 
+    /** The authentication log's reasons (ADR 0058) with a real supplicant, which offers any certificate it is given. */
+    @Test
+    void refusalsHaveTheirReason() throws Exception {
+        for (String tls : List.of(TLS12, TLS13)) {
+            String network = """
+                    eap=TLS
+                    identity="laptop-1"
+                    ca_cert="/work/%s.pem"
+                    client_cert="/work/%s.pem"
+                    private_key="/work/%s.key"
+                    phase1="%s"
+                    """;
+            assertRefused(
+                    "client certificate of an unknown CA",
+                    "reason-foreign-" + tls.length(),
+                    network.formatted("ca", "foreign", "foreign", tls));
+            assertRefused(
+                    "server certificate refused by the device",
+                    "reason-server-" + tls.length(),
+                    network.formatted("foreign", "laptop", "laptop", tls));
+            assertRefused(
+                    "wrong password",
+                    "reason-ttls-" + tls.length(), // after a PEAP failure this supplicant does not wait for the reject
+                    ttls(tls, "auth=PAP", "wrong"));
+        }
+    }
+
+    private static void assertRefused(String reason, String name, String network) throws Exception {
+        long before = radiusServer.authStats().rejectsByCause().getOrDefault(reason, 0L);
+        Container.ExecResult result = run(name, network);
+        assertThat(radiusServer.authStats().rejectsByCause().getOrDefault(reason, 0L))
+                .as("%s: %s", name, radiusServer.authStats().rejectsByCause())
+                .isEqualTo(before + 1);
+        assertRejected(result);
+    }
+
     /** {@code eapol_test -r 1}: a second authentication offers the first one's TLS session (ADR 0035). */
     @Test
     void resumption() throws Exception {

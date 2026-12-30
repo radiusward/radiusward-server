@@ -42,22 +42,16 @@ class SecureChannelIT {
 
     @Test
     void theMachineAccountEstablishesASecureChannel() throws Exception {
-        try (NetlogonClient client = new NetlogonClient(SambaAd.mapped(netlogonPort()), TIMEOUT)) {
-            client.authenticate(
-                    "DC", SambaAd.MACHINE_ACCOUNT, SambaAd.MACHINE, NetlogonCrypto.ntHash(SambaAd.MACHINE_PASSWORD));
-            assertThat(client.sessionKey()).hasSize(16);
-            assertThat(client.negotiated() & NetlogonClient.NEG_AES).isNotZero();
-        }
+        SecureChannels.Channel channel = authenticate(SambaAd.MACHINE_PASSWORD);
+        assertThat(channel.sessionKey).hasSize(16);
+        assertThat(channel.negotiated & NetlogonClient.NEG_AES).isNotZero();
     }
 
     @Test
     void aWrongMachinePasswordIsRefused() throws Exception {
-        try (NetlogonClient client = new NetlogonClient(SambaAd.mapped(netlogonPort()), TIMEOUT)) {
-            assertThatThrownBy(() -> client.authenticate(
-                            "DC", SambaAd.MACHINE_ACCOUNT, SambaAd.MACHINE, NetlogonCrypto.ntHash("wrong")))
-                    .isInstanceOf(NetlogonException.class)
-                    .hasMessageContaining("C0000022"); // STATUS_ACCESS_DENIED
-        }
+        assertThatThrownBy(() -> authenticate("wrong"))
+                .isInstanceOf(NetlogonException.class)
+                .hasMessageContaining("C0000022"); // STATUS_ACCESS_DENIED
     }
 
     /** An MS-CHAPv2 exchange as a client computes it: the challenge hash and the NT response (RFC 2759). */
@@ -82,11 +76,43 @@ class SecureChannelIT {
         }
     }
 
+    private static SecureChannels.Channel authenticate(String machinePassword) throws Exception {
+        return NetlogonClient.authenticate(
+                SambaAd.mapped(netlogonPort()),
+                TIMEOUT,
+                "DC",
+                SambaAd.MACHINE_ACCOUNT,
+                SambaAd.MACHINE,
+                NetlogonCrypto.ntHash(machinePassword));
+    }
+
+    private static NetlogonClient connection(SecureChannels.Channel channel) throws Exception {
+        return new NetlogonClient(SambaAd.mapped(netlogonPort()), TIMEOUT, channel, "CORP", SambaAd.MACHINE);
+    }
+
     static NetlogonClient channel() throws Exception {
-        NetlogonClient client = new NetlogonClient(SambaAd.mapped(netlogonPort()), TIMEOUT);
-        client.authenticate(
-                "DC", SambaAd.MACHINE_ACCOUNT, SambaAd.MACHINE, NetlogonCrypto.ntHash(SambaAd.MACHINE_PASSWORD));
-        return client;
+        return connection(authenticate(SambaAd.MACHINE_PASSWORD));
+    }
+
+    private static boolean rightKey(NetlogonClient client) throws Exception {
+        byte[][] r = msChap2("alice", "Alice-Passw0rd!");
+        NetlogonClient.Logon logon = client.samLogon("DC", "CORP", "alice", r[0], r[1]);
+        assertThat(logon.status()).isZero();
+        return java.util.Arrays.equals(logon.userSessionKey(), Md4.digest(NetlogonCrypto.ntHash("Alice-Passw0rd!")));
+    }
+
+    /** What {@link SecureChannels} is there for: connections share a channel, a second channel spoils the first. */
+    @Test
+    void theDomainControllerKeepsTheNewestChannelsKeyOnly() throws Exception {
+        SecureChannels.Channel first = authenticate(SambaAd.MACHINE_PASSWORD);
+        try (NetlogonClient a = connection(first);
+                NetlogonClient b = connection(first)) {
+            assertThat(rightKey(a)).isTrue();
+            assertThat(rightKey(b)).isTrue();
+            assertThat(rightKey(a)).as("two connections over one channel").isTrue();
+            authenticate(SambaAd.MACHINE_PASSWORD);
+            assertThat(rightKey(a)).as("after another client authenticated").isFalse();
+        }
     }
 
     @Test

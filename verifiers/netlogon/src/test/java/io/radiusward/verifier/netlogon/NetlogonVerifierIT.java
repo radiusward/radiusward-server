@@ -62,6 +62,11 @@ class NetlogonVerifierIT {
         return new NetlogonVerifierProvider().create(new StoreContext("ad", settings, 2));
     }
 
+    /** With channels of its own, as a RADIUS server in another process. */
+    static NetlogonVerifier otherServer(Map<String, String> settings) {
+        return new NetlogonVerifier(new StoreContext("ad", settings, 2), new SecureChannels());
+    }
+
     static byte[] utf8(String s) {
         return s.getBytes(StandardCharsets.UTF_8);
     }
@@ -127,7 +132,7 @@ class NetlogonVerifierIT {
                         boolean good = (i + thread) % 2 == 0;
                         byte[][] r = SecureChannelIT.msChap2Unchecked("alice", good ? ALICE : "nope");
                         try {
-                            if (v.verifyMsChap("alice", r[0], r[1], true).accepted() != good) {
+                            if (!decidedRight(v.verifyMsChap("alice", r[0], r[1], true), good)) {
                                 wrongDecisions++;
                             }
                         } catch (StoreUnavailableException e) {
@@ -138,6 +143,92 @@ class NetlogonVerifierIT {
                 }));
             }
             assertThat(runs.stream().mapToInt(CompletableFuture::join).sum()).isZero();
+        }
+    }
+
+    /** Accepted with the key the client checks (its authenticator response is made with it), or refused. */
+    private static boolean decidedRight(CredentialVerifier.Result r, boolean good) {
+        return r.accepted() == good && (!good || java.util.Arrays.equals(r.ntHashHash(), hashHash(ALICE)));
+    }
+
+    /** Two RADIUS servers with the same computer account take the channel from each other; no login may notice. */
+    @Test
+    void twoServersWithOneMachineAccountBothGetTheRightKey() throws Exception {
+        try (NetlogonVerifier a = otherServer(settings());
+                NetlogonVerifier b = otherServer(settings())) {
+            for (int i = 0; i < 6; i++) {
+                for (NetlogonVerifier v : List.of(b, a)) {
+                    byte[][] r = SecureChannelIT.msChap2("alice", ALICE);
+                    if (i == 0) {
+                        // the check is due every ten seconds; until the first one finds out, a key may be wrong
+                        v.verifyPassword("alice", utf8(ALICE));
+                        continue;
+                    }
+                    if (i == 1) {
+                        v.verifyPassword("alice", utf8(ALICE)); // tells for free: the password's hash is known
+                    }
+                    assertThat(decidedRight(v.verifyMsChap("alice", r[0], r[1], true), true))
+                            .as("login %d of server %s", i, v == a ? "a" : "b")
+                            .isTrue();
+                }
+            }
+            assertThat(a.counters().get("channels_taken")).isPositive();
+            assertThat(b.counters().get("channels_taken")).isPositive();
+        }
+    }
+
+    /** Under load they may run out of tries, which is no answer and a retransmission; never a wrong key. */
+    @Test
+    void twoBusyServersWithOneMachineAccountNeverAnswerWithAWrongKey() throws Exception {
+        try (NetlogonVerifier a = otherServer(settings());
+                NetlogonVerifier b = otherServer(settings())) {
+            // within ten seconds each finds out that it is not alone; a PAP login tells at once
+            for (int i = 0;
+                    a.counters().get("channels_taken") == 0 || b.counters().get("channels_taken") == 0;
+                    i++) {
+                assertThat(i).as("both noticed").isLessThan(10);
+                a.verifyPassword("alice", utf8(ALICE));
+                b.verifyPassword("alice", utf8(ALICE));
+            }
+            java.util.concurrent.atomic.AtomicInteger right = new java.util.concurrent.atomic.AtomicInteger();
+            java.util.concurrent.atomic.AtomicInteger wrong = new java.util.concurrent.atomic.AtomicInteger();
+            java.util.concurrent.atomic.AtomicInteger unanswered = new java.util.concurrent.atomic.AtomicInteger();
+            List<CompletableFuture<Void>> runs = new ArrayList<>();
+            for (int t = 0; t < 4; t++) {
+                NetlogonVerifier v = t % 2 == 0 ? a : b;
+                runs.add(CompletableFuture.runAsync(() -> {
+                    for (int i = 0; i < 25; i++) {
+                        byte[][] r = SecureChannelIT.msChap2Unchecked("alice", ALICE);
+                        try {
+                            (decidedRight(v.verifyMsChap("alice", r[0], r[1], true), true) ? right : wrong)
+                                    .incrementAndGet();
+                        } catch (StoreUnavailableException e) {
+                            unanswered.incrementAndGet();
+                        }
+                    }
+                }));
+            }
+            runs.forEach(CompletableFuture::join);
+            assertThat(wrong).hasValue(0);
+            assertThat(right.get()).as("answered").isGreaterThan(50);
+        }
+    }
+
+    /** Verifiers of one process (several virtual servers, a reloaded configuration) share the channel. */
+    @Test
+    void verifiersOfOneProcessShareTheChannel() throws Exception {
+        try (CredentialVerifier a = verifier(settings());
+                CredentialVerifier b = verifier(settings())) {
+            for (int i = 0; i < 4; i++) {
+                for (CredentialVerifier v : List.of(a, b)) {
+                    byte[][] r = SecureChannelIT.msChap2("alice", ALICE);
+                    assertThat(decidedRight(v.verifyMsChap("alice", r[0], r[1], true), true))
+                            .isTrue();
+                }
+            }
+            assertThat(a.counters().get("channels_opened") + b.counters().get("channels_opened"))
+                    .isLessThanOrEqualTo(1L);
+            assertThat(a.counters()).containsEntry("channels_taken", 0L);
         }
     }
 
@@ -196,7 +287,7 @@ class NetlogonVerifierIT {
                             .accepted())
                     .as("a fresh channel after the outage")
                     .isTrue();
-            assertThat(v.counters().get("channels_opened")).isGreaterThanOrEqualTo(2L);
+            assertThat(v.counters().get("connections_opened")).isGreaterThanOrEqualTo(2L);
         }
     }
 

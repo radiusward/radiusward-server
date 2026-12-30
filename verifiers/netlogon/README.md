@@ -17,7 +17,8 @@ with the keys below. To write a credential verifier of your own, use [`radiuswar
 
 | Type | Role |
 |---|---|
-| `NetlogonVerifierProvider`, `NetlogonVerifier` | the verifier (`type = netlogon`): a bounded pool of secure channels and a network logon per request; account problems are rejections, everything else is retried once on a fresh channel, then unavailable |
+| `NetlogonVerifierProvider`, `NetlogonVerifier` | the verifier (`type = netlogon`): a bounded pool of connections and a network logon per request; account problems are rejections, everything else is retried on a fresh connection and a fresh channel, then unavailable |
+| `SecureChannels` | the one secure channel per domain controller and computer account that all connections of the process share |
 | `NetlogonSettings` | the settings (`auth.verifier.<name>.*`) |
 | `DomainControllers` | the configured `server` list, or the DNS SRV records of `dns.domain`, looked up again every `dns.refresh` |
 | `NetlogonClient`, `NetlogonCrypto` | the secure channel as a workstation trust account: `NetrServerReqChallenge`, `NetrServerAuthenticate3`, the AES session key and credentials |
@@ -30,25 +31,36 @@ with the keys below. To write a credential verifier of your own, use [`radiuswar
 | 1. DCE/RPC over TCP, endpoint mapper (`ept_map`) | done, tested against Samba AD |
 | 2. Secure channel: `NetrServerReqChallenge`, `NetrServerAuthenticate3`, AES session key and credentials | done, tested against Samba AD |
 | 3. Netlogon-signed and sealed RPC, `NetrLogonSamLogonEx` | done, tested against Samba AD |
-| 4. The verifier: MS-CHAPv1/v2 and PAP, user session key for MPPE, channel pool, failover | done, tested against Samba AD, also through a real RADIUS server |
+| 4. The verifier: MS-CHAPv1/v2 and PAP, user session key for MPPE, connection pool, failover | done, tested against Samba AD, also through a real RADIUS server |
 | 5. DNS discovery of domain controllers, metrics, failover and outage tests | done |
 | Check against a Windows domain controller | open — tested against Samba AD only |
 
 **How it decides.** User names: `DOMAIN\user`, `user@realm` or `user`. MS-CHAPv1/v2 responses are forwarded; PAP
 becomes a network logon (an NT response to a random challenge). Wrong passwords and disabled, locked or expired
 accounts are rejections; a domain controller that cannot be reached, or a channel it no longer accepts, is retried
-once on a fresh channel (the next server), then the request is not answered. The domain controller must allow
+on a fresh connection and a fresh channel (the next server), then the request is not answered. The domain controller must allow
 MS-CHAPv2 logons (Samba: `ntlm auth = mschapv2-and-ntlmv2-only`; Windows allows them with `MSV1_0_ALLOW_MSVCHAPV2`).
 
 **Tunnels.** PEAP (inner MS-CHAPv2 or GTC) and TTLS (inner MS-CHAPv2 or PAP) use this verifier for their inner
 credential; tested against Samba AD end to end (`TunnelNetlogonIT`). TACACS+ logins of the users who reach it, which the
 RADIUS server decides as Access-Requests, are checked by it too ([TACACS+](../../docs/tacacs.md)).
 
+**One computer account per RADIUS server.** A domain controller keeps one session key per computer name, the newest.
+Within one RADIUS server all connections share it. Two servers with the same `machine.account` take it from each other:
+the domain controller still says "right password" to the older one, but the key it returns, which MS-CHAPv2 clients
+check, is made for the newer one, and the device refuses the login. The verifier notices this by a logon of the computer
+account itself (every 10 s while users log in; after every MS-CHAP logon for 10 minutes once it happened), authenticates
+again and repeats the logon, logs a warning once and counts `channels_taken`. So logins go on, but slower, a few may
+need a retransmission, and until the first check finds out some MS-CHAPv2 logins can still fail. Give each RADIUS server
+its own account. If the domain does not let the computer account log on, the verifier says so in the log and cannot
+notice.
+
 **Outages.** Tested with a domain controller that does not answer (failover to the next one) and one frozen mid-way
 (no answers meanwhile, a fresh channel afterwards, no RADIUS server restart).
 
 **Metrics.** `radiusward_server_verifier_events_total{verifier,event}`: `accepted`, `rejected`, `unavailable`,
-`channels_opened`, `server_failures`.
+`channels_opened`, `channels_taken` (another client uses the computer account), `connections_opened`,
+`server_failures`.
 
 Details that matter (each found against a real domain controller):
 
@@ -64,8 +76,8 @@ Details that matter (each found against a real domain controller):
 
 ## Configuration
 
-The RADIUS server authenticates as a workstation trust account that an administrator creates once (a computer
-object with a known password):
+Each RADIUS server authenticates as a workstation trust account of its own that an administrator creates once (a
+computer object with a known password; `RADIUSWARD-2$` and so on for the others):
 
 ```powershell
 New-ADComputer -Name RADIUSWARD -SamAccountName 'RADIUSWARD$' -Enabled $true
@@ -99,15 +111,14 @@ Keys under `auth.verifier.<name>.`:
 | `netlogon.port` | asked | a fixed Netlogon port |
 | `strip.realm` | `true` | `user@realm` is `user` in `domain` |
 | `timeout` | `2s` | connect, call and channel wait |
-| `connections` | `server.auth.workers` | secure channels kept open |
+| `connections` | `server.auth.workers` | connections kept open, all over one secure channel: logons that can run at the same time |
 
 A user reaches the verifier through a store's `auth.store.<name>.verifier`, or through `Auth-Type := <name>` in its
 check items ([configuration.md](../../docs/configuration.md#identity-stores)).
 
 **Machine password.** Domain controllers do not expire computer-account passwords; rotating them is the client's
-choice. All RADIUS servers share the machine account, so one RADIUS server rotating it would lock the others out —
-radiusward therefore does not rotate it. Rotate it by hand when your policy asks for it (`Set-ADAccountPassword`,
-then update the secret on every RADIUS server), or give each RADIUS server its own machine account.
+choice, and radiusward does not rotate them. Rotate one by hand when your policy asks for it
+(`Set-ADAccountPassword`, then update the secret on the RADIUS server that uses the account).
 
 ## Requirements
 

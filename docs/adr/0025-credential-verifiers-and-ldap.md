@@ -35,7 +35,25 @@ winbind on a domain-joined host, which would add a native dependency and a domai
   way there. Entra Domain Services and AD on Azure VMs behave like on-premises AD.
 - Domain controllers come from the `server` list or from DNS SRV records; an unreachable one is skipped, an outage
   means no answers until a fresh channel works again.
-- The machine password is not rotated by radiusward: domain controllers do not expire it, and RADIUS servers share the
-  account. Operators rotate it by hand or give each RADIUS server its own account.
+- The machine password is not rotated by radiusward: domain controllers do not expire it. Operators rotate it by hand.
+  Each RADIUS server has an account of its own (amended below).
 - The Netlogon client is tested against Samba; a check against a Windows domain controller is still due before it
   is called production-ready.
+
+## Amended 2026-12-30: one secure channel per computer account
+
+Each connection of the pool used to authenticate for itself, and RADIUS servers were told to share an account. But a
+domain controller keeps one session key per computer name, the newest. It goes on accepting logons over an older
+channel, yet encrypts the user session key it returns with the newest one's key. The older side then decrypts it to a
+wrong key: the password was right, and an MS-CHAPv2 client still refuses the login, because the server's answer is
+computed from that key. PAP does not use the key and never showed it. Samba AD behaves so; Windows is not tested.
+
+- **One channel per process.** Connections, and verifiers with the same account (virtual servers, a reload), share one
+  channel per domain controller and computer account, and authenticate again only when it is no longer accepted.
+- **One account per RADIUS server** is what the documentation asks for now.
+- **A shared account is noticed.** The key of a logon of the computer account itself is known, so it shows whose channel
+  the domain controller uses. It is made every 10 seconds while users log in, and after every MS-CHAP logon for 10
+  minutes once the channel was taken; the logon is then repeated on a new channel. A PAP logon tells without it.
+- Rejected: a computer name per connection with one account. It works with Samba, but the name would not be the
+  account's, and whether Windows accepts that is unknown. Checking after every logon always would double the domain
+  controllers' work for the setups that are right.
