@@ -50,21 +50,21 @@ final class EapTls extends TlsTunnel {
     Step onAck(Credentials credentials) {
         X509Certificate certificate = peerCertificate();
         if (certificate == null) {
-            failure = TlsFailure.MISSING;
+            failedBecause = TlsFailure.MISSING;
             return Step.FAILED;
         }
         switch (config.identity()) {
             case MATCH -> {
                 if (!CertificateIdentity.matches(certificate, identity)) {
                     LOG.debug("EAP-TLS identity {} is not a name of the certificate {}", identity, peer());
-                    failure = TlsFailure.OTHER_NAME;
+                    failedBecause = TlsFailure.OTHER_NAME;
                     return Step.FAILED;
                 }
             }
             case CERTIFICATE -> {
                 authorized = CertificateIdentity.name(certificate);
                 if (authorized == null) {
-                    failure = TlsFailure.OTHER_NAME;
+                    failedBecause = TlsFailure.OTHER_NAME;
                     return Step.FAILED;
                 }
             }

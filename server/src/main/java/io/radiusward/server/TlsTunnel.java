@@ -168,11 +168,11 @@ abstract class TlsTunnel implements EapMethod {
     }
 
     /** Set with a failed step; the authentication log's reason. */
-    String failure;
+    String failedBecause;
 
     @Override
     public String failureReason() {
-        return failure;
+        return failedBecause;
     }
 
     /** The negotiated cipher suite (TEAP's key hierarchy follows its hash). */
@@ -322,7 +322,7 @@ abstract class TlsTunnel implements EapMethod {
             }
         } catch (SSLException e) {
             LOG.debug("EAP TLS failed: {}", e.getMessage());
-            failure = TlsFailure.of(e);
+            failedBecause = TlsFailure.of(e);
             if (trace != null) { // the JDK's words: the alert, or why the client's certificate was refused
                 trace.because("TLS handshake failed: " + e.getMessage()
                         + (e.getCause() != null
