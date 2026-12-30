@@ -405,7 +405,7 @@ final class ConfigWrites {
             throw new Refused(
                     409,
                     "virtual server " + name + " is defined in the configuration file: its API token is"
-                            + " set there (virtual-server." + name + ".api.token) and changes with a restart");
+                            + " set there (virtual-server." + name + ".api.token) and changes with a reload");
         }
         ConfigRow current;
         try {
