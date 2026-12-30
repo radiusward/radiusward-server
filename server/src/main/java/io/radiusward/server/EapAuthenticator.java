@@ -242,6 +242,9 @@ final class EapAuthenticator {
             }
             return AccessHandler.DROP;
         }
+        if (c.reason == null) {
+            c.reason = context.reason();
+        }
         if (++c.rounds > stores.eap().maxRounds()) {
             metrics.eapOutcome(c.method.type(), AuthMetrics.TOO_MANY_ROUNDS);
             EapTraceNotes.tooManyRounds(trace, c.method.type(), stores.eap().maxRounds());
@@ -250,7 +253,13 @@ final class EapAuthenticator {
         if (step.done()) {
             round.msk = step.msk();
             metrics.eapOutcome(c.method.type(), step.success() ? AuthMetrics.SUCCEEDED : AuthMetrics.FAILED);
-            EapTraceNotes.done(trace, c.method.type(), c.rounds, step.success());
+            if (!step.success() && c.reason == null) {
+                c.reason = c.method.failureReason();
+            }
+            EapTraceNotes.done(trace, c.method.type(), c.rounds, step.success(), c.reason);
+            if (!step.success() && c.reason != null) {
+                context.reason(c.reason);
+            }
             return step.success() ? AccessHandler.ACCEPT : AccessHandler.REJECT;
         }
         long now = clockMillis.getAsLong();
@@ -367,7 +376,7 @@ final class EapAuthenticator {
                         c.identity,
                         c.station,
                         false,
-                        abandoned(c),
+                        c.reason != null ? AccessWorker.withoutTrailingColon(c.reason) : abandoned(c),
                         AuthLog.RADIUS,
                         null,
                         c.method == null ? "EAP" : StoreAccessHandler.eapName(c.method.type()),

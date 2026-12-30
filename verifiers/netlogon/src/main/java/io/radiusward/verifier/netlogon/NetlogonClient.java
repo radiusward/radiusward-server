@@ -13,8 +13,9 @@ import java.util.Arrays;
 import java.util.UUID;
 
 /**
- * A Netlogon (MS-NRPC) client for one domain controller, as a workstation trust account: establishes the secure
- * channel (§3.1.4.1: NetrServerReqChallenge, NetrServerAuthenticate3 with AES) and keeps its session key.
+ * Netlogon (MS-NRPC) with one domain controller, as a workstation trust account: {@link #authenticate} establishes the
+ * secure channel (§3.1.4.1: NetrServerReqChallenge, NetrServerAuthenticate3 with AES); an instance is one connection
+ * sealed with that channel's key, of which there may be several.
  */
 final class NetlogonClient implements AutoCloseable {
 
@@ -36,60 +37,80 @@ final class NetlogonClient implements AutoCloseable {
     /** MSV1_0_ALLOW_SERVER_TRUST_ACCOUNT | MSV1_0_ALLOW_WORKSTATION_TRUST_ACCOUNT | MSV1_0_ALLOW_MSVCHAPV2. */
     static final long PARAMETER_CONTROL = 0x20L | 0x800L | 0x0001_0000L;
 
-    private final InetSocketAddress address;
-    private final java.time.Duration timeout;
-    private final RpcConnection rpc;
-    private RpcConnection secure;
-    private String computer;
-    private final SecureRandom random = new SecureRandom();
-    private byte[] sessionKey;
-    private long negotiated;
+    private static final SecureRandom RANDOM = new SecureRandom();
 
-    NetlogonClient(InetSocketAddress netlogon, Duration timeout) throws IOException {
-        this.address = netlogon;
-        this.timeout = timeout;
-        this.rpc = new RpcConnection(netlogon, timeout);
-        rpc.bind(NETLOGON, 1, 0, null);
+    private final SecureChannels.Channel channel;
+    private final String computer;
+    private final RpcConnection secure;
+
+    /** A connection sealed with {@code channel}'s key; {@code domain} and {@code computer} name the channel. */
+    NetlogonClient(
+            InetSocketAddress netlogon,
+            Duration timeout,
+            SecureChannels.Channel channel,
+            String domain,
+            String computer)
+            throws IOException {
+        this.channel = channel;
+        this.computer = computer;
+        this.secure = new RpcConnection(netlogon, timeout);
+        try {
+            secure.bind(NETLOGON, 1, 0, new NetlogonSecurity(channel.sessionKey, domain, computer));
+        } catch (IOException e) {
+            secure.close();
+            throw e;
+        }
     }
 
     /**
-     * Authenticates the machine account (e.g. {@code RADIUSWARD$}, computer {@code RADIUSWARD}) with its NT hash.
+     * Authenticates the machine account (e.g. {@code RADIUSWARD$}, computer {@code RADIUSWARD}) with its NT hash. The
+     * domain controller forgets the key it had for this computer name.
      *
      * @throws NetlogonException with the NTSTATUS when the domain controller refuses
      */
-    void authenticate(String server, String account, String computer, byte[] machineNtHash) throws IOException {
-        byte[] clientChallenge = new byte[8];
-        random.nextBytes(clientChallenge);
-        Ndr.Writer w =
-                new Ndr.Writer().uniqueString("\\\\" + server).string(computer).bytes(clientChallenge);
-        Ndr.Reader r = new Ndr.Reader(rpc.call(OP_REQ_CHALLENGE, w.toByteArray()));
-        byte[] serverChallenge = r.bytes(8);
-        NetlogonException.check(r.u32(), "NetrServerReqChallenge");
+    static SecureChannels.Channel authenticate(
+            InetSocketAddress netlogon,
+            Duration timeout,
+            String server,
+            String account,
+            String computer,
+            byte[] machineNtHash)
+            throws IOException {
+        try (RpcConnection rpc = new RpcConnection(netlogon, timeout)) {
+            rpc.bind(NETLOGON, 1, 0, null);
+            byte[] clientChallenge = new byte[8];
+            RANDOM.nextBytes(clientChallenge);
+            Ndr.Writer w = new Ndr.Writer()
+                    .uniqueString("\\\\" + server)
+                    .string(computer)
+                    .bytes(clientChallenge);
+            Ndr.Reader r = new Ndr.Reader(rpc.call(OP_REQ_CHALLENGE, w.toByteArray()));
+            byte[] serverChallenge = r.bytes(8);
+            NetlogonException.check(r.u32(), "NetrServerReqChallenge");
 
-        byte[] key = NetlogonCrypto.sessionKey(machineNtHash, clientChallenge, serverChallenge);
-        byte[] clientCredential = NetlogonCrypto.credential(clientChallenge, key);
-        w = new Ndr.Writer()
-                .uniqueString("\\\\" + server)
-                .string(account)
-                .u16(WORKSTATION_SECURE_CHANNEL)
-                .string(computer)
-                .bytes(clientCredential)
-                .u32(NEGOTIATE_FLAGS);
-        r = new Ndr.Reader(rpc.call(OP_AUTHENTICATE3, w.toByteArray()));
-        byte[] serverCredential = r.bytes(8);
-        long flags = r.u32();
-        r.u32(); // account RID
-        NetlogonException.check(r.u32(), "NetrServerAuthenticate3");
-        if (!MessageDigest.isEqual(serverCredential, NetlogonCrypto.credential(serverChallenge, key))) {
-            throw new IOException("the domain controller's credential does not match: not the expected server");
+            byte[] key = NetlogonCrypto.sessionKey(machineNtHash, clientChallenge, serverChallenge);
+            byte[] clientCredential = NetlogonCrypto.credential(clientChallenge, key);
+            w = new Ndr.Writer()
+                    .uniqueString("\\\\" + server)
+                    .string(account)
+                    .u16(WORKSTATION_SECURE_CHANNEL)
+                    .string(computer)
+                    .bytes(clientCredential)
+                    .u32(NEGOTIATE_FLAGS);
+            r = new Ndr.Reader(rpc.call(OP_AUTHENTICATE3, w.toByteArray()));
+            byte[] serverCredential = r.bytes(8);
+            long flags = r.u32();
+            r.u32(); // account RID
+            NetlogonException.check(r.u32(), "NetrServerAuthenticate3");
+            if (!MessageDigest.isEqual(serverCredential, NetlogonCrypto.credential(serverChallenge, key))) {
+                throw new IOException("the domain controller's credential does not match: not the expected server");
+            }
+            if ((flags & NEG_AES) == 0 || (flags & NEG_SECURE_RPC) == 0) {
+                throw new IOException(
+                        String.format("the domain controller did not agree to AES and secure RPC (0x%08x)", flags));
+            }
+            return new SecureChannels.Channel(key, flags);
         }
-        if ((flags & NEG_AES) == 0 || (flags & NEG_SECURE_RPC) == 0) {
-            throw new IOException(
-                    String.format("the domain controller did not agree to AES and secure RPC (0x%08x)", flags));
-        }
-        this.sessionKey = key;
-        this.negotiated = flags;
-        this.computer = computer;
     }
 
     /** The result of a network logon. */
@@ -98,21 +119,12 @@ final class NetlogonClient implements AutoCloseable {
     /**
      * A network logon ({@code NetrLogonSamLogonEx}, §3.5.4.5.1) over a sealed connection: the domain controller checks
      * the 24-byte NT response to the 8-byte challenge (for MS-CHAPv2 the challenge hash) and returns the user session
-     * key (MD4 of the user's NT hash) when it is right.
+     * key (MD4 of the user's NT hash) when it is right. The key is wrong when somebody authenticated the same computer
+     * name since: the domain controller encrypts it with the newest channel's key.
      *
      * @param domain the user's NetBIOS domain
      */
     Logon samLogon(String server, String domain, String user, byte[] challenge, byte[] ntResponse) throws IOException {
-        if (secure == null) {
-            RpcConnection connection = new RpcConnection(address, timeout);
-            try {
-                connection.bind(NETLOGON, 1, 0, new NetlogonSecurity(sessionKey, domain, computer));
-            } catch (IOException e) {
-                connection.close();
-                throw e;
-            }
-            secure = connection;
-        }
         Ndr.Writer w = new Ndr.Writer()
                 .uniqueString("\\\\" + server)
                 .uniqueString(computer)
@@ -144,7 +156,7 @@ final class NetlogonClient implements AutoCloseable {
         // after six times, six strings and seven 32-bit fields (120 bytes); the domain controller encrypts it with the
         // secure channel's session key (AES-CFB8, zero IV), also inside the sealed call
         byte[] encrypted = Arrays.copyOfRange(stub, 8 + 120, 8 + 136);
-        return new Logon(0, NetlogonCrypto.aesCfb8(sessionKey, new byte[16], encrypted, false));
+        return new Logon(0, NetlogonCrypto.aesCfb8(channel.sessionKey, new byte[16], encrypted, false));
     }
 
     /** RPC_UNICODE_STRING inline part: length and maximum in bytes, a pointer to the characters (none if empty). */
@@ -165,19 +177,12 @@ final class NetlogonClient implements AutoCloseable {
         }
     }
 
-    byte[] sessionKey() {
-        return sessionKey.clone();
-    }
-
-    long negotiated() {
-        return negotiated;
+    SecureChannels.Channel channel() {
+        return channel;
     }
 
     @Override
     public void close() {
-        rpc.close();
-        if (secure != null) {
-            secure.close();
-        }
+        secure.close();
     }
 }

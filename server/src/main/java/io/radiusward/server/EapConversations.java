@@ -34,6 +34,9 @@ final class EapConversations {
         int identifier;
         int rounds;
         long expires;
+        /** The first cause a round recorded; the reject may come rounds later (PEAP ends the tunnel first). */
+        String reason;
+
         /** The id its traced rounds share (ADR 0052), given at its first traced round; {@code null}: none traced. */
         String traceId;
 

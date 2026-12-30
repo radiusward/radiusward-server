@@ -74,3 +74,24 @@ An entry also says where the device connected, as the request named it: the swit
 Called-Station-Id, which an access point usually sends as its MAC and the SSID, `A4-83-E7-00-11-22:staff`). For a
 rejected login that is often the first question. A TACACS+ login has no `reply_summary`: it gets no RADIUS reply, and
 what the device then allows comes from the TACACS+ rules ([ADR 0070](0070-tacacs-plus.md)).
+
+## Amended 2026-12-30: why an EAP login was refused
+
+Most refused EAP logins said `EAP method failed`, and only a trace knew more. The log and the `cause` of
+`radiusward_server_access_rejects_total` now have the reason, one of a few fixed texts:
+
+| Reason | When |
+|---|---|
+| `client certificate revoked`, `client certificate expired`, `client certificate not valid yet` | the certificate's own state |
+| `client certificate's revocation status unknown` | no current CRL of its issuer, or the OCSP responder did not answer |
+| `client certificate of an unknown CA` | it leads to no CA of `auth.eap.tls.ca` |
+| `client certificate not accepted` | any other fault of the certificate |
+| `no client certificate` | the device sent none; many send none when they have none of the CAs the server names |
+| `identity is not a name of the client certificate` | `auth.eap.tls.identity` |
+| `server certificate refused by the device` | the device's alert: it does not trust the server's CA or name |
+| `TLS handshake failed` | anything else in the handshake |
+
+A cause found inside a tunnel (`wrong password`, `user not in any store`, …) is kept until the conversation ends: PEAP
+tells the device first and rejects a round or two later, and that reject lost it. A device that goes silent after such a
+failure is logged with the cause, not as abandoned. `EAP method failed` stays for what is none of these. The trace keeps
+the details, such as the TLS library's words.

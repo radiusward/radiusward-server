@@ -245,6 +245,7 @@ final class Peap extends TlsTunnel {
             return sendApplication(prefixed(EapTls.TYPE, step.request()));
         }
         if (!step.success()) {
+            failedBecause = innerTls.failureReason();
             return result(false);
         }
         // the inner certificate authenticated the inner identity, or names the user itself (identity = certificate)

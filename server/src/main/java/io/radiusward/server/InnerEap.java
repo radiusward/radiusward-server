@@ -79,6 +79,11 @@ final class InnerEap {
         return msk;
     }
 
+    /** Why EAP-TLS inside failed; {@code null} for the other methods, whose checks say it themselves. */
+    String failureReason() {
+        return innerTls == null ? null : innerTls.failureReason();
+    }
+
     /** The inner identity, once the peer sent it; for EAP-TLS the identity its certificate authenticated. */
     String identity() {
         return innerTls != null && innerTls.innerIdentity() != null ? innerTls.innerIdentity() : identity;

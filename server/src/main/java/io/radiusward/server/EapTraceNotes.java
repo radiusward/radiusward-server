@@ -93,7 +93,7 @@ final class EapTraceNotes {
     }
 
     /** The method's end; a failure only when no step has said why already. */
-    static void done(Tracer.Trace trace, int method, int rounds, boolean success) {
+    static void done(Tracer.Trace trace, int method, int rounds, boolean success, String reason) {
         if (trace == null) {
             return;
         }
@@ -103,7 +103,8 @@ final class EapTraceNotes {
                     Tracer.Stage.EAP,
                     "EAP: " + name + " succeeded in " + rounds + (rounds == 1 ? " round" : " rounds"));
         } else if (!trace.reason) {
-            trace.because("EAP: " + name + " failed in round " + rounds);
+            trace.because("EAP: " + name + " failed in round " + rounds
+                    + (reason == null ? "" : ": " + AccessWorker.withoutTrailingColon(reason)));
         }
     }
 

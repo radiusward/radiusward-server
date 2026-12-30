@@ -104,7 +104,16 @@ class EapTlsTest {
                         .withPeap(peapInner, binding, peapCertificate)
                         .withTeapInner(teapInner),
                 AuthPlugins.NONE);
+        lastStores = auth;
         return new StoreAccessHandler(auth, HandlerFixture.DICTIONARY, System::currentTimeMillis);
+    }
+
+    private AuthStores lastStores;
+
+    /** What {@link #peap()} uses, for a handler with a clock of the test's own. */
+    private AuthStores peapStores() throws Exception {
+        peap();
+        return lastStores;
     }
 
     /** Each round's trace, when a test traces the conversation (ADR 0052): a new trace per round, as a server makes. */
@@ -285,10 +294,14 @@ class EapTlsTest {
                 TestPki.clientContext(other.client("mallory"), pki.ca), "radius.test", 0, "TLSv1.3", 1024, null, 0);
         assertThat(converse(h, "mallory", stranger)).isEqualTo(AccessHandler.REJECT);
         assertThat(EapPacket.from(reply()).code()).isEqualTo(EapPacket.CODE_FAILURE);
+        assertThat(context.reason())
+                .as("the server names its CAs, so a device keeps a certificate of another one to itself")
+                .isEqualTo("no client certificate");
 
         EapTlsPeer anonymous =
                 new EapTlsPeer(TestPki.clientContext(null, pki.ca), "radius.test", 0, "TLSv1.2", 1024, null, 0);
         assertThat(converse(h, "nobody", anonymous)).isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason()).isEqualTo("no client certificate");
     }
 
     @Test
@@ -329,6 +342,7 @@ class EapTlsTest {
                 .as("another device's identity with this certificate")
                 .isEqualTo(AccessHandler.REJECT);
         assertThat(tls(h, "anonymous", laptop)).isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason()).isEqualTo("identity is not a name of the client certificate");
     }
 
     @Test
@@ -441,7 +455,9 @@ class EapTlsTest {
                 now.plus(1, java.time.temporal.ChronoUnit.DAYS),
                 now.plus(30, java.time.temporal.ChronoUnit.DAYS));
         assertThat(tls(h, "old-laptop-1", expired)).as("expired").isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason()).isEqualTo("client certificate expired");
         assertThat(tls(h, "new-laptop-1", notYet)).as("not valid yet").isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason()).isEqualTo("client certificate not valid yet");
     }
 
     @Test
@@ -483,6 +499,7 @@ class EapTlsTest {
                 revocation(List.of(crl), TlsCredentials.Revocation.CRL, null, false), CertificateIdentity.Check.MATCH);
         assertThat(tls(h, "good-1", good)).isEqualTo(AccessHandler.ACCEPT);
         assertThat(tls(h, "stolen-1", revoked)).isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason()).isEqualTo("client certificate revoked");
 
         Path foreign = other.crl(dir.resolve("other.crl"));
         StoreAccessHandler noCrl = tlsWith(
@@ -491,6 +508,7 @@ class EapTlsTest {
         assertThat(tls(noCrl, "good-1", good))
                 .as("no CRL of its issuer: unknown status fails")
                 .isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason()).isEqualTo("client certificate's revocation status unknown");
         StoreAccessHandler soft = tlsWith(
                 revocation(List.of(foreign), TlsCredentials.Revocation.CRL, null, true),
                 CertificateIdentity.Check.MATCH);
@@ -514,6 +532,7 @@ class EapTlsTest {
             assertThat(tls(h, "good-2", good)).isEqualTo(AccessHandler.ACCEPT);
             assertThat(pki.ocspRequests.get()).as("the responder was asked").isGreaterThan(before);
             assertThat(tls(h, "stolen-2", revoked)).isEqualTo(AccessHandler.REJECT);
+            assertThat(context.reason()).isEqualTo("client certificate revoked");
         } finally {
             responder.stop(0);
         }
@@ -521,6 +540,7 @@ class EapTlsTest {
         StoreAccessHandler hard = tlsWith(
                 revocation(List.of(), TlsCredentials.Revocation.OCSP, down, false), CertificateIdentity.Check.MATCH);
         assertThat(tls(hard, "good-2", good)).as("responder unreachable").isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason()).isEqualTo("client certificate's revocation status unknown");
         StoreAccessHandler soft = tlsWith(
                 revocation(List.of(), TlsCredentials.Revocation.OCSP, down, true), CertificateIdentity.Check.MATCH);
         assertThat(tls(soft, "good-2", good))
@@ -1117,12 +1137,53 @@ class EapTlsTest {
         assertThat(wrong.failureSeen)
                 .as("an MS-CHAPv2 Failure inside the tunnel first")
                 .isTrue();
+        assertThat(context.reason()).as("recorded rounds before the reject").isEqualTo("wrong password");
         assertThat(EapPacket.from(reply()).code()).isEqualTo(EapPacket.CODE_FAILURE);
         assertThat(converse(peap(), "anonymous", peapClient("TLSv1.2", new PeapPeer("nobody", "x")), Peap.TYPE))
                 .isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason()).startsWith("user not in any store");
         assertThat(converse(peap(), "anonymous", peapClient("TLSv1.3", new PeapPeer("blocked", "pw")), Peap.TYPE))
                 .as("Auth-Type := Reject of the inner user")
                 .isEqualTo(AccessHandler.REJECT);
+    }
+
+    @Test
+    void aDeviceThatStopsAfterAWrongPasswordIsLoggedWithThat(@TempDir Path logs) throws Exception {
+        store.user(
+                "alice",
+                List.of(new AttributeItem("NT-Password", ":=", HexFormatHolder.hex(MsChap.ntHash("Alice-Pw")))),
+                List.of());
+        PeapPeer wrong = new PeapPeer("alice", "wrong");
+        EapTlsPeer client = peapClient("TLSv1.3", wrong);
+        long[] now = {1_000_000};
+        StoreAccessHandler h = new StoreAccessHandler(peapStores(), HandlerFixture.DICTIONARY, () -> now[0]);
+        try (AuthLog log =
+                AuthLog.from(io.radiusward.common.config.Config.of(Map.of("auth.log.dir", logs.toString())))) {
+            context.authLog(log);
+            int code = handle(h, HandlerFixture.identity(1, "anonymous"), null);
+            while (code == AccessHandler.CHALLENGE && !"wrong password".equals(context.reason())) {
+                EapPacket request = EapPacket.from(reply());
+                code = handle(
+                        h,
+                        new EapPacket(
+                                EapPacket.CODE_RESPONSE,
+                                request.identifier(),
+                                Peap.TYPE,
+                                client.answer(request.data())),
+                        state());
+            }
+            assertThat(code).as("the Failure on its way to the device").isEqualTo(AccessHandler.CHALLENGE);
+            now[0] += 60_000; // and the device never answers it
+            handle(h, HandlerFixture.identity(1, "another"), null);
+            io.radiusward.testing.Await.until(Duration.ofSeconds(5), "logged", () -> log.written() == 1);
+            try (var files = java.nio.file.Files.list(logs)) {
+                assertThat(java.nio.file.Files.readString(files.findFirst().orElseThrow()))
+                        .contains("\"reason\":\"wrong password\"")
+                        .doesNotContain("abandoned");
+            }
+        } finally {
+            context.authLog(null);
+        }
     }
 
     @Test
@@ -1601,6 +1662,7 @@ class EapTlsTest {
                         peapClient("TLSv1.2", new PeapPeer("x", null, EapTls.TYPE, stranger)),
                         Peap.TYPE))
                 .isEqualTo(AccessHandler.REJECT);
+        assertThat(context.reason()).as("of the inner EAP-TLS").isEqualTo("no client certificate");
     }
 
     // ---- traces of a conversation (ADR 0052, amended) -------------------------------------------------------------

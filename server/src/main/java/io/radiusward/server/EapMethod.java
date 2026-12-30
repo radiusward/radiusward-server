@@ -160,6 +160,14 @@ interface EapMethod {
      */
     default void trace(Tracer.Trace trace) {}
 
+    /**
+     * Why the method failed when no inner check has said so, for the authentication log: one of a few fixed texts, or
+     * {@code null}.
+     */
+    default String failureReason() {
+        return null;
+    }
+
     /** For a tunneled method, the inner identity once the peer authenticated with it; {@code null} otherwise. */
     default String innerIdentity() {
         return null;

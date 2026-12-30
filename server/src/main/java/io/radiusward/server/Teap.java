@@ -122,6 +122,11 @@ final class Teap extends TlsTunnel {
     }
 
     @Override
+    public String failureReason() {
+        return super.failureReason() != null || innerEap == null ? super.failureReason() : innerEap.failureReason();
+    }
+
+    @Override
     public String innerIdentity() {
         return authenticated;
     }
