@@ -40,6 +40,9 @@ public final class ServiceStats {
     /** Log position each member reported for itself; -1 = never reported (indexed by member id). */
     private final AtomicLongArray memberPositions = new AtomicLongArray(ExportState.MAX_MEMBERS);
 
+    /** What each member last reported to support, times two, plus one while it holds activation; 0 = never. */
+    private final AtomicLongArray memberVersions = new AtomicLongArray(ExportState.MAX_MEMBERS);
+
     private final AtomicReference<String> role = new AtomicReference<>("UNKNOWN");
     private final AtomicReference<String> fatal = new AtomicReference<>();
 
@@ -60,10 +63,22 @@ public final class ServiceStats {
         }
     }
 
-    void versions(int active, int lowestSupported, boolean held) {
-        values.setRelease(ACTIVE_VERSION, active);
-        values.setRelease(LOWEST_SUPPORTED_VERSION, lowestSupported);
-        values.setRelease(VERSION_HELD, held ? 1 : 0);
+    void versions(StateVersions versions) {
+        values.setRelease(ACTIVE_VERSION, versions.active());
+        values.setRelease(LOWEST_SUPPORTED_VERSION, versions.lowestSupported());
+        values.setRelease(VERSION_HELD, versions.held() ? 1 : 0);
+        for (int m = 0; m < ExportState.MAX_MEMBERS; m++) {
+            memberVersions.setRelease(m, reported(versions.supported(m), versions.hold(m)));
+        }
+    }
+
+    private static long reported(int supportedVersion, boolean hold) {
+        return supportedVersion * 2L + (hold ? 1 : 0);
+    }
+
+    /** Whether the replicated state has {@code member}'s report of this supported version and hold (ADR 0005). */
+    public boolean memberReported(int member, int supportedVersion, boolean hold) {
+        return memberVersions.getAcquire(member) == reported(supportedVersion, hold);
     }
 
     /** State-machine version the cluster applies (ADR 0005). */

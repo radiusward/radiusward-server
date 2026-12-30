@@ -286,6 +286,28 @@ class LocalClusterIT {
         return request.secret(SECRET).build();
     }
 
+    /**
+     * A new cluster applies the newest rules within seconds, not after the first {@code log.purge.interval} (one
+     * minute): sessions are found by user name and TACACS+ records are taken from then on. Without log purge too.
+     */
+    @org.junit.jupiter.params.ParameterizedTest(name = "log.purge.enabled={0}")
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void aNewClusterAppliesTheNewestStateVersionWithinSeconds(boolean purge) throws Exception {
+        int supported = io.radiusward.cluster.service.AccountingStateMachine.STATE_VERSION;
+        cluster = LocalCluster.builder(dir.toFile())
+                .members(3)
+                .radiusServers(1)
+                .purge(new io.radiusward.cluster.node.LogPurgeConfig(purge, false, 128 << 20, Duration.ofHours(1)))
+                .start();
+        cluster.awaitLeader();
+        Await.until(
+                Duration.ofSeconds(20),
+                "every member applies the newest state version",
+                () -> java.util.stream.IntStream.range(0, 3)
+                        .allMatch(m -> cluster.node(m).stats().activeVersion() == supported));
+        assertThat(cluster.awaitLeader().stats().lowestSupportedVersion()).isEqualTo(supported);
+    }
+
     @Test
     void membersReportTheirStateVersionAndActivationIsGated() throws Exception {
         int supported = io.radiusward.cluster.service.AccountingStateMachine.STATE_VERSION;

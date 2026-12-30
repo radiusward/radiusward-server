@@ -14,6 +14,7 @@ import io.qameta.allure.Link;
 import io.radiusward.cluster.node.ClusterNode;
 import io.radiusward.cluster.service.AccountingStateMachine;
 import io.radiusward.cluster.service.Outcomes;
+import io.radiusward.cluster.service.SessionStore;
 import io.radiusward.exporter.ClusterLogReader;
 import io.radiusward.exporter.StateMachineReplica;
 import io.radiusward.tools.radclient.LoadGenerator;
@@ -29,8 +30,9 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * P3.1 spike: the exporter reads a member's committed log from its local archive and replays it through a
- * second state machine; the replica must end with the cluster's digest — from a snapshot and from position 0,
- * across a leader failover, on every member.
+ * second state machine, across a leader failover, on every member. A replica that keeps all a member keeps must end with
+ * the cluster's digest; the exporter's own, which leaves users and session identities out (ADR 0036), has a digest of its
+ * own from state version 6 on and must end with the same sessions, from a snapshot and from position 0.
  */
 @Epic("Export")
 @Feature("Log replica")
@@ -45,6 +47,10 @@ class LogReplicaSpikeIT {
         try (LocalCluster cluster = LocalCluster.start(dir.toFile(), 3, 2)) {
             cluster.awaitLeader();
             cluster.awaitServersConnected();
+            Await.until(
+                    Duration.ofSeconds(30),
+                    "the newest state version, as a running cluster has it",
+                    () -> cluster.awaitLeader().stats().activeVersion() == AccountingStateMachine.STATE_VERSION);
             load(cluster, 4000, Duration.ofSeconds(8), 0);
             ClusterNode leader = cluster.awaitLeader();
             assertThat(leader.requestSnapshot()).isTrue();
@@ -81,11 +87,17 @@ class LogReplicaSpikeIT {
 
             for (int id = 0; id < 3; id++) {
                 ClusterNode node = cluster.node(id);
+                Replayed whole = replay(node, false, true, 7_101_000 + id * 10);
+                assertThat(whole.digest)
+                        .as("node %d replica digest", id)
+                        .isEqualTo(node.stats().digest());
+                assertThat(whole.machineApplied).isEqualTo(node.stats().applied());
+                assertThat(whole.sessions).as("sessions to compare").isPositive();
                 for (boolean fromSnapshot : new boolean[] {true, false}) {
-                    Replayed r = replay(node, fromSnapshot, 7_101_000 + id * 10 + (fromSnapshot ? 1 : 2));
+                    Replayed r = replay(node, fromSnapshot, false, 7_101_000 + id * 10 + (fromSnapshot ? 1 : 2));
                     System.out.printf(
                             "node %d %s: started at %d, read %d commands (%d applied) up to %d in %d ms "
-                                    + "(%.0f commands/s), digest %x / cluster %x%n",
+                                    + "(%.0f commands/s), %d sessions, fingerprint %x / %x%n",
                             id,
                             fromSnapshot ? "from snapshot" : "from 0",
                             r.startPosition,
@@ -94,11 +106,13 @@ class LogReplicaSpikeIT {
                             r.endPosition,
                             r.millis,
                             r.commands * 1000.0 / Math.max(1, r.millis),
-                            r.digest,
-                            node.stats().digest());
-                    assertThat(r.digest)
-                            .as("node %d replica digest", id)
-                            .isEqualTo(node.stats().digest());
+                            r.sessions,
+                            r.fingerprint,
+                            whole.fingerprint);
+                    assertThat(r.sessions).as("node %d sessions", id).isEqualTo(whole.sessions);
+                    assertThat(r.fingerprint)
+                            .as("node %d: every session as the member has it", id)
+                            .isEqualTo(whole.fingerprint);
                     assertThat(r.machineApplied).isEqualTo(node.stats().applied());
                 }
             }
@@ -128,6 +142,7 @@ class LogReplicaSpikeIT {
                     ClusterLogReader reader = new ClusterLogReader(aeron, archive, clusterDir, 7_102_001)) {
                 StateMachineReplica replica =
                         StateMachineReplica.empty(node.config().serviceSettings(), null);
+                replica.machine().memberState(true); // all a member keeps, to compare digests
                 reader.open(0);
                 long deadline = Long.MAX_VALUE;
                 while (true) {
@@ -172,9 +187,42 @@ class LogReplicaSpikeIT {
             long applied,
             long machineApplied,
             long digest,
+            int sessions,
+            long fingerprint,
             long millis) {}
 
-    private static Replayed replay(ClusterNode node, boolean fromSnapshot, int streamId) {
+    /** What the exporter writes of every session, whatever slot it is in; without users and identities. */
+    private static long fingerprint(SessionStore store) {
+        long sum = 0;
+        for (int slot = 0; slot < store.highWater(); slot++) {
+            if (store.state(slot) == SessionStore.FREE) {
+                continue;
+            }
+            long h = 1;
+            for (long field : new long[] {
+                store.keyHi(slot),
+                store.keyLo(slot),
+                store.nasId(slot),
+                store.state(slot),
+                store.statusType(slot),
+                store.flags(slot),
+                store.sessionTime(slot),
+                store.eventTimestamp(slot),
+                store.inputOctets(slot),
+                store.outputOctets(slot),
+                store.startKey(slot),
+                store.lastSeen(slot),
+                store.idleMinutes(slot),
+                store.tombstoneUntil(slot)
+            }) {
+                h = Long.rotateLeft((h ^ field) * 0x9E3779B97F4A7C15L, 29);
+            }
+            sum += h;
+        }
+        return sum;
+    }
+
+    private static Replayed replay(ClusterNode node, boolean fromSnapshot, boolean memberState, int streamId) {
         File clusterDir = new File(node.config().dataDir(), "cluster");
         AccountingStateMachine.Settings settings = node.config().serviceSettings();
         long[] counts = new long[2];
@@ -194,6 +242,9 @@ class LogReplicaSpikeIT {
                     ? StateMachineReplica.fromSnapshot(
                             aeron, archive, clusterDir, target, settings, streamId + 100, listener)
                     : StateMachineReplica.empty(settings, listener);
+            if (memberState) {
+                replica.machine().memberState(true);
+            }
             long startPosition = replica.position();
             reader.open(startPosition);
             long deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
@@ -214,6 +265,8 @@ class LogReplicaSpikeIT {
                     counts[1],
                     replica.machine().applied(),
                     replica.machine().digest(),
+                    replica.machine().store().size(),
+                    fingerprint(replica.machine().store()),
                     millis);
         }
     }

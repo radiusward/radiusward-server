@@ -43,7 +43,7 @@ slack if the latest is corrupt. This mirrors the Data Retention Regulator's `Ret
 may run the regulator instead, as long as its policy also retains data above the slowest export checkpoint.
 
 ## Implementation (Phase 3)
-- `LogPurger` on every member's scheduler (`log.purge.interval`, default 1 min; `log.purge.dry.run`), purging in
+- `LogPurger` on a scheduler of every member's own, with its reports (`log.purge.interval`, default 1 min; `log.purge.dry.run`), purging in
   whole archive segments (`archive.segment.length`, default 128 MiB — fixed per recording when it is created).
 - "Slowest follower" is replicated: every member reports its own log position (`MemberLogPosition`); all members
   derive the same floor, and a member that stops reporting holds it, so its log is never purged out from under

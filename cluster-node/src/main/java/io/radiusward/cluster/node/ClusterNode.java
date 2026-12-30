@@ -51,6 +51,10 @@ public final class ClusterNode implements AutoCloseable {
     private final ClusteredMediaDriver clusteredMediaDriver;
     private final ClusteredServiceContainer container;
     private final ScheduledExecutorService scheduler;
+    /** Reports and the log purge: a thread of their own, as a report waits up to 5 s for a cluster without a leader. */
+    private final ScheduledExecutorService logScheduler;
+
+    private long lastLogWork = System.nanoTime();
     /** The archive's local control channel; the exporter replays the log through it. */
     static final String LOCAL_CONTROL_CHANNEL = "aeron:ipc?term-length=64k";
 
@@ -67,12 +71,14 @@ public final class ClusterNode implements AutoCloseable {
             AccountingService service,
             ClusteredMediaDriver clusteredMediaDriver,
             ClusteredServiceContainer container,
-            ScheduledExecutorService scheduler) {
+            ScheduledExecutorService scheduler,
+            ScheduledExecutorService logScheduler) {
         this.config = config;
         this.service = service;
         this.clusteredMediaDriver = clusteredMediaDriver;
         this.container = container;
         this.scheduler = scheduler;
+        this.logScheduler = logScheduler;
         this.probes =
                 new ClusterNodeProbes(config, service.stats(), this::electionState, () -> lastPurge, () -> exporter);
     }
@@ -211,12 +217,13 @@ public final class ClusterNode implements AutoCloseable {
         int id = config.nodeId();
         Profile profile = config.profile();
 
-        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, "snapshot-scheduler-" + id);
-            t.setDaemon(true);
-            return t;
-        });
-        ClusterNode node = new ClusterNode(config, service, clusteredMediaDriver, container, scheduler);
+        ClusterNode node = new ClusterNode(
+                config,
+                service,
+                clusteredMediaDriver,
+                container,
+                scheduler("snapshot-scheduler-" + id),
+                scheduler("log-scheduler-" + id));
         if (config.export().enabled()) {
             node.exporter = Exporter.start(
                     config.export().sinks(),
@@ -234,14 +241,13 @@ public final class ClusterNode implements AutoCloseable {
         }
         long interval = config.snapshotInterval().toMillis();
         if (interval > 0) {
-            scheduler.scheduleAtFixedRate(node::snapshotIfLeader, interval, interval, TimeUnit.MILLISECONDS);
+            node.scheduler.scheduleAtFixedRate(node::snapshotIfLeader, interval, interval, TimeUnit.MILLISECONDS);
         }
         // every change of the election state, for a cluster that takes long to find a leader
-        scheduler.scheduleWithFixedDelay(node::watchElection, 20, 20, TimeUnit.MILLISECONDS);
-        if (config.purge().enabled()) {
-            long purgeMs = config.purge().interval().toMillis();
-            scheduler.scheduleWithFixedDelay(node::purgeTick, purgeMs, purgeMs, TimeUnit.MILLISECONDS);
-        }
+        node.scheduler.scheduleWithFixedDelay(node::watchElection, 20, 20, TimeUnit.MILLISECONDS);
+        long tickMs =
+                Math.min(REPORT_RETRY_MS, Math.max(1, config.purge().interval().toMillis()));
+        node.logScheduler.scheduleWithFixedDelay(node::logTick, tickMs, tickMs, TimeUnit.MILLISECONDS);
         LOG.info(
                 "cluster node {} started on {} (members {}, profile {}, fsync level {})",
                 id,
@@ -252,11 +258,41 @@ public final class ClusterNode implements AutoCloseable {
         return node;
     }
 
+    private static ScheduledExecutorService scheduler(String name) {
+        return Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, name);
+            t.setDaemon(true);
+            return t;
+        });
+    }
+
+    /** How often a member repeats its report until the replicated state has it. */
+    private static final long REPORT_RETRY_MS = 1000;
+
     /**
-     * Every {@code log.purge.interval}: report how far this member's log reaches, then purge what nobody needs
-     * any more (ADR 0014). Runs on the scheduler thread; failures are logged and retried next time.
+     * Every second: until the replicated state has the state version this member supports, report it, so a new cluster
+     * and one whose last member was upgraded apply it within seconds (ADR 0005). Every {@code log.purge.interval}:
+     * report the log position again and, with {@code log.purge.enabled}, purge.
+     */
+    private void logTick() {
+        if (System.nanoTime() - lastLogWork >= config.purge().interval().toNanos()) {
+            reportAndPurge(config.purge().enabled());
+            lastLogWork = System.nanoTime();
+        } else if (!service.stats()
+                .memberReported(config.nodeId(), config.serviceSettings().supportedVersion(), config.versionHold())) {
+            reportAndPurge(false);
+        }
+    }
+
+    /**
+     * Reports how far this member's log reaches and which state version it supports, then purges what nobody needs any
+     * more (ADR 0014). Failures are logged and retried next time.
      */
     void purgeTick() {
+        reportAndPurge(true);
+    }
+
+    private synchronized void reportAndPurge(boolean purge) {
         try {
             File clusterDir = new File(config.dataDir(), "cluster");
             if (purgeArchive == null) {
@@ -289,11 +325,15 @@ public final class ClusterNode implements AutoCloseable {
                         config.members().size(),
                         config.versionHold());
             }
-            lastPurge = new LogPurger(
-                            clusterDir, config.members().size(), config.purge().dryRun())
-                    .purge(purgeArchive, service.stats());
+            if (purge) {
+                lastPurge = new LogPurger(
+                                clusterDir,
+                                config.members().size(),
+                                config.purge().dryRun())
+                        .purge(purgeArchive, service.stats());
+            }
         } catch (RuntimeException e) {
-            LOG.warn("cluster node {}: log purge tick failed: {}", config.nodeId(), e.toString());
+            LOG.warn("cluster node {}: log report or purge failed: {}", config.nodeId(), e.toString());
             closePurgeClients();
         }
     }
@@ -452,10 +492,7 @@ public final class ClusterNode implements AutoCloseable {
         terminated = true;
     }
 
-    @Override
-    public void close() {
-        terminated = true;
-        scheduler.shutdown(); // let a running snapshot request or purge tick finish: Aeron dislikes interrupts
+    private static void awaitOrInterrupt(ScheduledExecutorService scheduler) {
         try {
             if (!scheduler.awaitTermination(10, TimeUnit.SECONDS)) {
                 scheduler.shutdownNow();
@@ -464,6 +501,16 @@ public final class ClusterNode implements AutoCloseable {
             scheduler.shutdownNow();
             Thread.currentThread().interrupt();
         }
+    }
+
+    @Override
+    public void close() {
+        terminated = true;
+        // let a running snapshot request, report or purge finish: Aeron dislikes interrupts
+        scheduler.shutdown();
+        logScheduler.shutdown();
+        awaitOrInterrupt(scheduler);
+        awaitOrInterrupt(logScheduler);
         closePurgeClients();
         if (exporter != null) {
             exporter.close();
