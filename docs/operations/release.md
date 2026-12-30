@@ -116,10 +116,11 @@ version than the cluster applies.
 
 1. Restart the members with the new release **one at a time**, waiting for `/ready` and equal `stateDigest` on all
    members before the next. They keep applying the active version.
-2. When the last member runs the new release, the cluster activates the new version by itself (within
-   `log.purge.interval`, default 1 min), at the same log position on every member — watch
+2. When the last member runs the new release, the cluster activates the new version by itself within
+   seconds, at the same log position on every member — watch
    `radiusward_state_version{kind="active"}`.
-3. To keep a rollback possible, set `cluster.version.hold=true` on the members first; activate later with
+3. To keep a rollback possible, set `cluster.version.hold=true` on the members first, as the last upgrade
+   leaves no time to change your mind; activate later with
    `radiusward admin activate-version --members … --version <n>`. Before activation every member can go back to the
    previous release; after it, a member on an older release stops with "the cluster applies state version n" and
    must be upgraded.

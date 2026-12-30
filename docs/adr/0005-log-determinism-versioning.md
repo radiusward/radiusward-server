@@ -32,6 +32,14 @@ entry differently would make replicas diverge or change history.
   (members upgraded one by one, automatic activation on the last, a rolled-back member stops); the newer release is
   simulated with `debug.state.version.supported`.
 
+## Amendment (2026-12-30): reported at once
+Members reported only every `log.purge.interval`, first a minute after their start, and not at all with
+`log.purge.enabled=false`. A new cluster therefore applied the baseline for its first minute (no TACACS+ accounting,
+sessions not found by user name), and without log purge for good. A member now reports from its start, every second until
+the replicated state has its version and hold, on a thread of its own; then every `log.purge.interval`, purging or not.
+What activates a version is unchanged. After an upgrade the new version is active seconds after the last member runs
+it, so whoever wants time to roll back sets `cluster.version.hold` before upgrading.
+
 ## Consequences
 - Rolling upgrades are possible without a stop-the-world migration.
 - Old behaviour must be kept until no log or snapshot older than the switch remains.

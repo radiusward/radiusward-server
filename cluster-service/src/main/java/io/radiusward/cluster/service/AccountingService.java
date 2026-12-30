@@ -443,7 +443,7 @@ public final class AccountingService implements ClusteredService {
                     v.active(),
                     v.lowestSupported());
         }
-        stats.versions(v.active(), v.lowestSupported(), v.held());
+        stats.versions(v);
     }
 
     /**
@@ -537,10 +537,7 @@ public final class AccountingService implements ClusteredService {
                 machine.digest(),
                 position);
         stats.purgeInputs(machine.export());
-        stats.versions(
-                machine.versions().active(),
-                machine.versions().lowestSupported(),
-                machine.versions().held());
+        stats.versions(machine.versions());
     }
 
     /** For tests in this package. */

@@ -31,11 +31,6 @@ class RollingUpgradeIT extends E2eTestBase {
     static final int OLD = AccountingStateMachine.STATE_VERSION;
     static final int NEW = OLD + 1;
 
-    @Override
-    void configure(ProcessCluster cluster) throws Exception {
-        cluster.clusterConfig("log.purge.interval=1s"); // members report their version every second
-    }
-
     private int activeVersion() {
         try (AdminClient admin = cluster.admin()) {
             return admin.state().activeVersion();
@@ -56,7 +51,7 @@ class RollingUpgradeIT extends E2eTestBase {
             cluster.awaitConverged();
             nas.ack(port, Nas.request(10 + node.charAt(5), 3, "up-1", 60L * (node.charAt(5) - '0' + 1)));
             if (!node.equals("node-2")) {
-                Thread.sleep(3_000); // several reports: still only some members know NEW
+                Thread.sleep(3_000); // its report is in by then: still only some members know NEW
                 assertThat(activeVersion()).as("after upgrading %s", node).isEqualTo(OLD);
             }
         }

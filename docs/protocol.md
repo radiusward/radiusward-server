@@ -59,7 +59,8 @@ compute keys the dedup state has never seen.
 
 ### State versions (v5, ADR 0005)
 
-- `MemberLogPosition` (every member, every `log.purge.interval`) appends `supportedVersion`, `clusterSize`, `hold`.
+- `MemberLogPosition` (every member, every `log.purge.interval`, and every second from its start until the
+  replicated state has its version) appends `supportedVersion`, `clusterSize`, `hold`.
 - `ActivateVersion` (`correlationId`, `version`) → `ActivateVersionResult` (`result` `ACTIVATED` \| `NOT_NEWER` \|
   `MEMBERS_NOT_READY`, `activeVersion`, `lowestSupportedVersion`).
 - `StateReport` appends `activeVersion`, `lowestSupportedVersion`; `SnapshotHeader` appends `activeVersion`,

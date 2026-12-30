@@ -98,4 +98,17 @@ class StateVersionsTest {
         assertThatThrownBy(() -> older.reportMemberVersion(2, B + 1, 3, false))
                 .isInstanceOf(StateVersions.UnsupportedStateVersionException.class);
     }
+
+    @Test
+    void statsTellWhetherAMembersReportIsInTheState() {
+        ServiceStats stats = new ServiceStats();
+        StateVersions versions = new StateVersions(7);
+        assertThat(stats.memberReported(1, 7, false)).as("nothing reported yet").isFalse();
+        versions.report(1, 7, 3, false);
+        stats.versions(versions);
+        assertThat(stats.memberReported(1, 7, false)).isTrue();
+        assertThat(stats.memberReported(0, 7, false)).as("another member").isFalse();
+        assertThat(stats.memberReported(1, 8, false)).as("upgraded since").isFalse();
+        assertThat(stats.memberReported(1, 7, true)).as("holds since").isFalse();
+    }
 }
