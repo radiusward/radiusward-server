@@ -132,7 +132,9 @@ class ClusterNodeIT {
         aeron = Aeron.connect(new Aeron.Context().aeronDirectoryName(config.aeronDir()));
         AtomicCounter toggle = ClusterControl.findControlToggle(aeron.countersReader(), 0);
         assertThat(toggle).isNotNull();
-        assertThat(ClusterControl.ToggleState.SHUTDOWN.toggle(toggle)).isTrue();
+        // refused while a scheduled snapshot holds the toggle: the cluster takes one request at a time
+        Await.until(
+                Duration.ofSeconds(30), "shutdown requested", () -> ClusterControl.ToggleState.SHUTDOWN.toggle(toggle));
         assertThat(terminated.await(30, TimeUnit.SECONDS))
                 .as("termination hook")
                 .isTrue();
