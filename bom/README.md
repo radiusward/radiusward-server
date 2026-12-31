@@ -15,7 +15,7 @@ note in the release).
         <dependency>
             <groupId>io.radiusward</groupId>
             <artifactId>radiusward-bom</artifactId>
-            <version>0.6.0</version>
+            <version>0.6.1</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -31,7 +31,7 @@ note in the release).
 </dependencies>
 ```
 
-Gradle: `testImplementation(platform("io.radiusward:radiusward-bom:0.6.0"))`, then the artifacts without a
+Gradle: `testImplementation(platform("io.radiusward:radiusward-bom:0.6.1"))`, then the artifacts without a
 version.
 
 ## What's inside

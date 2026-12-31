@@ -13,7 +13,7 @@ not applied it in AWS. Review instance sizes, subnets and security groups before
 
 ```hcl
 module "radiusward" {
-  source             = "github.com/radiusward/radiusward-server//deploy/aws/terraform?ref=v0.6.0"
+  source             = "github.com/radiusward/radiusward-server//deploy/aws/terraform?ref=v0.6.1"
   vpc_id             = "vpc-0123456789abcdef0"
   vpc_cidr           = "10.0.0.0/16"
   member_subnet_ids  = ["subnet-a", "subnet-b", "subnet-c"]   # private, three zones: member i in subnet i
@@ -43,7 +43,7 @@ Requires Terraform or OpenTofu 1.6 or newer and the `hashicorp/aws` provider 6.x
 | `nas_cidrs` | — | where NAS devices send from |
 | `server_properties` | one NAS entry | the RADIUS servers' properties file (NAS entries, identity stores; [configuration.md](../../../docs/configuration.md)) |
 | `server_users` | a comment | a users file, written to `/tmp/users` in each RADIUS server task (a secret; a store with `type=file` and that `path` uses it) |
-| `image` | `ghcr.io/radiusward/radiusward-server:0.6.0` | the image (the latest release) |
+| `image` | `ghcr.io/radiusward/radiusward-server:0.6.1` | the image (the latest release) |
 | `profile` | `small` | `small` or `standard`: `RADIUSWARD_PROFILE` and the task sizes ([aws-ecs.md](../../../docs/operations/aws-ecs.md#sizes-per-profile-on-graviton)) |
 | `member_instance_type` | by profile | Graviton instance for the members: `small` c7g.large, `standard` m7g.large |
 | `member_volume_gib` | `100` | each member's EBS volume |

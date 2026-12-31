@@ -18,7 +18,7 @@
 Kafka sink), `0.3.0` (2026-12-08, the bounded sweep and less allocation in the RADIUS servers, EAP and the exporter), `0.4.0`
 (2026-12-10, one implementation where there were several, strict settings and their fixes), `0.5.0` (2026-12-11,
 TACACS+ for device administration), `0.6.0` (2026-12-30, virtual servers, the configuration database and the APIs
-to operate them):
+to operate them), `0.6.1` (2026-12-30, Active Directory logins with MS-CHAPv2 and the reasons of refused EAP logins):
 the container image, the Helm chart, `radiusward.jar` and the libraries for developers
 ([releases](https://github.com/radiusward/radiusward-server/releases), [release.md](../operations/release.md)).
 
