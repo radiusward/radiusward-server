@@ -256,7 +256,7 @@ nas.harbour-aps.virtual-server = harbour-guests
 
   Each reload logs, and `POST /reload` answers, what it changed: virtual servers added, removed and those whose ports
   moved, NAS entries added, removed and changed (addresses, secret, vendor or virtual server; never the secret
-  itself), or `nothing changed`.
+  itself), identity stores added, removed or asked in another order (`auth.stores`), or `nothing changed`.
 
   NAS entries reached over RadSec, DTLS and plain TCP come, go and change with a reload too: a new one is found by
   its next connection; one removed, moved to another virtual server or matched differently (its addresses or its

@@ -13,16 +13,30 @@ import java.util.TreeMap;
 
 /**
  * What a reload changed, for its log line and the reload's answer: the virtual servers added, removed and those whose
- * ports moved, and the NAS entries added, removed and changed (address, secret, vendor or virtual server). Nothing
- * changed reads {@code "nothing changed"}.
+ * ports moved, the NAS entries added, removed and changed (address, secret, vendor or virtual server), and the identity
+ * stores added, removed or asked in another order. Nothing changed reads {@code "nothing changed"}.
  */
 final class ReloadSummary {
 
     private ReloadSummary() {}
 
-    /** The changes from {@code before} to {@code after}, each list in name order. */
+    /** The changes from {@code before} to {@code after}, each list in name order; stores not compared. */
     static String of(
             VirtualServers before, VirtualServers after, NasRegistry registryBefore, NasRegistry registryAfter) {
+        return of(before, after, registryBefore, registryAfter, List.of(), List.of());
+    }
+
+    /**
+     * The changes from {@code before} to {@code after}, with the identity stores ({@code auth.stores}, in the order they
+     * are asked) before and after.
+     */
+    static String of(
+            VirtualServers before,
+            VirtualServers after,
+            NasRegistry registryBefore,
+            NasRegistry registryAfter,
+            List<String> storesBefore,
+            List<String> storesAfter) {
         List<String> parts = new ArrayList<>();
         Map<String, VirtualServers.VirtualServer> was = byName(before);
         Map<String, VirtualServers.VirtualServer> is = byName(after);
@@ -63,6 +77,16 @@ final class ReloadSummary {
                 "NAS entries removed",
                 nasWas.keySet().stream().filter(n -> !nasIs.containsKey(n)).toList());
         add(parts, "NAS entries changed", nasChanged);
+
+        List<String> storesAdded =
+                storesAfter.stream().filter(s -> !storesBefore.contains(s)).toList();
+        List<String> storesRemoved =
+                storesBefore.stream().filter(s -> !storesAfter.contains(s)).toList();
+        add(parts, "stores added", storesAdded);
+        add(parts, "stores removed", storesRemoved);
+        if (storesAdded.isEmpty() && storesRemoved.isEmpty() && !storesBefore.equals(storesAfter)) {
+            parts.add("stores asked in another order: " + String.join(", ", storesAfter));
+        }
         return parts.isEmpty() ? "nothing changed" : String.join("; ", parts);
     }
 

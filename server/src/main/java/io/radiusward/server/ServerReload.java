@@ -490,7 +490,13 @@ final class ServerReload {
         String commit(Tracer tracer, Duration retireGrace) {
             built.keep(); // from here on, what was built belongs to what uses it
             int before = registry.clients().size();
-            String changes = ReloadSummary.of(current, next, registry, fresh); // before the registry is replaced
+            String changes = ReloadSummary.of( // before the registry and the stores are replaced
+                    current,
+                    next,
+                    registry,
+                    fresh,
+                    stores != null ? stores.stores().order() : List.of(),
+                    stores != null ? nextStores.order() : List.of());
             useProxies(); // before the directory: a new virtual server's first request finds its own proxy
             directory.publish(next); // the agent, the workers and CoA see the new virtual servers at once
             if (nextHandlers != null) {

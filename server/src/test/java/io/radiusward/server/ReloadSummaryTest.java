@@ -8,6 +8,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.radiusward.common.config.Config;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -44,6 +45,48 @@ class ReloadSummaryTest {
 
     private static String summary(Loaded before, Loaded after) {
         return ReloadSummary.of(before.servers(), after.servers(), before.registry(), after.registry());
+    }
+
+    @Test
+    void storesAddedRemovedAndReorderedAreNamed() {
+        Loaded start = load(null);
+        String same = ReloadSummary.of(
+                start.servers(), start.servers(), start.registry(), start.registry(), List.of("old"), List.of("old"));
+        assertThat(same).isEqualTo("nothing changed");
+        assertThat(ReloadSummary.of(
+                        start.servers(),
+                        start.servers(),
+                        start.registry(),
+                        start.registry(),
+                        List.of("old"),
+                        List.of("old", "db")))
+                .isEqualTo("stores added: db");
+        assertThat(ReloadSummary.of(
+                        start.servers(),
+                        start.servers(),
+                        start.registry(),
+                        start.registry(),
+                        List.of("old", "db"),
+                        List.of("db")))
+                .isEqualTo("stores removed: old");
+        assertThat(ReloadSummary.of(
+                        start.servers(),
+                        start.servers(),
+                        start.registry(),
+                        start.registry(),
+                        List.of("old", "db"),
+                        List.of("db", "old")))
+                .isEqualTo("stores asked in another order: db, old");
+        Loaded after = load(start, "nas.pier.secret", "another-secret");
+        assertThat(ReloadSummary.of(
+                        start.servers(),
+                        after.servers(),
+                        start.registry(),
+                        after.registry(),
+                        List.of("old"),
+                        List.of("old", "db")))
+                .as("beside the NAS entries")
+                .isEqualTo("NAS entries changed: pier; stores added: db");
     }
 
     @Test
