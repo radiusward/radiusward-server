@@ -145,10 +145,20 @@ class ConfigReloadIT {
         assertThat(hasAttribute(cui, 89))
                 .as("Chargeable-User-Identity after the reload")
                 .isTrue();
-        radiusServer.reload(Config.of(config(second, NEW_SECRET)));
+        assertThat(radiusServer.reload(Config.of(config(second, NEW_SECRET)))).endsWith("; nothing changed");
         assertThat(hasAttribute(exchange(AuthAgentTest.accessRequest(7, "changed", true, false, NEW_SECRET)), 89))
                 .as("and gone after the next")
                 .isFalse();
+
+        // a store added, then removed again, is said so: not "nothing changed"
+        Map<String, String> twoStores = config(second, NEW_SECRET);
+        twoStores.put("auth.stores", "local, extra");
+        twoStores.put("auth.store.extra.type", "file");
+        twoStores.put("auth.store.extra.path", second.toString());
+        assertThat(radiusServer.reload(Config.of(twoStores)))
+                .contains("stores: local, extra")
+                .endsWith("; stores added: extra");
+        assertThat(radiusServer.reload(Config.of(config(second, NEW_SECRET)))).endsWith("; stores removed: extra");
 
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         Map<String, String> next = config(first, AuthAgentTest.SECRET);
